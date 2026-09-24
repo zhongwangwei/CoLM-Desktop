@@ -22,17 +22,17 @@ impl Lcg {
 fn main() {
     let mut s = Lcg(20260924);
     let mut out = String::new();
-    for k in 0..3u32 {
+    for k in 0..4u32 {
         let options = StomataOptions {
             use_medlyn: k == 1,
-            use_wue: k == 2,
+            use_wue: k == 2 || k == 3,
             ..StomataOptions::default()
         };
         for _ in 1..=1000u32 {
             let vmax25 = 10.0 + s.uni() * 80.0;
             let effcon = 0.01 + s.uni() * 0.08;
             let mut c3c4 = if s.uni() < 0.5 { 1 } else { 0 };
-            if k == 2 {
+            if k >= 2 {
                 c3c4 = 1;
             }
             let slti = 0.1 + s.uni() * 0.3;
@@ -53,14 +53,15 @@ fn main() {
             let pco2a = pco2m * (0.9 + s.uni() * 0.15);
             let ea = s.uni() * 2000.0;
             let ei = 100.0 + s.uni() * 4000.0;
-            let tlef = 250.0 + s.uni() * 60.0;
-            let par = s.uni() * 300.0;
+            let tlef =
+                if k == 3 { 275.0 } else { 250.0 } + s.uni() * if k == 3 { 40.0 } else { 60.0 };
+            let par = s.uni() * if k == 3 { 800.0 } else { 300.0 };
             let _o3coefv = s.uni();
             let _o3coefg = s.uni();
             let lambda = 100.0 + s.uni() * 5000.0;
             let rb = 10.0 + s.uni() * 200.0;
             let _ra = 10.0 + s.uni() * 200.0;
-            let rstfac = s.uni();
+            let rstfac = if k == 3 { 0.3 } else { 0.0 } + s.uni() * if k == 3 { 0.7 } else { 1.0 };
             let cint = [s.uni(), s.uni(), s.uni()];
             let _ = tm;
 
