@@ -9,7 +9,8 @@ pub use case_data::{apply_legacy_case_overrides, case_data_with_field_edits};
 pub use equivalence::{is_noop, minimize_physics, same_effect};
 pub use materialize::{
     case_land_cover_scheme, case_process_reference_fields, case_process_references,
-    copy_cdr_toml_and_assets,
+    copy_cdr_toml_and_assets, inspect_cdr_toml_assets, rewrite_cdr_toml_asset_paths,
+    CdrTomlAssetRef, ParsedCdrTomlAssets,
 };
 pub use registry::{source_cache_name, Registry};
 use serde::{Deserialize, Serialize};

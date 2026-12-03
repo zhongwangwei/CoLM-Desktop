@@ -218,7 +218,8 @@ impl RiverCdrState {
         if self.active_vol_s <= 0.0 {
             return [0.0; 6];
         }
-        self.omega_exceed_vol_s.map(|vs| (vs / self.active_vol_s).clamp(0.0, 1.0))
+        self.omega_exceed_vol_s
+            .map(|vs| (vs / self.active_vol_s).clamp(0.0, 1.0))
     }
 }
 
@@ -256,26 +257,42 @@ pub fn evaluate_river_carbonate(
     pools: &RiverAqueousPools,
 ) -> (CarbonateState, f64, f64) {
     let vol_l = (vol_m3 * LITERS_PER_M3).max(1.0e-6);
-    let d_ca = pools.ca_mol.max(0.0) / vol_l;
-    let d_mg = pools.mg_mol.max(0.0) / vol_l;
-    let d_nak = pools.nak_mol.max(0.0) / vol_l;
-    let d_acid = pools.acid_mol.max(0.0) / vol_l;
-    let d_dic = pools.dic_mol.max(0.0) / vol_l;
-    let d_ta = 2.0 * d_ca + 2.0 * d_mg + d_nak - d_acid;
-
-    let (ta_tot, dic_tot, ca_tot, mg_tot) = match config.background_mode {
-        RiverBackgroundMode::PerturbationPlusBackground => (
-            forcing.bg_alk_mol_l.max(0.0) + d_ta,
-            forcing.bg_dic_mol_l.max(0.0) + d_dic,
-            forcing.bg_ca_mol_l.max(0.0) + d_ca,
-            forcing.bg_mg_mol_l.max(0.0) + d_mg,
-        ),
-        RiverBackgroundMode::FullSolute => (d_ta, d_dic, d_ca, d_mg),
+    let (ta_tot, dic_tot, ca_tot, _mg_tot, ionic_strength) = match config.background_mode {
+        RiverBackgroundMode::PerturbationPlusBackground => {
+            // Preserve signed perturbations relative to static background so negative Ca/Mg deltas
+            // and positive acid fluxes combine without single-sided clamping distortion.
+            let d_ca = pools.ca_mol / vol_l;
+            let d_mg = pools.mg_mol / vol_l;
+            let d_nak = pools.nak_mol / vol_l;
+            let d_acid = pools.acid_mol / vol_l;
+            let d_dic = pools.dic_mol / vol_l;
+            let d_ta = 2.0 * d_ca + 2.0 * d_mg + d_nak - d_acid;
+            let ta_tot = forcing.bg_alk_mol_l.max(0.0) + d_ta;
+            let dic_tot = (forcing.bg_dic_mol_l.max(0.0) + d_dic).max(0.0);
+            let ca_tot = (forcing.bg_ca_mol_l.max(0.0) + d_ca).max(0.0);
+            let mg_tot = (forcing.bg_mg_mol_l.max(0.0) + d_mg).max(0.0);
+            let i_str = (0.5
+                * (4.0 * ca_tot
+                    + 4.0 * mg_tot
+                    + d_nak.abs()
+                    + d_acid.abs()
+                    + ta_tot.abs()
+                    + dic_tot))
+                .clamp(1.0e-5, 0.5);
+            (ta_tot, dic_tot, ca_tot, mg_tot, i_str)
+        }
+        RiverBackgroundMode::FullSolute => {
+            let ca = pools.ca_mol.max(0.0) / vol_l;
+            let mg = pools.mg_mol.max(0.0) / vol_l;
+            let nak = pools.nak_mol.max(0.0) / vol_l;
+            let acid = pools.acid_mol.max(0.0) / vol_l;
+            let dic = pools.dic_mol.max(0.0) / vol_l;
+            let ta = 2.0 * ca + 2.0 * mg + nak - acid;
+            let i_str =
+                (0.5 * (4.0 * ca + 4.0 * mg + nak + acid + ta.abs() + dic)).clamp(1.0e-5, 0.5);
+            (ta, dic, ca, mg, i_str)
+        }
     };
-
-    let ionic_strength =
-        (0.5 * (4.0 * ca_tot + 4.0 * mg_tot + d_nak + d_acid + ta_tot.abs() + dic_tot))
-            .clamp(1.0e-5, 0.5);
 
     let carb = solve_closed(
         CarbonateInput {
@@ -391,7 +408,8 @@ pub fn river_cell_step(
         let k_co2 = gas_transfer_velocity_co2_m_s(forcing.velocity_m_s, forcing.slope, tk);
 
         let (carb0, _, _) = evaluate_river_carbonate(config, forcing, vol_m3, visible);
-        let bg_open_dic = if config.background_mode == RiverBackgroundMode::PerturbationPlusBackground
+        let bg_open_dic = if config.background_mode
+            == RiverBackgroundMode::PerturbationPlusBackground
             && config.allow_river_ingassing
         {
             let bg_i = (0.5
@@ -476,7 +494,8 @@ pub fn river_cell_step(
                     degas_total -= ingas;
                 }
             }
-            precip_total += step_calcite_precip(config, forcing, vol_m3, area_surf, dt_sub, visible);
+            precip_total +=
+                step_calcite_precip(config, forcing, vol_m3, area_surf, dt_sub, visible);
         }
         let (carb_end, _, _) = evaluate_river_carbonate(config, forcing, vol_m3, visible);
         last_carb = Some(carb_end);
@@ -681,7 +700,8 @@ mod tests {
         };
         let dic_before = vis.dic_mol;
         let ta_before = vis.ta_molc();
-        let (carb_before, _, _) = evaluate_river_carbonate(&cfg, &forcing, forcing.visible_vol_m3, &vis);
+        let (carb_before, _, _) =
+            evaluate_river_carbonate(&cfg, &forcing, forcing.visible_vol_m3, &vis);
         assert!(carb_before.pco2_atm > 5000.0e-6);
 
         let res = river_cell_step(&cfg, &forcing, 7200.0, &mut vis, None);
@@ -690,7 +710,11 @@ mod tests {
         assert_eq!(res.precip_mol_c, 0.0);
         assert!(res.pco2_atm < carb_before.pco2_atm);
         assert!(res.ph > carb_before.ph);
-        assert!(res.substeps_used >= 2, "expected adaptive substeps > 1, got {}", res.substeps_used);
+        assert!(
+            res.substeps_used >= 2,
+            "expected adaptive substeps > 1, got {}",
+            res.substeps_used
+        );
         assert!((vis.ta_molc() - ta_before).abs() < 1.0e-12);
         assert!(((dic_before - vis.dic_mol) - res.degas_mol_c).abs() < 1.0e-9);
     }
@@ -728,7 +752,11 @@ mod tests {
         let mg0_bits = vis.mg_mol.to_bits();
 
         let (carb0, _, _) = evaluate_river_carbonate(&cfg, &forcing, forcing.visible_vol_m3, &vis);
-        assert!(carb0.omega_calcite > 10.0, "Omega0 = {}", carb0.omega_calcite);
+        assert!(
+            carb0.omega_calcite > 10.0,
+            "Omega0 = {}",
+            carb0.omega_calcite
+        );
 
         let res = river_cell_step(&cfg, &forcing, 86_400.0, &mut vis, None);
         assert!(res.precip_mol_c > 0.0);
@@ -785,7 +813,8 @@ mod tests {
                 dic_mol: 2.0 * d_ca * vol_l,
                 ..RiverAqueousPools::default()
             };
-            let (carb, _, _) = evaluate_river_carbonate(&cfg, &forcing, forcing.visible_vol_m3, &pools);
+            let (carb, _, _) =
+                evaluate_river_carbonate(&cfg, &forcing, forcing.visible_vol_m3, &pools);
             omegas.push(carb.omega_calcite);
         }
         assert!(omegas.windows(2).all(|w| w[1] > w[0]));
@@ -796,8 +825,16 @@ mod tests {
         let mut state = RiverCdrState::new(3);
         let forcings = [forcing; 3];
         let mut vis = [
-            RiverAqueousPools { ca_mol: 2.0e-3 * vol_l2, dic_mol: 3.6e-3 * vol_l2, ..Default::default() },
-            RiverAqueousPools { ca_mol: 1.0e-3 * vol_l2, dic_mol: 2.0e-3 * vol_l2, ..Default::default() },
+            RiverAqueousPools {
+                ca_mol: 2.0e-3 * vol_l2,
+                dic_mol: 3.6e-3 * vol_l2,
+                ..Default::default()
+            },
+            RiverAqueousPools {
+                ca_mol: 1.0e-3 * vol_l2,
+                dic_mol: 2.0e-3 * vol_l2,
+                ..Default::default()
+            },
             RiverAqueousPools::default(),
         ];
         let sum = river_step(&mut state, &cfg, &forcings, 3600.0, &mut vis, None).unwrap();
@@ -821,5 +858,31 @@ mod tests {
         let eta = ocean_capture_efficiency(400.0, cfg.ocean_salinity_psu, cfg.ocean_temp_c);
         assert!((0.75..=0.90).contains(&eta), "eta = {eta}");
         assert!((state.ocean_cdr_cum_mol_c - eta * 300.0).abs() < 1.0e-10);
+    }
+
+    #[test]
+    fn perturbation_mode_preserves_signed_ta_delta_for_negative_divalent_and_positive_acid() {
+        let cfg = RiverCdrConfig {
+            background_mode: RiverBackgroundMode::PerturbationPlusBackground,
+            ..Default::default()
+        };
+        let forcing = RiverCellForcing {
+            visible_vol_m3: 1.0, // 1000 L
+            bg_alk_mol_l: 5.0e-3,
+            bg_dic_mol_l: 5.0e-3,
+            bg_ca_mol_l: 2.0e-3,
+            bg_mg_mol_l: 0.5e-3,
+            ..Default::default()
+        };
+        let pools = RiverAqueousPools {
+            ca_mol: -1.0,
+            acid_mol: 1.0,
+            ..Default::default()
+        };
+        let (_, ta_tot, ca_tot) =
+            evaluate_river_carbonate(&cfg, &forcing, forcing.visible_vol_m3, &pools);
+        // d_TA = 2*(-1) - 1 = -3 mol over 1000 L = -3e-3 mol/L -> ta_tot = 2e-3 mol/L
+        assert!((ta_tot - 2.0e-3).abs() < 1.0e-12, "ta_tot={ta_tot}");
+        assert!((ca_tot - 1.0e-3).abs() < 1.0e-12, "ca_tot={ca_tot}");
     }
 }

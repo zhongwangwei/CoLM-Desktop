@@ -382,7 +382,11 @@ mod tests {
             s.patch.sminn_vr[j] = s.patch.smin_nh4_vr[j] + s.patch.smin_no3_vr[j];
             s.patch.to2_decomp_depth_unsat[j] = 4.0e-5 * depth_att + 1.0e-7;
             s.patch.tconc_o2_unsat[j] = 6.5;
-            s.patch.ndep_prof[j] = if j == 0 { 1.0 / grid.thickness_m[0] } else { 0.0 };
+            s.patch.ndep_prof[j] = if j == 0 {
+                1.0 / grid.thickness_m[0]
+            } else {
+                0.0
+            };
             s.patch.nfixation_prof[j] = s.patch.ndep_prof[j];
         }
 
@@ -771,9 +775,7 @@ mod tests {
         }
         // (d) equals (b) * f_ca on MAOM pools and equals (b) on labile/litter pools
         for l in 0..5 {
-            assert!(
-                (s_d.patch.decomp_k[full * l] - s_b.patch.decomp_k[full * l]).abs() < 1.0e-18
-            );
+            assert!((s_d.patch.decomp_k[full * l] - s_b.patch.decomp_k[full * l]).abs() < 1.0e-18);
         }
         for l in 5..7 {
             assert!(
@@ -826,4 +828,3 @@ mod tests {
         );
     }
 }
-

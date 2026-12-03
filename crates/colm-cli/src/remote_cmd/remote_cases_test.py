@@ -566,4 +566,128 @@ if args[0] == 'new' and '--mode' in args and get('--mode') == 'urban':
         self.assertEqual(aborted, [{'ok': {'ok': True}}])
         self.assertFalse((self.root/'project'/'C').exists())
 
+    def test_publish_and_sync_allow_cdr_toml_and_flat_csv_while_rejecting_unsafe_paths(self):
+        out = self.root/'projects'/'cdr-sync'
+        created = self.run_action('create', {'out': str(out), 'kind': 'site', 'site': '/data/site.nc'})
+        files = dict(created['files'])
+        files['cdr.toml'] = '[cdr]\nenabled = false\n[erw.feedstock]\npsd_csv = "energy_farm_psd.csv"\n'
+        files['energy_farm_psd.csv'] = 'diameter_um,mass_fraction\n10,1.0\n'
+        self.run_action('publish', {'out': str(out), 'token': created['token'], 'files': files})
+        self.assertEqual((out/'cdr.toml').read_text(), files['cdr.toml'])
+        self.assertEqual((out/'energy_farm_psd.csv').read_text(), files['energy_farm_psd.csv'])
+
+        files['cdr.toml'] = '[cdr]\nenabled = true\n[erw.feedstock]\npsd_csv = "energy_farm_psd.csv"\n'
+        self.run_action('sync', {'out': str(out), 'token': created['token'], 'files': files})
+        self.assertIn('enabled = true', (out/'cdr.toml').read_text())
+
+        for bad_name in ('inputs/psd.csv', '../escape.csv', 'run.sh'):
+            bad_files = dict(created['files'])
+            bad_files[bad_name] = 'bad'
+            self.run_action('sync', {'out': str(out), 'token': created['token'], 'files': bad_files}, success=False)
+
+    def test_publish_and_sync_refuse_to_overwrite_unmanaged_csv(self):
+        out = self.root/'projects'/'adopted-csv'
+        out.mkdir(parents=True)
+        (out/'psd.csv').write_text('obs_data\n')
+        created = self.run_action('create', {'out': str(out), 'kind': 'site', 'site': '/data/site.nc'})
+
+        # Attempting to publish over an unmanaged pre-existing psd.csv must be refused without data loss.
+        bad_publish = dict(created['files'])
+        bad_publish['psd.csv'] = 'overwritten'
+        self.run_action('publish', {'out': str(out), 'token': created['token'], 'files': bad_publish}, success=False)
+        self.assertEqual((out/'psd.csv').read_text(), 'obs_data\n')
+        self.assertEqual([p.name for p in out.iterdir() if p.name.startswith('.backup-')], [])
+
+        # Publishing only CoLM-owned files succeeds and leaves the unmanaged psd.csv intact.
+        self.run_action('publish', {'out': str(out), 'token': created['token'], 'files': created['files']})
+        self.assertEqual((out/'psd.csv').read_text(), 'obs_data\n')
+
+        # Attempting to sync over an unmanaged CSV (either pre-existing or added externally later) fails.
+        (out/'other.csv').write_text('external_obs\n')
+        for unmanaged in ('psd.csv', 'other.csv'):
+            bad_sync = dict(created['files'])
+            bad_sync[unmanaged] = 'overwritten'
+            self.run_action('sync', {'out': str(out), 'token': created['token'], 'files': bad_sync}, success=False)
+        self.assertEqual((out/'psd.csv').read_text(), 'obs_data\n')
+        self.assertEqual((out/'other.csv').read_text(), 'external_obs\n')
+
+        # Syncing a brand-new CoLM-managed CSV succeeds and records ownership so subsequent syncs can update it.
+        managed_sync = dict(created['files'])
+        managed_sync['managed.csv'] = 'diameter_um,mass_fraction\n10,1.0\n'
+        self.run_action('sync', {'out': str(out), 'token': created['token'], 'files': managed_sync})
+        self.assertEqual((out/'managed.csv').read_text(), 'diameter_um,mass_fraction\n10,1.0\n')
+
+        managed_sync['managed.csv'] = 'diameter_um,mass_fraction\n20,1.0\n'
+        self.run_action('sync', {'out': str(out), 'token': created['token'], 'files': managed_sync})
+        self.assertEqual((out/'managed.csv').read_text(), 'diameter_um,mass_fraction\n20,1.0\n')
+
+    def run_action_with_injected_replace_failure(self, action, request, fail_target_name):
+        payload = json.dumps({'cli': str(self.cli), 'action': action, 'request': request})
+        wrapper = (
+            "import os, pathlib, sys\n"
+            "real_replace = os.replace\n"
+            f"fail_name = {fail_target_name!r}\n"
+            "def guarded_replace(src, dst):\n"
+            "    if pathlib.Path(dst).name == fail_name:\n"
+            "        raise OSError('injected failure on ' + fail_name)\n"
+            "    return real_replace(src, dst)\n"
+            "os.replace = guarded_replace\n"
+            "sys.argv = [sys.argv[1], sys.argv[2]]\n"
+            "exec(compile(open(sys.argv[0]).read(), sys.argv[0], 'exec'))\n"
+        )
+        return subprocess.run(
+            [sys.executable, '-c', wrapper, str(SCRIPT), payload],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_sync_and_publish_rollback_completely_on_manifest_io_failure_so_retry_succeeds(self):
+        # 1. Sync failure while replacing .colm-desktop-managed.json must roll back all newly
+        # written CSVs and config edits so retry succeeds cleanly.
+        out = self.root/'projects'/'atomic-sync'
+        created = self.run_action('create', {'out': str(out), 'kind': 'site', 'site': '/data/site.nc'})
+        orig_files = dict(created['files'])
+        orig_files['cdr.toml'] = '[cdr]\nenabled = false\n'
+        self.run_action('publish', {'out': str(out), 'token': created['token'], 'files': orig_files})
+
+        sync_files = dict(orig_files)
+        sync_files['cdr.toml'] = '[cdr]\nenabled = true\n[erw.feedstock]\npsd_csv = "fresh.csv"\n'
+        sync_files['fresh.csv'] = 'diameter_um,mass_fraction\n10,1.0\n'
+        failed = self.run_action_with_injected_replace_failure(
+            'sync',
+            {'out': str(out), 'token': created['token'], 'files': sync_files},
+            '.colm-desktop-managed.json',
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual((out/'cdr.toml').read_text(), '[cdr]\nenabled = false\n')
+        self.assertFalse((out/'fresh.csv').exists(), 'new CSV must be rolled back when manifest replace fails')
+        self.assertEqual([p.name for p in out.iterdir() if p.name.startswith(('.publish-', '.backup-'))], [])
+
+        # Retry succeeds because fresh.csv was rolled back instead of left unmanaged on disk.
+        self.run_action('sync', {'out': str(out), 'token': created['token'], 'files': sync_files})
+        self.assertTrue((out/'fresh.csv').is_file())
+        self.assertIn('enabled = true', (out/'cdr.toml').read_text())
+
+        # 2. Publish failure while replacing .colm-desktop-publication.json must roll back all
+        # staged files, .colm-desktop-managed.json, and .colm-desktop-server.json, preserving marker.
+        pub_out = self.root/'projects'/'atomic-pub'
+        pub_created = self.run_action('create', {'out': str(pub_out), 'kind': 'site', 'site': '/data/site.nc'})
+        pub_files = dict(pub_created['files'])
+        pub_files['cdr.toml'] = '[cdr]\nenabled = true\n[erw.feedstock]\npsd_csv = "p.csv"\n'
+        pub_files['p.csv'] = 'diameter_um,mass_fraction\n15,1.0\n'
+        failed_pub = self.run_action_with_injected_replace_failure(
+            'publish',
+            {'out': str(pub_out), 'token': pub_created['token'], 'files': pub_files},
+            '.colm-desktop-publication.json',
+        )
+        self.assertNotEqual(failed_pub.returncode, 0)
+        self.assertFalse((pub_out/'p.csv').exists())
+        self.assertFalse((pub_out/'.colm-desktop-managed.json').exists())
+        self.assertFalse((pub_out/'.colm-desktop-server.json').exists())
+        self.assertTrue((pub_out/'.colm-desktop-creation.json').is_file())
+
+        self.run_action('publish', {'out': str(pub_out), 'token': pub_created['token'], 'files': pub_files})
+        self.assertTrue((pub_out/'p.csv').is_file())
+        self.assertTrue((pub_out/'.colm-desktop-publication.json').is_file())
+
 if __name__ == '__main__': unittest.main()

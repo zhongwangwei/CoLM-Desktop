@@ -27,12 +27,7 @@ pub const WATER_DENSITY_KG_M3: f64 = 1000.0;
 
 /// Ordered internal non-negative conservative aqueous tracers mounted in `MaterialSet`.
 pub const CDR_SOLUTE_NAMES: [&str; 6] = [
-    "CDR_CA",
-    "CDR_MG",
-    "CDR_NAK",
-    "CDR_ACID",
-    "CDR_DIC",
-    "CDR_SI",
+    "CDR_CA", "CDR_MG", "CDR_NAK", "CDR_ACID", "CDR_DIC", "CDR_SI",
 ];
 
 pub const IDX_CDR_CA: usize = 0;

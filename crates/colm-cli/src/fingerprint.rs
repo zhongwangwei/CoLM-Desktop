@@ -397,16 +397,32 @@ fn cdr_external_files(cdr_toml: &Path) -> Result<Vec<(String, PathBuf)>> {
 
     let mut out = Vec::new();
     for (section_chain, field, label) in [
-        (&["erw", "feedstock"][..], "psd_csv", "erw.feedstock.psd_csv"),
+        (
+            &["erw", "feedstock"][..],
+            "psd_csv",
+            "erw.feedstock.psd_csv",
+        ),
         (
             &["erw", "application"][..],
             "application_map_file",
             "erw.application.application_map_file",
         ),
-        (&["erw", "soil"][..], "soilgrids_dir", "erw.soil.soilgrids_dir"),
-        (&["erw", "soil"][..], "soil_ph_file", "erw.soil.soil_ph_file"),
+        (
+            &["erw", "soil"][..],
+            "soilgrids_dir",
+            "erw.soil.soilgrids_dir",
+        ),
+        (
+            &["erw", "soil"][..],
+            "soil_ph_file",
+            "erw.soil.soil_ph_file",
+        ),
         (&["erw", "soil"][..], "cec_file", "erw.soil.cec_file"),
-        (&["erw", "river"][..], "background_file", "erw.river.background_file"),
+        (
+            &["erw", "river"][..],
+            "background_file",
+            "erw.river.background_file",
+        ),
     ] {
         let mut cursor = Some(&parsed);
         for seg in section_chain {
@@ -419,11 +435,7 @@ fn cdr_external_files(cdr_toml: &Path) -> Result<Vec<(String, PathBuf)>> {
             .filter(|s| !s.is_empty())
         {
             let p = expand_tilde_path(Path::new(raw));
-            let resolved = if p.is_absolute() {
-                p
-            } else {
-                base_dir.join(p)
-            };
+            let resolved = if p.is_absolute() { p } else { base_dir.join(p) };
             out.push((label.to_owned(), resolved));
         }
     }

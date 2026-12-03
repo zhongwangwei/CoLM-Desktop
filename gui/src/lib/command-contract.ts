@@ -553,6 +553,10 @@ export const commandContract = {
     "caseDir": {
       "required": true,
       "rust_type": "String"
+    },
+    "controlDir": {
+      "required": false,
+      "rust_type": "Option<String>"
     }
   },
   "app_close": {

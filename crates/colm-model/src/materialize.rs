@@ -1078,6 +1078,101 @@ fn copy_case(
     Ok(())
 }
 
+const CDR_ASSET_FIELDS: [(&[&str], &str, bool); 6] = [
+    (&["erw", "feedstock"], "psd_csv", false),
+    (&["erw", "application"], "application_map_file", false),
+    (&["erw", "soil"], "soilgrids_dir", true),
+    (&["erw", "soil"], "soil_ph_file", false),
+    (&["erw", "soil"], "cec_file", false),
+    (&["erw", "river"], "background_file", false),
+];
+
+/// Asset reference extracted from `cdr.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdrTomlAssetRef {
+    pub key: &'static str,
+    pub path: String,
+    pub is_directory: bool,
+}
+
+/// Parsed `[cdr].enabled` state and external asset references from `cdr.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedCdrTomlAssets {
+    pub enabled: bool,
+    pub assets: Vec<CdrTomlAssetRef>,
+}
+
+/// Parse `cdr.toml` with `toml` to extract `[cdr].enabled` and external asset paths, supporting
+/// quoted sections/keys, dotted keys, and inline tables.
+pub fn inspect_cdr_toml_assets(cdr_text: &str) -> Result<ParsedCdrTomlAssets> {
+    let parsed: toml::Value = toml::from_str(cdr_text).context("cannot parse cdr.toml")?;
+    let enabled = match parsed.get("cdr").and_then(|c| c.get("enabled")) {
+        Some(val) => val
+            .as_bool()
+            .context("cdr.enabled in cdr.toml must be a boolean")?,
+        None => false,
+    };
+    let mut assets = Vec::new();
+    for (section_chain, field, is_directory) in CDR_ASSET_FIELDS {
+        let mut cursor = Some(&parsed);
+        for seg in section_chain {
+            cursor = cursor.and_then(|val| val.get(*seg));
+        }
+        let Some(raw_val) = cursor.and_then(|val| val.get(field)) else {
+            continue;
+        };
+        let raw = raw_val
+            .as_str()
+            .with_context(|| format!("{field} in cdr.toml must be a string"))?
+            .trim();
+        if !raw.is_empty() {
+            assets.push(CdrTomlAssetRef {
+                key: field,
+                path: raw.to_owned(),
+                is_directory,
+            });
+        }
+    }
+    Ok(ParsedCdrTomlAssets { enabled, assets })
+}
+
+/// Structurally rewrite asset paths inside `cdr.toml` via `toml::Value`, returning `cdr_text`
+/// unchanged when no asset path field changed.
+pub fn rewrite_cdr_toml_asset_paths(
+    cdr_text: &str,
+    mut rewrite: impl FnMut(&str, &str) -> Result<String>,
+) -> Result<String> {
+    let mut parsed: toml::Value = toml::from_str(cdr_text).context("cannot parse cdr.toml")?;
+    let mut modified = false;
+    for (section_chain, field, _) in CDR_ASSET_FIELDS {
+        let mut cursor = Some(&mut parsed);
+        for seg in section_chain {
+            cursor = cursor.and_then(|val| val.get_mut(*seg));
+        }
+        let Some(entry_val) = cursor.and_then(|val| val.get_mut(field)) else {
+            continue;
+        };
+        let raw = entry_val
+            .as_str()
+            .with_context(|| format!("{field} in cdr.toml must be a string"))?
+            .trim()
+            .to_owned();
+        if raw.is_empty() {
+            continue;
+        }
+        let updated = rewrite(field, &raw)?;
+        if updated != raw {
+            *entry_val = toml::Value::String(updated);
+            modified = true;
+        }
+    }
+    if modified {
+        toml::to_string_pretty(&parsed).context("cannot format cdr.toml")
+    } else {
+        Ok(cdr_text.to_owned())
+    }
+}
+
 /// Copy `cdr.toml` and any case-local regular files it references (`psd_csv`, etc.),
 /// rewriting outside-case relative paths or relative directories to canonical absolute paths.
 pub fn copy_cdr_toml_and_assets(

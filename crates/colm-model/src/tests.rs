@@ -2698,7 +2698,11 @@ fn materialized_run_preserves_cdr_toml_and_relative_psd_csv() {
     let tmp = Temp::new();
     let reg = tmp.registry();
     let case = tmp.case();
-    fs::write(case.join("energy_farm_psd.csv"), "diameter_um,mass_fraction\n50,1.0\n").unwrap();
+    fs::write(
+        case.join("energy_farm_psd.csv"),
+        "diameter_um,mass_fraction\n50,1.0\n",
+    )
+    .unwrap();
     fs::write(
         case.join("cdr.toml"),
         "[cdr]\nenabled = true\npathways = [\"erw\"]\n[erw.feedstock]\npsd_csv = \"energy_farm_psd.csv\"\n",
@@ -2742,6 +2746,61 @@ fn materialized_run_rewrites_relative_soilgrids_dir_and_parent_psd_without_diges
         toml::from_str(&fs::read_to_string(run.run_case.join("cdr.toml")).unwrap()).unwrap();
     let rewritten_dir = dst_toml["erw"]["soil"]["soilgrids_dir"].as_str().unwrap();
     let rewritten_psd = dst_toml["erw"]["feedstock"]["psd_csv"].as_str().unwrap();
-    assert_eq!(PathBuf::from(rewritten_dir), soilgrids.canonicalize().unwrap());
-    assert_eq!(PathBuf::from(rewritten_psd), parent_psd.canonicalize().unwrap());
+    assert_eq!(
+        PathBuf::from(rewritten_dir),
+        soilgrids.canonicalize().unwrap()
+    );
+    assert_eq!(
+        PathBuf::from(rewritten_psd),
+        parent_psd.canonicalize().unwrap()
+    );
+}
+
+#[test]
+fn inspect_and_rewrite_cdr_toml_handles_quoted_keys_dotted_keys_and_inline_tables() {
+    let doc = r#"
+cdr.enabled = true
+
+[erw.feedstock]
+"psd_csv" = "psd.csv"
+
+[erw."soil"]
+"soil_ph_file" = '/local/case/inputs/ph.nc'
+soilgrids_dir = '/server/soilgrids'
+
+[erw]
+river = { background_file = "/local/case/glorich.csv" }
+application = { "application_map_file" = "/server/app.nc" }
+"#;
+    let parsed = inspect_cdr_toml_assets(doc).unwrap();
+    assert!(parsed.enabled);
+    assert_eq!(
+        parsed
+            .assets
+            .iter()
+            .map(|a| (a.key, a.path.as_str(), a.is_directory))
+            .collect::<Vec<_>>(),
+        vec![
+            ("psd_csv", "psd.csv", false),
+            ("application_map_file", "/server/app.nc", false),
+            ("soilgrids_dir", "/server/soilgrids", true),
+            ("soil_ph_file", "/local/case/inputs/ph.nc", false),
+            ("background_file", "/local/case/glorich.csv", false),
+        ]
+    );
+
+    let rewritten =
+        rewrite_cdr_toml_asset_paths(doc, |_, val| Ok(val.replace("/local/case/", "/srv/case/")))
+            .unwrap();
+    let reparsed = inspect_cdr_toml_assets(&rewritten).unwrap();
+    assert!(reparsed
+        .assets
+        .iter()
+        .any(|a| a.key == "soil_ph_file" && a.path == "/srv/case/inputs/ph.nc"));
+    assert!(reparsed
+        .assets
+        .iter()
+        .any(|a| a.key == "background_file" && a.path == "/srv/case/glorich.csv"));
+
+    assert!(inspect_cdr_toml_assets("[cdr\nenabled = true").is_err());
 }

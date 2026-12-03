@@ -793,6 +793,7 @@ pub fn build_default_psd(p80_um: f64, n_bins: usize) -> Result<Vec<(f64, f64)>> 
 /// and normalize bin mass fractions to sum to `1.0`.
 pub fn parse_psd_csv_str(text: &str, source_label: &str) -> Result<Vec<(f64, f64)>> {
     let mut is_radius_m = false;
+    let mut saw_first_record = false;
     let mut bins = Vec::new();
     for (line_no, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim();
@@ -807,7 +808,11 @@ pub fn parse_psd_csv_str(text: &str, source_label: &str) -> Result<Vec<(f64, f64
             line_no + 1,
             cols.len()
         );
-        if let (Ok(first), Ok(frac)) = (cols[0].parse::<f64>(), cols[1].parse::<f64>()) {
+        let parsed_first = cols[0].parse::<f64>();
+        let parsed_frac = cols[1].parse::<f64>();
+        if let (Ok(first), Ok(frac)) = (&parsed_first, &parsed_frac) {
+            let (first, frac) = (*first, *frac);
+            saw_first_record = true;
             ensure!(
                 first.is_finite() && first > 0.0,
                 "{}:{}: particle size must be positive finite, got {first}",
@@ -824,7 +829,14 @@ pub fn parse_psd_csv_str(text: &str, source_label: &str) -> Result<Vec<(f64, f64
             if frac > 0.0 {
                 bins.push((radius_m, frac));
             }
-        } else if line_no == 0 || bins.is_empty() {
+        } else if !saw_first_record
+            && parsed_first.is_err()
+            && parsed_frac.is_err()
+            && !cols[0].is_empty()
+            && !cols[1].is_empty()
+        {
+            // Only the very first non-empty non-comment row may be a non-numeric CSV header.
+            saw_first_record = true;
             let h0 = cols[0].to_ascii_lowercase();
             is_radius_m = h0.contains("radius");
         } else {
@@ -1012,7 +1024,7 @@ impl Default for RiverCdrConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            background_mode: RiverBackgroundMode::PerturbationPlusBackground,
+            background_mode: RiverBackgroundMode::FullSolute,
             default_bg_alk_mol_l: 1.2e-3,
             default_bg_dic_mol_l: 1.3e-3,
             default_bg_ca_mol_l: 4.5e-4,
@@ -1249,7 +1261,10 @@ mod tests {
 
         cfg.feedstock.fractal_dim = 0.33;
         cfg.feedstock.mineral_fractions = vec![("Albite".to_string(), 1.0)];
-        assert!(cfg.validate().is_err(), "preset + mineral_fractions must conflict");
+        assert!(
+            cfg.validate().is_err(),
+            "preset + mineral_fractions must conflict"
+        );
 
         cfg.feedstock.preset = None;
         assert!(cfg.validate().is_ok());
@@ -1260,11 +1275,40 @@ mod tests {
         cfg.feedstock.preset = Some("Blue_Ridge_2_CaCO3".to_string());
         cfg.feedstock.mineral_fractions.clear();
         cfg.soil.enable_crop_organic_acid = true;
-        assert!(cfg.validate().is_err(), "unimplemented enable_crop_organic_acid must be rejected");
+        assert!(
+            cfg.validate().is_err(),
+            "unimplemented enable_crop_organic_acid must be rejected"
+        );
         cfg.soil.enable_crop_organic_acid = false;
 
         assert!(parse_psd_csv_str("diameter_um,mass_fraction\n10,0.2\n50,0.8\n", "ok.csv").is_ok());
-        assert!(parse_psd_csv_str("diameter_um,mass_fraction\n10,0.2\nbad,0.8\n", "bad.csv").is_err());
+        assert!(
+            parse_psd_csv_str("diameter_um,mass_fraction\n10,0.2\nbad,0.8\n", "bad.csv").is_err()
+        );
+        assert!(
+            parse_psd_csv_str(
+                "diameter_um,mass_fraction\nbad,row\n10,1.0\n",
+                "bad_pre.csv"
+            )
+            .is_err(),
+            "malformed row immediately after header must be rejected"
+        );
+        assert!(
+            parse_psd_csv_str(
+                "diameter_um,mass_fraction\n5,0.0\nbad,0.5\n10,1.0\n",
+                "bad_after_zero.csv"
+            )
+            .is_err(),
+            "malformed row before first positive bin must be rejected"
+        );
+        assert!(
+            parse_psd_csv_str("garbage,0.5\n10,1.0\n", "bad_line1.csv").is_err(),
+            "malformed non-header first row must be rejected"
+        );
+        assert_eq!(
+            RiverCdrConfig::default().background_mode,
+            RiverBackgroundMode::FullSolute
+        );
 
         let mut bad_min = find_mineral("Albite").unwrap();
         bad_min.n_base = 0.572;

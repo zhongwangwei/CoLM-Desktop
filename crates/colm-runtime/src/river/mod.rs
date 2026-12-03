@@ -540,8 +540,13 @@ impl RiverModel {
         Ok(self)
     }
 
-    /// Populate per-cell background river chemistry (`TA/DIC/Ca/Mg`) from a gridded NetCDF file.
-    pub fn with_cdr_background(mut self, background_file: &std::path::Path) -> Result<Self> {
+    /// Populate per-cell background river chemistry (`TA/DIC/Ca/Mg`) from a gridded NetCDF file,
+    /// and seed cold-start river `CDR_*` tracer pools when running under `FullSolute` mode.
+    pub fn with_cdr_background(
+        mut self,
+        background_file: &std::path::Path,
+        seed_cold_start: bool,
+    ) -> Result<Self> {
         let Some(cdr) = self.cdr.as_mut() else {
             return Ok(self);
         };
@@ -550,7 +555,24 @@ impl RiverModel {
             &self.network,
             &cdr.config,
         )?;
-        cdr.cell_background = Some(cells);
+        let should_seed = seed_cold_start
+            && cdr.config.background_mode == colm_core::cdr::RiverBackgroundMode::FullSolute;
+        let solute_indices = cdr.solute_indices;
+        if should_seed {
+            if let Some(materials) = self.materials.as_mut() {
+                materials.seed_cdr_background(
+                    &self.network,
+                    self.levee.as_ref(),
+                    &self.state,
+                    self.reservoir.as_ref(),
+                    solute_indices,
+                    &cells,
+                );
+            }
+        }
+        if let Some(cdr) = self.cdr.as_mut() {
+            cdr.cell_background = Some(cells);
+        }
         Ok(self)
     }
 

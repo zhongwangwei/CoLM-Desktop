@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Card, Field, Notice, Select } from '../../components/ui';
+import { useEffect, useMemo, useReducer, useState } from 'react';
+import { Button, Card, Field, Input, Notice, Select } from '../../components/ui';
 import { ActionButton } from '../../components/ActionButton';
 import { invokeJson } from '../../lib/ipc';
 import {
@@ -72,6 +72,61 @@ export function cdrRiskFlags(kpis: CdrSummaryKpis, hasRiver: boolean): CdrRiskSt
     nh3Risk: meanNh3 > 0.05,
     maxOmega,
     meanNh3Pct: meanNh3 * 100.0,
+  };
+}
+
+export function cdrRiverCardMeta(
+  hasRiver: boolean,
+  pairedControl: boolean,
+  en: boolean,
+): {
+  soilLabel: string;
+  riverLabel: string;
+  oceanLabel: string;
+  oceanSub: (captureRatioText: string) => string;
+} {
+  if (!hasRiver) {
+    return {
+      soilLabel: pairedControl
+        ? en
+          ? 'Net Soil ERW CO₂ Drawdown (Δ vs Control)'
+          : '土壤 ERW 净碳汇增量 (Δ)'
+        : en
+          ? 'Net Soil CO₂ Drawdown'
+          : '土壤风化净碳汇',
+      riverLabel: en ? 'River Transport Losses' : '河道传输损失',
+      oceanLabel: en ? 'Capture Efficiency' : '风化捕获效率',
+      oceanSub: () =>
+        en ? 't CO₂ per tonne rock applied' : '每吨岩石捕获 CO₂ 当量',
+    };
+  }
+  if (pairedControl) {
+    return {
+      soilLabel: en
+        ? 'Net Soil ERW CO₂ Drawdown (Δ vs Control)'
+        : '土壤 ERW 净碳汇增量 (Δ)',
+      riverLabel: en
+        ? 'River ERW Transport Losses (Δ vs Control)'
+        : '河道 ERW 传输损失增量 (Δ)',
+      oceanLabel: en
+        ? 'Net Ocean ERW CDR (ERW − Control)'
+        : '入海 ERW 净负排放（处理组 − 对照组）',
+      oceanSub: (captureRatioText) =>
+        `${en ? 'Soil yield' : '土壤捕获率'}: ${captureRatioText}`,
+    };
+  }
+  return {
+    soilLabel: en ? 'Net Soil CO₂ Drawdown' : '土壤风化净碳汇',
+    riverLabel: en
+      ? 'River Fluxes (incl. background)'
+      : '河道传输通量（含背景）',
+    oceanLabel: en
+      ? 'Gross Ocean Alkalinity Export (incl. background)'
+      : '入海总碱度等效碳（含天然背景）',
+    oceanSub: () =>
+      en
+        ? 'Gross full_solute export; pair a zero-rock Control run for net ERW CDR'
+        : '单次全量溶质口径；须配对无施岩对照组相减核算 ERW 净移除',
   };
 }
 
@@ -161,6 +216,35 @@ type Props = {
   onCompare?: () => void;
 };
 
+export interface CdrPairingState {
+  activeControlDir: string;
+  pairError: string;
+}
+
+export type CdrPairingAction =
+  | { type: 'reset_run' }
+  | { type: 'apply'; controlDir: string }
+  | { type: 'clear' }
+  | { type: 'paired_success' }
+  | { type: 'paired_error'; error: string };
+
+export function reduceCdrPairingState(
+  state: CdrPairingState,
+  action: CdrPairingAction,
+): CdrPairingState {
+  switch (action.type) {
+    case 'reset_run':
+    case 'clear':
+      return { activeControlDir: '', pairError: '' };
+    case 'apply':
+      return { activeControlDir: action.controlDir, pairError: '' };
+    case 'paired_success':
+      return state.pairError ? { ...state, pairError: '' } : state;
+    case 'paired_error':
+      return { activeControlDir: '', pairError: action.error };
+  }
+}
+
 export default function CdrResultsPanel({
   runDir,
   caseDir,
@@ -177,28 +261,57 @@ export default function CdrResultsPanel({
   const [layerIndex, setLayerIndex] = useState<number>(-1);
   const [cloneNotice, setCloneNotice] = useState('');
   const [cloneError, setCloneError] = useState('');
+  const [controlDraft, setControlDraft] = useState('');
+  const [pairing, dispatchPairing] = useReducer(reduceCdrPairingState, {
+    activeControlDir: '',
+    pairError: '',
+  });
+  const { activeControlDir, pairError } = pairing;
 
   useEffect(() => {
     setCloneNotice('');
     setCloneError('');
     setLayerIndex(-1);
+    dispatchPairing({ type: 'reset_run' });
+    setControlDraft('');
+  }, [runDir]);
+
+  useEffect(() => {
     if (!runDir) {
       setLoadState({ runDir: '', response: null, error: '' });
       return;
     }
-    setLoadState({ runDir, response: null, error: '' });
+    if (!activeControlDir) {
+      setLoadState((prev) =>
+        prev.runDir === runDir ? prev : { runDir, response: null, error: '' },
+      );
+    }
     let live = true;
-    invokeJson<CdrSummaryResponse>('cdr_summary', { caseDir: runDir })
+    invokeJson<CdrSummaryResponse>('cdr_summary', {
+      caseDir: runDir,
+      ...(activeControlDir ? { controlDir: activeControlDir } : {}),
+    })
       .then((res) => {
-        if (live) setLoadState({ runDir, response: res, error: '' });
+        if (live) {
+          setLoadState({ runDir, response: res, error: '' });
+          if (activeControlDir) {
+            dispatchPairing({ type: 'paired_success' });
+          }
+        }
       })
       .catch((err) => {
-        if (live) setLoadState({ runDir, response: null, error: String(err) });
+        if (live) {
+          if (activeControlDir) {
+            dispatchPairing({ type: 'paired_error', error: String(err) });
+          } else {
+            setLoadState({ runDir, response: null, error: String(err) });
+          }
+        }
       });
     return () => {
       live = false;
     };
-  }, [runDir]);
+  }, [runDir, activeControlDir]);
 
   const view = resolveCdrPanelView(loadState, runDir);
 
@@ -234,7 +347,9 @@ export default function CdrResultsPanel({
   const summary = view.summary;
   const kpis = summary.kpis!;
   const hasRiver = !!summary.has_river;
+  const pairedControl = !!summary.paired_control;
   const ledger = formatCdrLedgerMetrics(kpis, hasRiver, en);
+  const cardMeta = cdrRiverCardMeta(hasRiver, pairedControl, en);
   const risk = cdrRiskFlags(kpis, hasRiver);
   const nLayers = summary.layered ? summary.series!.ph_pw_layers?.length ?? 0 : 0;
 
@@ -246,9 +361,92 @@ export default function CdrResultsPanel({
       )}
       description={tr(
         `已读取 ${summary.files ?? 1} 个 _cdr_hist_ 诊断文件；完整串联土壤溶解、淋溶碱度、氮循环副效应与河湖-海洋端碳汇。`,
-        `Aggregated across ${summary.files ?? 1} _cdr_hist_ diagnostic file(s): rock dissolution, TA/DIC leaching, N-cycle side effects, and river-ocean net CDR.`,
+        `Aggregated across ${summary.files ?? 1} _cdr_hist_ diagnostic file(s): rock dissolution, TA/DIC leaching, N-cycle side effects, and river-ocean accounting.`,
       )}
     >
+      {/* Paired Zero-Rock Control Selector */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '8px',
+          alignItems: 'center',
+          marginBottom: '10px',
+          padding: '8px 10px',
+          borderRadius: 'var(--r-md)',
+          border: '1px solid var(--border)',
+          background: 'var(--elevated)',
+        }}
+      >
+        <span style={{ fontSize: '12px', fontWeight: 500 }}>
+          {tr('配对零施岩对照组（ERW − Control）', 'Zero-Rock Control Baseline')}
+        </span>
+        <div style={{ flex: '1 1 240px', minWidth: '180px' }}>
+          <Input
+            value={controlDraft}
+            disabled={disabled}
+            placeholder={caseDir ? controlCloneDestDir(caseDir) : ''}
+            onChange={(e) => setControlDraft(e.target.value)}
+          />
+        </div>
+        <Button
+          disabled={disabled}
+          onClick={() => {
+            const target = (controlDraft.trim() || (caseDir ? controlCloneDestDir(caseDir) : '')).trim();
+            if (target) {
+              setControlDraft(target);
+              dispatchPairing({ type: 'apply', controlDir: target });
+            }
+          }}
+        >
+          {tr('按对照核算净值', 'Apply Control Δ')}
+        </Button>
+        {pairedControl && (
+          <Button
+            disabled={disabled}
+            onClick={() => {
+              dispatchPairing({ type: 'clear' });
+            }}
+          >
+            {tr('切回单算例总值', 'Clear Pairing')}
+          </Button>
+        )}
+      </div>
+
+      {pairError && (
+        <Notice tone="error">
+          {tr(`对照核算失败：${pairError}`, `Paired Control accounting failed: ${pairError}`)}
+        </Notice>
+      )}
+      {hasRiver && !pairedControl && (
+        <Notice tone="info">
+          {tr(
+            '当前为 full_solute 单算例全量口径：土壤风化与入海碱度均包含天然背景值。请克隆或填入零施岩对照组路径，核算真正的 ERW 净移除增量（Treatment − Control）。',
+            'Single-run full_solute ledger reports gross totals including natural background alkalinity. Pair a zero-rock Control run above to compute net ERW CDR (Treatment − Control).',
+          )}
+        </Notice>
+      )}
+      {pairedControl && (
+        <Notice tone="success">
+          {tr(
+            `已按对照组 ${summary.control_dir ?? activeControlDir} 差分（Treatment − Control）。${
+              hasRiver &&
+              kpis.gross_ocean_alk_cdr_t_co2 != null &&
+              kpis.control_ocean_alk_cdr_t_co2 != null
+                ? `处理组入海总值 ${kpis.gross_ocean_alk_cdr_t_co2.toFixed(2)} − 对照组 ${kpis.control_ocean_alk_cdr_t_co2.toFixed(2)} = ${kpis.ocean_net_cdr_t_co2.toFixed(2)} t CO₂。`
+                : ''
+            }`,
+            `Paired against Control case ${summary.control_dir ?? activeControlDir} (Treatment − Control).${
+              hasRiver &&
+              kpis.gross_ocean_alk_cdr_t_co2 != null &&
+              kpis.control_ocean_alk_cdr_t_co2 != null
+                ? ` Gross ${kpis.gross_ocean_alk_cdr_t_co2.toFixed(2)} − Control ${kpis.control_ocean_alk_cdr_t_co2.toFixed(2)} = ${kpis.ocean_net_cdr_t_co2.toFixed(2)} t CO₂ net.`
+                : ''
+            }`,
+          )}
+        </Notice>
+      )}
+
       {/* 4 Carbon Ledger KPI Cards */}
       <div
         style={{
@@ -256,6 +454,7 @@ export default function CdrResultsPanel({
           gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
           gap: '10px',
           marginBottom: '12px',
+          marginTop: '8px',
         }}
       >
         <KpiBox
@@ -264,12 +463,12 @@ export default function CdrResultsPanel({
           sub={`${tr('累计施岩', 'Applied')}: ${ledger.appliedRockText} (${ledger.dissolvedPctText})`}
         />
         <KpiBox
-          label={tr('土壤风化净碳汇', 'Net Soil CO₂ Drawdown')}
+          label={cardMeta.soilLabel}
           value={ledger.netSoilCo2Text}
           sub={`TA: ${ledger.leachTaText} · DIC: ${ledger.leachDicText}`}
         />
         <KpiBox
-          label={tr('河道传输损失', 'River Transport Losses')}
+          label={cardMeta.riverLabel}
           value={ledger.riverLossText}
           sub={
             hasRiver
@@ -278,13 +477,9 @@ export default function CdrResultsPanel({
           }
         />
         <KpiBox
-          label={hasRiver ? tr('入海最终净负排放', 'Ocean Net CDR') : tr('风化捕获效率', 'Capture Efficiency')}
+          label={cardMeta.oceanLabel}
           value={hasRiver ? ledger.oceanNetCdrText : ledger.captureRatioText}
-          sub={
-            hasRiver
-              ? `${tr('捕获率', 'Yield')}: ${ledger.captureRatioText}`
-              : tr('每吨岩石捕获 CO₂ 当量', 't CO₂ per tonne rock applied')
-          }
+          sub={cardMeta.oceanSub(ledger.captureRatioText)}
         />
       </div>
 

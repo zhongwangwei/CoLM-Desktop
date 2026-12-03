@@ -46576,3 +46576,52 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
   - `colm-cli`：`917 passed; 0 failed; 1 ignored`；`engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`。
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)`：0 警告；`727 passed; 0 failed; 1 ignored`。
 - `(cd gui && npm run typecheck && npm run lint && npm test && npm run build)`：`tsc --noEmit` 与 `eslint` 0 错误；`check-gui.mjs` 276 项命令契约全部通过；`test-react.mjs` 22 个测试套件共 `1858 passed; 0 failed`（含 `resolveCdrPanelView` 绑定运行目录与错误态回归）；`vite build` 打包成功。
+
+### CDR 第二轮及第三轮复审修复与全量复验（2026-12-03）
+
+针对分支合并前两轮独立复审提出的全部工程、物理口径与服务器同步问题完成修复并补齐回归单测：
+
+1. **河道背景模式与 paired ERW−Control 碳账本统一**（[config.rs](crates/colm-core/src/cdr/config.rs)、[erw_river.rs](crates/colm-core/src/cdr/erw_river.rs)、[spatial/runtime.rs](crates/colm-runtime/src/spatial/runtime.rs)、[river/material.rs](crates/colm-runtime/src/river/material.rs)、[river/mod.rs](crates/colm-runtime/src/river/mod.rs)、[cdr.rs](crates/colm-runtime/src/cdr.rs)、[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)、[cdr.rs](gui/src-tauri/src/cdr.rs)、[CdrResultsPanel.tsx](gui/src/features/results/CdrResultsPanel.tsx)）：
+   - `RiverCdrConfig` 默认与在线陆-河耦合统一采用 `full_solute` 全量溶质口径；GLORICH `background_file` 在冷启动（`t = 0`）按河段水量自动赋初值至 6 项 `CDR_*` 河道池；在耦合入口 `parse_cdr_toml` / `cdr_cmd` / `colm-rs` 显式拒绝 `perturbation_plus_background`，防止叠加全量土壤径流双计背景；离线核测试保留无截零带符号 `d_ta`。
+   - `cdr-summary` 与 Tauri `cdr_summary` 新增 `--control <path>` 配对差分口径（含远程 `remote-read --control` 透传），单算例明确标记 `gross_total`（「入海总碱度等效碳（含天然背景）」），仅选定零施岩对照组时输出 `Treatment − Control` 净移除增量（`net_erw_delta`）。
+2. **重启检查点一致性与跨文件 CDR 历史窗口清理**（[cdr_io.rs](crates/colm-runtime/src/cdr_io.rs)、[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[cdr_data.rs](crates/colm-runtime/src/cdr_data.rs)）：
+   - 重启旁车（陆面/河湖/历史半窗）改为临时文件 + `rename` 原子落盘并生成共享 `cdr_checkpoint_id`，同时回写主重启全局属性；纯湖泊块跳过旁车写出与读取要求；若材料描述符变化触发 `seed_cdr_aqueous = true` 则严禁加载磁盘已有 CDR 旁车，且严格拒绝缺失或不匹配的 `cdr_checkpoint_id` 撕裂检查点。
+   - CDR 历史跨文件续跑（如年频输出按月分文件）在正式记录落盘后自动剥离或删除前序文件中的临时切片（`remove_history_time_slice`）；新增变量向历史记录回填显式 `_FillValue`，`CDR_ROCK_MASS` 改为窗口末瞬时储量并新增 `CDR_APPLIED_ROCK_CUM`；经度与边界网格兼容跨日界线区域数据；PSD CSV 解析严格仅首条非注释非空行允许表头。
+3. **对照克隆完整资产复制与服务器发布/同步安全闭环**（[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)、[remote_cases.py](crates/colm-cli/src/remote_cmd/remote_cases.py)、[remote_cases.rs](gui/src-tauri/src/remote_cases.rs)、[remote.rs](gui/src-tauri/src/remote.rs)、[cdr.rs](gui/src-tauri/src/cdr.rs)）：
+   - `cdr-clone-control` 保留 `.colm-desktop.json` 科学/作物配置（剔除主机绑定字段），不再跳过 `DEF_SOLUTE_PARAM_FILES`，与 `cdr.toml` 相对资产一并复制算例内子目录文件或绝对化外部引用。
+   - `remote_cases.py` 维护 `.colm-desktop-managed.json` 托管白名单，拒绝在 `publish`/`sync` 时覆盖已有服务器目录中的未托管同名 `.csv`；`cdr_save_config` 保存后自动触发 `sync_case` 并带失败回滚，且将启用 CDR 的外部服务器路径纳入 `publish`/`sync`/运行前 `checks`（拒绝 `~/`、相对目录及 `..` 路径）。
+
+**最终全量验证结果（提交推送前实测）**：
+- `cargo clippy -p colm-core -p colm-model -p colm-runtime -p colm-cli --all-targets -- -D warnings`：0 警告通过。
+- `cargo test -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`；`drift_co2` `1 passed`、`drift_landcover` `1 passed`。
+  - `colm-model` lib：`61 passed; 0 failed`。
+  - `colm-runtime` lib：`292 passed; 0 failed; 2 ignored`（含 `cdr_history_cross_file_yearly_resume_removes_prior_provisional_slice_without_double_counting`、`p5_spatial_river_background_chemistry_loads_glorich_grid`）；`colm-rs` bin：`8 passed; 0 failed`（含 `cdr_restart_rejects_checkpoint_mismatch_and_refuses_to_mix_cold_aqueous_with_old_sidecar`）。
+  - `colm-cli`：`921 passed; 0 failed; 1 ignored`（含 `cdr_summary_paired_control_reports_exact_net_erw_delta_and_rejects_nonzero_control`、`cdr_clone_control_preserves_crop_metadata_and_copies_solute_param_files`）；集成测试 `engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`36 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)`：0 警告；`728 passed; 0 failed; 1 ignored`。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 全通过；`test-react.mjs` 22 个套件 `1859 passed; 0 failed`；`vite build` 打包成功。
+
+### CDR 第四轮复审 8 项修复与全量复验（2026-12-03）
+
+针对第四轮独立复审指出的 6 项主问题与 2 项补充问题全部完成修复、测试覆盖与全套验证：
+
+1. **配对碳账本严格校验时间区间、步长、区域与有效记录掩码**（[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：`build_summary_with_control` 在计算 `Treatment − Control` 差值前逐项校验两组 `n_patches`、`n_river_cells`、记录条数、逐条 `time` 时间戳、`CDR_INTERVAL_SECONDS` 窗口长度（容差 1 s）以及土壤/河道有效记录掩码一致，不一致立即报错拒绝返回失真净值。
+2. **中断回滚遗留历史与重叠区间防重算闭环**（[cdr_io.rs](crates/colm-runtime/src/cdr_io.rs)、[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：`CdrHistoryAccumulator::prune_conflicting_history_slices` 在写入记录 `[new_start_s, new_end_s]` 前扫描目录下全部 `<stem>_cdr_hist_*.nc` 文件，自动剥离或删除一切越过 `new_start_s` 或重复的未来/临时切片；`build_single_summary` 读取时同步拒绝时间戳重复/乱序与区间重叠（`cur_start_s < prev_end_s`）的历史文件。
+3. **服务器 `publish`/`sync` 与 `.colm-desktop-managed.json` 单事务原子提交及回滚**（[remote_cases.py](crates/colm-cli/src/remote_cmd/remote_cases.py)）：将配置文件、受控 `.csv`、`.colm-desktop-managed.json`、`.colm-desktop-server.json` 及 `.colm-desktop-publication.json` 纳入同一 `staged`/`applied` 事务与逆序回滚块，元清单落盘异常时完整撤销新写入 CSV 与配置并保持后续重试正常。
+4. **全流域单次检查点共享标识与开放历史窗口强制校验**（[cdr_io.rs](crates/colm-runtime/src/cdr_io.rs)、[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)）：单点与空间（周期/终点）写出每轮仅生成单个 `cdr_checkpoint_id`，统一印记至全部陆面块、河道重启及开放历史窗口旁车，并在主重启附写 `cdr_hist_window_open` 属性；恢复前通过 `validate_cdr_checkpoint_set` 统一核验整套陆面块与河道的冷/热状态一致、共享同一 `checkpoint_id` 与开窗标志，拒绝跨批次混拼或跳过缺失的开放历史窗口。
+5. **服务器配对解析对照实际运行目录及同机校验**（[remote.rs](gui/src-tauri/src/remote.rs)、[cdr.rs](gui/src-tauri/src/cdr.rs)、[remote_cmd.rs](crates/colm-cli/src/remote_cmd.rs)）：新增 `remote_control_result_dir`，从对照已完成的 `.colm-remote.json`（含 `runs/<operation>` 或历史 `recorded_run_case`）解析服务器 `remote_case`，拒绝未确认 pending 作业、跨主机对照与纯本地路径直传 SSH；`remote-read` 同步校验 `--control` 为合法服务器绝对路径。
+6. **对照克隆完整保留 `model-binding.json`、`case-data.json`、材料文件相对路径与 `hybrid_climate/`**（[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：`cmd_clone_control` 保持全部 4 项材料参数文件的相对资产复制，同步复制并重写 `model-binding.json` 与 `case-data.json`（保留冻结模型版本、`case_field_edits` 及 `process_file_bindings` 并对齐新 `case.nml` SHA-256），克隆后经 `Registry::migrate_case` 与 `materialize_run` 端到端验证仍命中同一自定义模型版本。
+7. **界面配对失败提示保持与结构化 `toml` 资产解析**（[CdrResultsPanel.tsx](gui/src/features/results/CdrResultsPanel.tsx)、[materialize.rs](crates/colm-model/src/materialize.rs)、[remote_cases.rs](gui/src-tauri/src/remote_cases.rs)）：`CdrResultsPanel` 改为纯 reducer `reduceCdrPairingState` 管理配对目录与错误信息，回退单算例总值时保留 `pairError` 横幅直至重试、清除或切换 `runDir`；`colm-model` 导出 `inspect_cdr_toml_assets` / `rewrite_cdr_toml_asset_paths`，替换 `remote_cases.rs` 逐行解析以完整支持引号表头、引号键、点分键及内联表。
+
+**第四轮全量实测验证（全部通过，0 警告 / 0 失败）**：
+- `cargo fmt --all --check` & `(cd gui/src-tauri && cargo fmt --all --check)`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 错误、0 警告。
+- `cargo test -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`（`drift_co2` 1、`drift_landcover` 1）。
+  - `colm-model` lib：`62 passed; 0 failed`。
+  - `colm-runtime` lib：`293 passed; 0 failed; 2 ignored`（含 `cdr_history_rollback_to_earlier_checkpoint_removes_orphaned_later_slices_across_files`）；`colm-rs` bin：`9 passed; 0 failed`（含 `cdr_checkpoint_set_enforces_single_batch_id_across_blocks_river_and_open_history_window`）。
+  - `colm-cli`：`923 passed; 0 failed; 1 ignored`（含 `cdr_summary_rejects_mismatched_control_periods_domains_and_overlapping_history`、`cdr_clone_control_preserves_custom_model_binding_and_case_data_overrides`）；`engine_pack` 1、`remote_operator_stop` 1、`ssh_auth` 2、`study_cli_tuning` 24。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`37 passed`（含 `test_sync_and_publish_rollback_completely_on_manifest_io_failure_so_retry_succeeds`）。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)`：0 警告；`729 passed; 0 failed; 1 ignored`（含 `remote_control_result_dir_resolves_completed_run_record_not_source_dir` 及引号/内联表 TOML 同步测试）。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1860 passed; 0 failed`（含 `reduceCdrPairingState` 回退保错回归）；`vite build` 打包成功。

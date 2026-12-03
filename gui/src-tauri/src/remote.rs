@@ -835,6 +835,16 @@ fn run_source(case: &str) -> Result<PathBuf, String> {
 
 /// The source intent takes precedence even when an older completed record still exists.
 fn run_record(case: &str) -> Result<Option<(Value, bool, String)>, String> {
+    run_record_with(case, |source| {
+        let history = colm_history::History::open_default().map_err(|error| error.to_string())?;
+        recorded_run_case(&history, source)
+    })
+}
+
+fn run_record_with<F>(case: &str, lookup: F) -> Result<Option<(Value, bool, String)>, String>
+where
+    F: FnOnce(&std::path::Path) -> Result<Option<(PathBuf, bool)>, String>,
+{
     let source = run_source(case)?;
     let pending = source.join(".colm-remote-pending.json");
     match std::fs::read(&pending) {
@@ -872,8 +882,7 @@ fn run_record(case: &str) -> Result<Option<(Value, bool, String)>, String> {
     let mut target = PathBuf::from(case);
     let mut path = target.join(".colm-remote.json");
     if target.canonicalize().map_err(|e| e.to_string())? == source {
-        let history = colm_history::History::open_default().map_err(|error| error.to_string())?;
-        if let Some((recorded, unresolved)) = recorded_run_case(&history, &source)? {
+        if let Some((recorded, unresolved)) = lookup(&source)? {
             if unresolved || !path.try_exists().map_err(|error| error.to_string())? {
                 target = recorded;
                 path = target.join(".colm-remote.json");
@@ -1610,6 +1619,60 @@ pub(crate) fn server_case_args(case: &str, host: &str) -> Result<Vec<String>, St
     Ok(vec!["--server-case".into(), directory])
 }
 
+/// Resolve the completed server result directory (`remote_case`, e.g. `.../runs/<op>`) for a
+/// Control case used in paired `cdr-summary`, verifying that it ran on `expected_host` and is not
+/// pending or local-only.
+pub(crate) fn remote_control_result_dir(
+    control_case: &str,
+    expected_host: &str,
+) -> Result<String, String> {
+    remote_control_result_dir_with(control_case, expected_host, |source| {
+        let history = colm_history::History::open_default().map_err(|error| error.to_string())?;
+        recorded_run_case(&history, source)
+    })
+}
+
+fn remote_control_result_dir_with<F>(
+    control_case: &str,
+    expected_host: &str,
+    lookup: F,
+) -> Result<String, String>
+where
+    F: FnOnce(&std::path::Path) -> Result<Option<(PathBuf, bool)>, String>,
+{
+    let Some((record, pending, _target)) = run_record_with(control_case, lookup)? else {
+        return Err(
+            "对照算例尚无已完成的服务器运行记录，无法在服务器上配对计算；请先在同服务器完成对照运行，或将主算例结果完整取回本机后再配对"
+                .into(),
+        );
+    };
+    if pending {
+        return Err(
+            "对照算例的远程提交尚未完成确认，不能用于配对计算；请先核对对照作业状态".into(),
+        );
+    }
+    let ctrl_host = record["host"]
+        .as_str()
+        .filter(|h| !h.is_empty() && !h.contains(|c: char| c.is_whitespace() || c.is_control()))
+        .ok_or("对照算例的远程作业记录缺少有效主机")?;
+    if ctrl_host != expected_host {
+        return Err(format!(
+            "对照算例位于服务器 {ctrl_host}，与当前算例服务器 {expected_host} 不一致"
+        ));
+    }
+    let remote_case = record["remote_case"]
+        .as_str()
+        .map(str::trim)
+        .filter(|dir| {
+            dir.starts_with('/')
+                && !dir.trim_end_matches('/').is_empty()
+                && !dir.contains(|c: char| c.is_control() || c == '\\')
+                && !dir.split('/').any(|part| matches!(part, "." | ".."))
+        })
+        .ok_or("对照算例的远程作业记录缺少有效的服务器结果目录 remote_case")?;
+    Ok(remote_case.trim_end_matches('/').to_owned())
+}
+
 /// 调度与环境的参数（编内核、跑算例共用）。
 pub(crate) fn scheduler_args(server: &Server) -> Vec<String> {
     let mut args: Vec<String> = vec!["--scheduler".into(), server.scheduler.clone()];
@@ -1682,9 +1745,9 @@ async fn validate_server_case_inputs(
     kernel: &str,
     revision: Option<colm_model::VersionRef>,
 ) -> Result<(), String> {
-    if server_case_owner(case)?.is_none() {
+    let Some((_, remote)) = server_case_owner(case)? else {
         return Ok(());
-    }
+    };
     let preview = if PathBuf::from(case).join(colm_model::RUN_MANIFEST).is_file() {
         None
     } else {
@@ -1700,11 +1763,14 @@ async fn validate_server_case_inputs(
         let text = std::fs::read_to_string(PathBuf::from(dir).join("case.nml"))
             .map_err(|error| error.to_string())?;
         let doc = colm_namelist::parse(&text).map_err(|error| error.to_string())?;
-        let checks = crate::config::server_runtime_paths(
-            &doc,
-            std::path::Path::new(case),
-            (!kernel.is_empty()).then_some(kernel),
-        )?;
+        let checks = crate::remote_cases::merge_server_checks(
+            crate::config::server_runtime_paths(
+                &doc,
+                std::path::Path::new(case),
+                (!kernel.is_empty()).then_some(kernel),
+            )?,
+            crate::remote_cases::cdr_server_checks(std::path::Path::new(dir), &remote)?,
+        );
         check_server_paths(app.clone(), host, checks).await
     }
     .await;
@@ -2963,6 +3029,108 @@ mod server_case_routing_tests {
         std::fs::write(root.join(".colm-desktop.json"), br#"{"run_host":"server"}"#).unwrap();
         assert!(server_case_args(&case, "server").unwrap().is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remote_control_result_dir_resolves_completed_run_record_not_source_dir() {
+        let root = std::env::temp_dir().join(format!("colm-ctrl-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = root.join("ctrl_case");
+        let run_dir = src.join("runs").join("op-ctrl-1");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(src.join("case.nml"), "&nl_colm\n/\n").unwrap();
+        // Source mirror points at server source case; completed run lives under runs/op-ctrl-1!
+        std::fs::write(
+            src.join(".colm-desktop.json"),
+            br#"{"run_host":"hpc-a","remote_directory":"/srv/cases/ctrl_case"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            run_dir.join(colm_model::RUN_MANIFEST),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": 1,
+                "operation_id": "op-ctrl-1",
+                "source_case": src,
+                "run_case": run_dir,
+                "version": {"id": "official", "revision": 1},
+                "code": {"kind": "official", "workspace": null, "commit": null, "source_sha256": "0".repeat(64)},
+                "case_sha256": "0".repeat(64),
+                "effective_nml_sha256": "0".repeat(64),
+                "overlay_sha256": "0".repeat(64),
+                "revision_fingerprint": "0".repeat(64),
+                "artifact_paths": [],
+                "inputs": {}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            run_dir.join(".colm-remote.json"),
+            br#"{"host":"hpc-a","remote_case":"/srv/cases/ctrl_case/runs/op-ctrl-1/"}"#,
+        )
+        .unwrap();
+
+        let no_lookup = |_: &std::path::Path| Ok(None);
+        // Materialized run dir resolves to the actual runs/op-ctrl-1 output directory, NOT /srv/cases/ctrl_case.
+        assert_eq!(
+            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", no_lookup).unwrap(),
+            "/srv/cases/ctrl_case/runs/op-ctrl-1"
+        );
+        // Passing the source dir also resolves to runs/op-ctrl-1 via history lookup.
+        let with_lookup = |_: &std::path::Path| Ok(Some((run_dir.clone(), false)));
+        assert_eq!(
+            remote_control_result_dir_with(src.to_str().unwrap(), "hpc-a", with_lookup).unwrap(),
+            "/srv/cases/ctrl_case/runs/op-ctrl-1"
+        );
+
+        // Host mismatch is rejected.
+        let host_err =
+            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-b", no_lookup)
+                .unwrap_err();
+        assert!(host_err.contains("不一致"));
+
+        // Local-only Control without .colm-remote.json is rejected rather than sending Mac path to SSH.
+        let local_only = root.join("local_ctrl");
+        std::fs::create_dir_all(&local_only).unwrap();
+        std::fs::write(local_only.join("case.nml"), "&nl_colm\n/\n").unwrap();
+        let local_err =
+            remote_control_result_dir_with(local_only.to_str().unwrap(), "hpc-a", no_lookup)
+                .unwrap_err();
+        assert!(local_err.contains("服务器运行记录"));
+
+        // Relative/invalid remote_case is rejected.
+        std::fs::write(
+            run_dir.join(".colm-remote.json"),
+            br#"{"host":"hpc-a","remote_case":"relative/path"}"#,
+        )
+        .unwrap();
+        assert!(
+            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", no_lookup).is_err()
+        );
+
+        // Pending submission is rejected.
+        std::fs::write(
+            src.join(".colm-remote-pending.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": 1,
+                "source_case": src.canonicalize().unwrap(),
+                "run_case": run_dir.canonicalize().unwrap(),
+                "host": "hpc-a",
+                "root": "/srv/colm",
+                "job": "12345",
+                "engine": "rust",
+                "remote_case": "/srv/cases/ctrl_case/runs/op-ctrl-1",
+                "provenance": {"operation_id": "op-ctrl-2"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let pend_err =
+            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", no_lookup)
+                .unwrap_err();
+        assert!(pend_err.contains("尚未完成确认"), "got: {pend_err}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

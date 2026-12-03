@@ -216,7 +216,8 @@ pub fn soil_biogeochem_nitrif_denitrif_cdr(
                 v.smin_nh4_vr[j] * k_nitr_vr
             };
             f.pot_f_nit_vr[j] = nh4_nitr_base.max(0.0) * (1.0 - anaerobic_frac);
-            f.pot_f_denit_vr[j] = anaerobic_frac * fmax_carbon.min(fmax_nitrate).max(0.0) * fr_ph_denit;
+            f.pot_f_denit_vr[j] =
+                anaerobic_frac * fmax_carbon.min(fmax_nitrate).max(0.0) * fr_ph_denit;
         }
 
         let ratio_k1 = (-diffus).contract(350.0, 38.4).max(1.7);

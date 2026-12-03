@@ -130,10 +130,9 @@ fn material_runtime_auto_mounts_six_cdr_solutes_and_requires_vsf() {
     );
 
     // 2. Enabled CDR with empty DEF_SOLUTE_NAMES -> auto-mounts all 6 CDR_* tracers
-    let (rt, indices) =
-        crate::material::MaterialRuntime::from_document_with_cdr(&doc_empty, true)
-            .unwrap()
-            .expect("CDR must create MaterialRuntime");
+    let (rt, indices) = crate::material::MaterialRuntime::from_document_with_cdr(&doc_empty, true)
+        .unwrap()
+        .expect("CDR must create MaterialRuntime");
     let indices = indices.expect("indices must be returned");
     assert_eq!(indices, [0, 1, 2, 3, 4, 5]);
     assert!(rt.has_transport());
@@ -144,7 +143,8 @@ fn material_runtime_auto_mounts_six_cdr_solutes_and_requires_vsf() {
 
     // 3. Enabled CDR alongside existing DEF_SOLUTE_NAMES = 'NO3'
     let doc_with_no3 = minimal_case_document("");
-    let text_no3 = "&nl_colm\nDEF_CASE_NAME = 'cdr_no3'\nDEF_USE_VariablySaturatedFlow = .true.\n/\n\
+    let text_no3 =
+        "&nl_colm\nDEF_CASE_NAME = 'cdr_no3'\nDEF_USE_VariablySaturatedFlow = .true.\n/\n\
                     &nl_colm_material\nDEF_SOLUTE_NAMES = 'NO3'\n/\n";
     let _ = doc_empty;
     let _ = doc_with_no3;
@@ -164,7 +164,10 @@ fn material_runtime_auto_mounts_six_cdr_solutes_and_requires_vsf() {
     .unwrap();
     let dup_err =
         crate::material::MaterialRuntime::from_document_with_cdr(&doc_dup, true).unwrap_err();
-    assert!(dup_err.to_string().contains("DEF_SOLUTE_NAMES"), "{dup_err}");
+    assert!(
+        dup_err.to_string().contains("DEF_SOLUTE_NAMES"),
+        "{dup_err}"
+    );
 
     // 5. Reject Campbell without VSF when CDR is enabled
     let doc_no_vsf = colm_namelist::parse(
@@ -175,7 +178,9 @@ fn material_runtime_auto_mounts_six_cdr_solutes_and_requires_vsf() {
     let vsf_err =
         crate::material::MaterialRuntime::from_document_with_cdr(&doc_no_vsf, true).unwrap_err();
     assert!(
-        vsf_err.to_string().contains("DEF_USE_VariablySaturatedFlow"),
+        vsf_err
+            .to_string()
+            .contains("DEF_USE_VariablySaturatedFlow"),
         "{vsf_err}"
     );
 }
@@ -200,12 +205,21 @@ years = [2017, 2018]
 
     // Multi-step day (dt = 1800s): fires ONLY on first step (sec = 1800), NOT second step (sec = 3600).
     assert!((rt.rock_application_kg_m2([2017, 120, 1800], 1800.0, 0.0) - 5.0).abs() < 1e-12);
-    assert_eq!(rt.rock_application_kg_m2([2017, 120, 3600], 1800.0, 5.0), 0.0);
+    assert_eq!(
+        rt.rock_application_kg_m2([2017, 120, 3600], 1800.0, 5.0),
+        0.0
+    );
     // Daily step (dt = 86400s): end_time has sec = 86400.
     assert!((rt.rock_application_kg_m2([2018, 120, 86400], 86400.0, 5.0) - 5.0).abs() < 1e-12);
     // Excluded year
-    assert_eq!(rt.rock_application_kg_m2([2016, 120, 1800], 1800.0, 0.0), 0.0);
-    assert_eq!(rt.rock_application_kg_m2([2019, 120, 86400], 86400.0, 10.0), 0.0);
+    assert_eq!(
+        rt.rock_application_kg_m2([2016, 120, 1800], 1800.0, 0.0),
+        0.0
+    );
+    assert_eq!(
+        rt.rock_application_kg_m2([2019, 120, 86400], 86400.0, 10.0),
+        0.0
+    );
 
     // Single application
     let loaded_once = parse_cdr_toml(
@@ -272,7 +286,9 @@ fn coupled_soil_forcing(
             clay_pct: 24.0,
             sand_pct: 20.0,
             om_density_kg_m3: om_layer,
-            co2_resp_mol_m3_s: 3.0e-6 * 2.0_f64.powf((temp_k - 293.15) / 10.0) * (-z_mid / 0.35).exp(),
+            co2_resp_mol_m3_s: 3.0e-6
+                * 2.0_f64.powf((temp_k - 293.15) / 10.0)
+                * (-z_mid / 0.35).exp(),
             f_nit_g_m3_s: f_nit_layer,
         }
     });
@@ -322,8 +338,9 @@ impl CoupledColumnSim {
         let dz = colm_layer_grid_dz();
         let wliq_layer: [f64; SOIL_LAYERS] = std::array::from_fn(|j| dz[j] * 280.0);
         let minerals = config.resolve_minerals().unwrap();
-        let psd = colm_core::cdr::build_default_psd(config.feedstock.p80_um, config.feedstock.n_bins)
-            .unwrap();
+        let psd =
+            colm_core::cdr::build_default_psd(config.feedstock.p80_um, config.feedstock.n_bins)
+                .unwrap();
         let forcing = coupled_soil_forcing(
             &dz,
             288.15,
@@ -819,7 +836,8 @@ default_soil_ph = 5.2
     let mut aq_work = aqueous;
     for day in 0..180 {
         let dose = if day == 0 { 5.0 } else { 0.0 };
-        let step_f = coupled_soil_forcing(&dz, 295.15, &wliq_layer, 1300.0, 40.0, 0.0, 86_400.0, dose);
+        let step_f =
+            coupled_soil_forcing(&dz, 295.15, &wliq_layer, 1300.0, 40.0, 0.0, 86_400.0, dose);
         soil_step(
             &mut erw,
             &mut aq_work,
@@ -967,15 +985,15 @@ default_soil_ph = 5.2
 
 #[test]
 fn p3_river_erw_routing_degassing_precip_and_terminal_accounting() {
-    use colm_core::cdr::{
-        ocean_capture_efficiency, RiverBackgroundMode, RiverCdrConfig, IDX_CDR_CA, IDX_CDR_DIC,
-        IDX_CDR_MG, IDX_CDR_NAK,
-    };
     use crate::river::material::RiverMaterials;
     use crate::river::network::{
         FloodplainCurve, RiverNetwork, RiverSystem, RunoffRouting, INLAND_DEPRESSION, RIVER_MOUTH,
     };
     use crate::river::{RiverModel, RiverState};
+    use colm_core::cdr::{
+        ocean_capture_efficiency, RiverBackgroundMode, RiverCdrConfig, IDX_CDR_CA, IDX_CDR_DIC,
+        IDX_CDR_MG, IDX_CDR_NAK,
+    };
 
     let mut set = MaterialSet::default();
     let indices = set.append_cdr_solutes().unwrap();
@@ -1052,9 +1070,7 @@ fn p3_river_erw_routing_degassing_precip_and_terminal_accounting() {
     };
 
     let wdsrf = vec![1.5; n];
-    let volwater: Vec<f64> = (0..n)
-        .map(|i| network.curves[i].volume(wdsrf[i]))
-        .collect();
+    let volwater: Vec<f64> = (0..n).map(|i| network.curves[i].volume(wdsrf[i])).collect();
     let rstate = RiverState {
         wdsrf,
         veloc: vec![0.6; n],
@@ -1141,20 +1157,45 @@ fn p3_river_erw_routing_degassing_precip_and_terminal_accounting() {
     for _ in 0..6 {
         m_on.update_cdr_forcing(&air_temp_k, &included, 400.0e-6);
         let r1 = m_on
-            .step(&runoff_mm_s, Some(&mat_runoff), None, &included, 3600.0, 2020)
+            .step(
+                &runoff_mm_s,
+                Some(&mat_runoff),
+                None,
+                &included,
+                3600.0,
+                2020,
+            )
             .unwrap();
         let r2 = m_off
-            .step(&runoff_mm_s, Some(&mat_runoff), None, &included, 3600.0, 2020)
+            .step(
+                &runoff_mm_s,
+                Some(&mat_runoff),
+                None,
+                &included,
+                3600.0,
+                2020,
+            )
             .unwrap();
         let r3 = m_off2
-            .step(&runoff_mm_s, Some(&mat_runoff), None, &included, 3600.0, 2020)
+            .step(
+                &runoff_mm_s,
+                Some(&mat_runoff),
+                None,
+                &included,
+                3600.0,
+                2020,
+            )
             .unwrap();
         assert!(r1 && r2 && r3);
         for (k, &itrc) in indices.iter().enumerate() {
             // remap_to_catchments on 1-to-1 grid gives mat_runoff[itrc][i], * area[i] * 1e-3 = kmol added
             // wait: remap_to_catchments returns mean per unit area? No! Let's check: grid = sum(v*area)/grid_area = v,
             // out[i] = sum(v * area_i) = v * area[i]. Then trc = uc * 1e-3 -> v * area * 1e-3 kmol.
-            added_kmol[k] += mat_runoff[itrc].iter().zip(&area).map(|(v, a)| v * a * 1.0e-3).sum::<f64>();
+            added_kmol[k] += mat_runoff[itrc]
+                .iter()
+                .zip(&area)
+                .map(|(v, a)| v * a * 1.0e-3)
+                .sum::<f64>();
         }
     }
 
@@ -1166,7 +1207,10 @@ fn p3_river_erw_routing_degassing_precip_and_terminal_accounting() {
 
     // 2. CDR reactions occurred on the coupled run
     let cdr = m_on.cdr.as_ref().unwrap();
-    assert!(cdr.state.degas_cum_mol_c > 0.0, "expected river CO2 degassing");
+    assert!(
+        cdr.state.degas_cum_mol_c > 0.0,
+        "expected river CO2 degassing"
+    );
     assert!(
         cdr.state.precip_cum_mol_c > 0.0,
         "expected secondary calcite precip above Omega_crit=5"
@@ -1181,7 +1225,11 @@ fn p3_river_erw_routing_degassing_precip_and_terminal_accounting() {
     );
 
     // 3. Ocean capture efficiency accounting excludes inland depression
-    let eta = ocean_capture_efficiency(400.0, cdr.config.ocean_salinity_psu, cdr.config.ocean_temp_c);
+    let eta = ocean_capture_efficiency(
+        400.0,
+        cdr.config.ocean_salinity_psu,
+        cdr.config.ocean_temp_c,
+    );
     assert!(
         (cdr.state.ocean_cdr_cum_mol_c - eta * cdr.state.ocean_export_ta_cum_molc).abs() < 1.0e-6
     );
@@ -1234,10 +1282,7 @@ fn p4_cdr_restart_sidecar_roundtrip_is_bitwise_identical() {
         SOIL_LAYERS,
     };
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "colm_p4_cdr_restart_{}",
-        std::process::id()
-    ));
+    let tmp_dir = std::env::temp_dir().join(format!("colm_p4_cdr_restart_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
 
@@ -1350,16 +1395,32 @@ fn p4_cdr_restart_sidecar_roundtrip_is_bitwise_identical() {
         psd_radii_m: vec![1.0e-5, 4.5e-5],
         psd_fractions: vec![0.25, 0.75],
     };
-    write_cdr_restart(&land_sidecar, Some(&land_expected), None, Some(&meta)).unwrap();
+    write_cdr_restart(
+        &land_sidecar,
+        Some(&land_expected),
+        None,
+        Some(&meta),
+        Some("ckpt-land-1"),
+    )
+    .unwrap();
     let land_read = read_cdr_restart(&land_sidecar).unwrap();
     assert_eq!(land_read.land.as_ref(), Some(&land_expected));
     assert_eq!(land_read.meta.as_ref(), Some(&meta));
+    assert_eq!(land_read.checkpoint_id.as_deref(), Some("ckpt-land-1"));
     assert!(land_read.river.is_none());
 
-    write_cdr_restart(&riv_sidecar, None, Some(&river_expected), None).unwrap();
+    write_cdr_restart(
+        &riv_sidecar,
+        None,
+        Some(&river_expected),
+        None,
+        Some("ckpt-riv-1"),
+    )
+    .unwrap();
     let riv_read = read_cdr_restart(&riv_sidecar).unwrap();
     assert!(riv_read.land.is_none());
     assert_eq!(riv_read.river.as_ref(), Some(&river_expected));
+    assert_eq!(riv_read.checkpoint_id.as_deref(), Some("ckpt-riv-1"));
 
     let nc = netcdf::open(&land_sidecar).unwrap();
     let schema = nc
@@ -1367,7 +1428,10 @@ fn p4_cdr_restart_sidecar_roundtrip_is_bitwise_identical() {
         .unwrap()
         .value()
         .unwrap();
-    assert_eq!(schema, netcdf::AttributeValue::Int(CDR_RESTART_SCHEMA_VERSION));
+    assert_eq!(
+        schema,
+        netcdf::AttributeValue::Int(CDR_RESTART_SCHEMA_VERSION)
+    );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
@@ -1384,10 +1448,7 @@ fn p4_cdr_history_companion_writes_all_spec_variables() {
     use colm_core::CalendarTime;
     use colm_hist::schedule::ScheduledRecord;
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "colm_p4_cdr_hist_{}",
-        std::process::id()
-    ));
+    let tmp_dir = std::env::temp_dir().join(format!("colm_p4_cdr_hist_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
 
@@ -1559,7 +1620,10 @@ fn p4_cdr_history_companion_writes_all_spec_variables() {
                 .variable(name)
                 .unwrap_or_else(|| panic!("missing variable {name}"));
             assert!(var.attribute("units").is_some(), "{name} missing units");
-            assert!(var.attribute("long_name").is_some(), "{name} missing long_name");
+            assert!(
+                var.attribute("long_name").is_some(),
+                "{name} missing long_name"
+            );
         }
         let leach_ta = file
             .variable("CDR_LEACH_TA")
@@ -1589,7 +1653,8 @@ fn p5_spatial_soil_chem_reader_supports_250m_tiles_and_3d_grids() {
     use crate::cdr_data::SpatialSoilChemReader;
 
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_dir = std::env::temp_dir().join(format!("colm_cdr_p5_soil_{}_{}", std::process::id(), seq));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("colm_cdr_p5_soil_{}_{}", std::process::id(), seq));
     let dir_250m = tmp_dir.join("250m");
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&dir_250m).unwrap();
@@ -1604,8 +1669,14 @@ fn p5_spatial_soil_chem_reader_supports_250m_tiles_and_3d_grids() {
         let mut f_ph = netcdf::create(dir_250m.join(format!("phh2o_{tag}_mean_250m.nc"))).unwrap();
         f_ph.add_dimension("lat", 2).unwrap();
         f_ph.add_dimension("lon", 2).unwrap();
-        f_ph.add_variable::<f64>("lat", &["lat"]).unwrap().put_values(&lats, ..).unwrap();
-        f_ph.add_variable::<f64>("lon", &["lon"]).unwrap().put_values(&lons, ..).unwrap();
+        f_ph.add_variable::<f64>("lat", &["lat"])
+            .unwrap()
+            .put_values(&lats, ..)
+            .unwrap();
+        f_ph.add_variable::<f64>("lon", &["lon"])
+            .unwrap()
+            .put_values(&lons, ..)
+            .unwrap();
         let mut v_ph = f_ph.add_variable::<i16>("Band1", &["lat", "lon"]).unwrap();
         v_ph.put_attribute("_FillValue", -32768_i16).unwrap();
         v_ph.put_values(&ph_i16, ..).unwrap();
@@ -1613,8 +1684,16 @@ fn p5_spatial_soil_chem_reader_supports_250m_tiles_and_3d_grids() {
         let mut f_cec = netcdf::create(dir_250m.join(format!("cec_{tag}_mean_250m.nc"))).unwrap();
         f_cec.add_dimension("lat", 2).unwrap();
         f_cec.add_dimension("lon", 2).unwrap();
-        f_cec.add_variable::<f64>("lat", &["lat"]).unwrap().put_values(&lats, ..).unwrap();
-        f_cec.add_variable::<f64>("lon", &["lon"]).unwrap().put_values(&lons, ..).unwrap();
+        f_cec
+            .add_variable::<f64>("lat", &["lat"])
+            .unwrap()
+            .put_values(&lats, ..)
+            .unwrap();
+        f_cec
+            .add_variable::<f64>("lon", &["lon"])
+            .unwrap()
+            .put_values(&lons, ..)
+            .unwrap();
         let mut v_cec = f_cec.add_variable::<i16>("Band1", &["lat", "lon"]).unwrap();
         v_cec.put_attribute("_FillValue", -32768_i16).unwrap();
         v_cec.put_values(&cec_i16, ..).unwrap();
@@ -1643,10 +1722,22 @@ fn p5_spatial_soil_chem_reader_supports_250m_tiles_and_3d_grids() {
         f.add_dimension("depth", 2).unwrap();
         f.add_dimension("lat", 2).unwrap();
         f.add_dimension("lon", 2).unwrap();
-        f.add_variable::<f64>("depth_top_cm", &["depth"]).unwrap().put_values(&[0.0, 10.0], ..).unwrap();
-        f.add_variable::<f64>("depth_bot_cm", &["depth"]).unwrap().put_values(&[10.0, 400.0], ..).unwrap();
-        f.add_variable::<f64>("lat", &["lat"]).unwrap().put_values(&lats, ..).unwrap();
-        f.add_variable::<f64>("lon", &["lon"]).unwrap().put_values(&lons, ..).unwrap();
+        f.add_variable::<f64>("depth_top_cm", &["depth"])
+            .unwrap()
+            .put_values(&[0.0, 10.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("depth_bot_cm", &["depth"])
+            .unwrap()
+            .put_values(&[10.0, 400.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("lat", &["lat"])
+            .unwrap()
+            .put_values(&lats, ..)
+            .unwrap();
+        f.add_variable::<f64>("lon", &["lon"])
+            .unwrap()
+            .put_values(&lons, ..)
+            .unwrap();
         // Shape [2, 2, 2]: depth=0 => 5.1 everywhere at [0,1]; depth=1 => 6.9 everywhere at [0,1]
         f.add_variable::<f64>("phh2o", &["depth", "lat", "lon"])
             .unwrap()
@@ -1654,7 +1745,10 @@ fn p5_spatial_soil_chem_reader_supports_250m_tiles_and_3d_grids() {
             .unwrap();
         f.add_variable::<f64>("cec", &["depth", "lat", "lon"])
             .unwrap()
-            .put_values(&[100.0, 180.0, 120.0, 200.0, 100.0, 180.0, 120.0, 200.0], ..)
+            .put_values(
+                &[100.0, 180.0, 120.0, 200.0, 100.0, 180.0, 120.0, 200.0],
+                ..,
+            )
             .unwrap();
     }
 
@@ -1687,20 +1781,21 @@ fn p5_spatial_soil_chem_reader_supports_250m_tiles_and_3d_grids() {
 
 #[test]
 fn p5_application_map_cropland_mask_and_max_ph_filter_rock_doses() {
+    use crate::assembly::{
+        assemble_standard_lct_template, LandPhysicsParameters, RestartStateFiles,
+        StandardLctRunoffScheme,
+    };
+    use crate::cdr_data::SpatialApplicationMapReader;
     use colm_core::{
         HydraulicModel, LandCoverScheme, ObservationHeightMode, PlantHydraulicParameters,
         PrecipitationPhaseScheme, RootFractionScheme, StomataOptions, SurfaceLayerScheme,
         ThermalConductivityScheme,
     };
     use colm_init::fixtures::SyntheticRestart;
-    use crate::assembly::{
-        assemble_standard_lct_template, LandPhysicsParameters, RestartStateFiles,
-        StandardLctRunoffScheme,
-    };
-    use crate::cdr_data::SpatialApplicationMapReader;
 
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_dir = std::env::temp_dir().join(format!("colm_cdr_p5_mask_{}_{}", std::process::id(), seq));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("colm_cdr_p5_mask_{}_{}", std::process::id(), seq));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
 
@@ -1788,8 +1883,14 @@ fn p5_application_map_cropland_mask_and_max_ph_filter_rock_doses() {
         let mut f = netcdf::create(&map_path).unwrap();
         f.add_dimension("lat", 2).unwrap();
         f.add_dimension("lon", 2).unwrap();
-        f.add_variable::<f64>("lat", &["lat"]).unwrap().put_values(&[30.0, 45.0], ..).unwrap();
-        f.add_variable::<f64>("lon", &["lon"]).unwrap().put_values(&[-100.0, -85.0], ..).unwrap();
+        f.add_variable::<f64>("lat", &["lat"])
+            .unwrap()
+            .put_values(&[30.0, 45.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("lon", &["lon"])
+            .unwrap()
+            .put_values(&[-100.0, -85.0], ..)
+            .unwrap();
         f.add_variable::<f64>("rate_t_ha", &["lat", "lon"])
             .unwrap()
             .put_values(&[0.0, 25.0, 50.0, 10.0], ..)
@@ -1853,11 +1954,7 @@ application_map_file = {:?}
     assert!(!rt.patch_eligible_for_application(&template, &erw_alkaline));
 
     erw_acidic.baseline_soil_ph_pw[0] = 5.8;
-    let map_rate = rt
-        .app_map
-        .as_ref()
-        .unwrap()
-        .sample_rate_t_ha(-85.0, 30.0);
+    let map_rate = rt.app_map.as_ref().unwrap().sample_rate_t_ha(-85.0, 30.0);
     let dose_kg_m2 = rt.rock_application_kg_m2_with_rate([2024, 120, 1800], 1800.0, 0.0, map_rate);
     assert!((dose_kg_m2 - 2.5).abs() < 1.0e-12);
 
@@ -1866,15 +1963,19 @@ application_map_file = {:?}
 
 #[test]
 fn p5_spatial_river_background_chemistry_loads_glorich_grid() {
-    use colm_core::cdr::{RiverBackgroundMode, RiverCdrConfig};
     use crate::river::material::RiverMaterials;
     use crate::river::network::{
         FloodplainCurve, RiverNetwork, RiverSystem, RunoffRouting, RIVER_MOUTH,
     };
     use crate::river::{RiverModel, RiverState};
+    use colm_core::cdr::{RiverBackgroundMode, RiverCdrConfig};
 
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_dir = std::env::temp_dir().join(format!("colm_cdr_p5_glorich_{}_{}", std::process::id(), seq));
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "colm_cdr_p5_glorich_{}_{}",
+        std::process::id(),
+        seq
+    ));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
 
@@ -1884,8 +1985,14 @@ fn p5_spatial_river_background_chemistry_loads_glorich_grid() {
         let mut f = netcdf::create(&bg_file).unwrap();
         f.add_dimension("lat", 1).unwrap();
         f.add_dimension("lon", 2).unwrap();
-        f.add_variable::<f64>("lat", &["lat"]).unwrap().put_values(&[0.0], ..).unwrap();
-        f.add_variable::<f64>("lon", &["lon"]).unwrap().put_values(&[-90.0, 90.0], ..).unwrap();
+        f.add_variable::<f64>("lat", &["lat"])
+            .unwrap()
+            .put_values(&[0.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("lon", &["lon"])
+            .unwrap()
+            .put_values(&[-90.0, 90.0], ..)
+            .unwrap();
         f.add_variable::<f64>("bg_alk_mol_l", &["lat", "lon"])
             .unwrap()
             .put_values(&[0.0004, 0.0042], ..)
@@ -1977,28 +2084,123 @@ fn p5_spatial_river_background_chemistry_loads_glorich_grid() {
         ..RiverCdrConfig::default()
     };
 
-    let mut model = RiverModel::new(network, routing, rstate, 3600.0, None, None, None)
-        .unwrap()
-        .with_materials(mats)
-        .unwrap()
-        .with_cdr(cfg, indices)
-        .unwrap()
-        .with_cdr_background(&bg_file)
-        .unwrap();
+    let mut model = RiverModel::new(
+        network.clone(),
+        routing.clone(),
+        rstate.clone(),
+        3600.0,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+    .with_materials(mats)
+    .unwrap()
+    .with_cdr(cfg, indices)
+    .unwrap()
+    .with_cdr_background(&bg_file, true)
+    .unwrap();
 
-    let bg = model.cdr.as_ref().unwrap().cell_background.as_ref().unwrap();
+    let bg = model
+        .cdr
+        .as_ref()
+        .unwrap()
+        .cell_background
+        .as_ref()
+        .unwrap();
     assert!((bg[0].alk_mol_l - 0.0004).abs() < 1.0e-9);
     assert!((bg[1].alk_mol_l - 0.0042).abs() < 1.0e-9);
 
     let zero_mat_runoff = vec![vec![0.0; n]; n_mat];
     model.update_cdr_forcing(&[295.0, 295.0], &[true, true], 400.0e-6);
     model
-        .step(&[1.0e-5, 1.0e-5], Some(&zero_mat_runoff), None, &[true, true], 3600.0, 2024)
+        .step(
+            &[1.0e-5, 1.0e-5],
+            Some(&zero_mat_runoff),
+            None,
+            &[true, true],
+            3600.0,
+            2024,
+        )
         .unwrap();
     let cdr = model.cdr.as_ref().unwrap();
     // High-alkalinity carbonate cell 1 should have noticeably higher pH & Omega than soft-water cell 0.
     assert!(cdr.state.last_ph[1] > cdr.state.last_ph[0] + 0.5);
     assert!(cdr.state.last_omega_calcite[1] > cdr.state.last_omega_calcite[0]);
+
+    // Also verify default FullSolute cold start seeds river pools from GLORICH background_file,
+    // measurably raising alkalinity/pH/Omega vs an unseeded FullSolute run, and verify
+    // `parse_cdr_toml` rejects `perturbation_plus_background` for online coupled land-river runs.
+    let mut set_fs = MaterialSet::default();
+    let idx_fs = set_fs.append_cdr_solutes().unwrap();
+    let make_fs_model = || {
+        let mats_fs = RiverMaterials::new(set_fs.clone(), n);
+        RiverModel::new(
+            network.clone(),
+            routing.clone(),
+            rstate.clone(),
+            3600.0,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .with_materials(mats_fs)
+        .unwrap()
+        .with_cdr(RiverCdrConfig::default(), idx_fs)
+        .unwrap()
+    };
+
+    let mut fs_no_bg = make_fs_model();
+    let mut fs_with_bg = make_fs_model().with_cdr_background(&bg_file, true).unwrap();
+    fs_no_bg.update_cdr_forcing(&[295.0, 295.0], &[true, true], 400.0e-6);
+    fs_with_bg.update_cdr_forcing(&[295.0, 295.0], &[true, true], 400.0e-6);
+    fs_no_bg
+        .step(
+            &[1.0e-5, 1.0e-5],
+            Some(&zero_mat_runoff),
+            None,
+            &[true, true],
+            3600.0,
+            2024,
+        )
+        .unwrap();
+    fs_with_bg
+        .step(
+            &[1.0e-5, 1.0e-5],
+            Some(&zero_mat_runoff),
+            None,
+            &[true, true],
+            3600.0,
+            2024,
+        )
+        .unwrap();
+
+    let ta_no_bg = fs_no_bg
+        .cdr
+        .as_ref()
+        .unwrap()
+        .state
+        .ocean_export_ta_cum_molc;
+    let ta_with_bg = fs_with_bg
+        .cdr
+        .as_ref()
+        .unwrap()
+        .state
+        .ocean_export_ta_cum_molc;
+    assert!(
+        ta_with_bg > ta_no_bg + 1.0,
+        "FullSolute GLORICH cold-start seeding must raise exported river TA ({ta_with_bg}) above unseeded ({ta_no_bg})"
+    );
+    assert!(
+        fs_with_bg.cdr.as_ref().unwrap().state.last_ph[1]
+            > fs_no_bg.cdr.as_ref().unwrap().state.last_ph[1] + 0.5,
+        "FullSolute GLORICH cold-start seeding must raise hardwater cell pH"
+    );
+
+    let coupled_pert_toml = "[cdr]\nenabled = true\n[erw.river]\nenabled = true\nbackground_mode = \"perturbation_plus_background\"\n";
+    let err = parse_cdr_toml(coupled_pert_toml, None, PathBuf::from("cdr.toml")).unwrap_err();
+    assert!(err.to_string().contains("full_solute"));
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
@@ -2098,11 +2300,16 @@ soil_ph_file = "~/.colm-desktop/cdr-data/soilgrids_v2_phh2o_cec_0p5deg.nc"
 [erw.river]
 background_file = "~/.colm-desktop/cdr-data/glorich_river_bg_0p5deg.nc"
 "#;
-        let loaded =
-            parse_cdr_toml(toml, Some(Path::new("/tmp/some_case")), PathBuf::from("/tmp/some_case/cdr.toml"))
-                .unwrap();
-        let expected_soil = PathBuf::from(&home).join(".colm-desktop/cdr-data/soilgrids_v2_phh2o_cec_0p5deg.nc");
-        let expected_riv = PathBuf::from(&home).join(".colm-desktop/cdr-data/glorich_river_bg_0p5deg.nc");
+        let loaded = parse_cdr_toml(
+            toml,
+            Some(Path::new("/tmp/some_case")),
+            PathBuf::from("/tmp/some_case/cdr.toml"),
+        )
+        .unwrap();
+        let expected_soil =
+            PathBuf::from(&home).join(".colm-desktop/cdr-data/soilgrids_v2_phh2o_cec_0p5deg.nc");
+        let expected_riv =
+            PathBuf::from(&home).join(".colm-desktop/cdr-data/glorich_river_bg_0p5deg.nc");
         assert_eq!(loaded.soil_ph_file.as_ref(), Some(&expected_soil));
         assert_eq!(loaded.river_background_file.as_ref(), Some(&expected_riv));
     }
@@ -2140,14 +2347,32 @@ enabled = true
 mineral_fractions = { Labradorite = 0.5, Olivine = 0.5 }
 n_bins = 8
 "#;
-    let rt_a = CdrRuntime::from_loaded(&parse_cdr_toml(toml_a, None, PathBuf::from("a.toml")).unwrap(), idx).unwrap();
-    let rt_b = CdrRuntime::from_loaded(&parse_cdr_toml(toml_b, None, PathBuf::from("b.toml")).unwrap(), idx).unwrap();
-    let rt_c = CdrRuntime::from_loaded(&parse_cdr_toml(toml_c, None, PathBuf::from("c.toml")).unwrap(), idx).unwrap();
+    let rt_a = CdrRuntime::from_loaded(
+        &parse_cdr_toml(toml_a, None, PathBuf::from("a.toml")).unwrap(),
+        idx,
+    )
+    .unwrap();
+    let rt_b = CdrRuntime::from_loaded(
+        &parse_cdr_toml(toml_b, None, PathBuf::from("b.toml")).unwrap(),
+        idx,
+    )
+    .unwrap();
+    let rt_c = CdrRuntime::from_loaded(
+        &parse_cdr_toml(toml_c, None, PathBuf::from("c.toml")).unwrap(),
+        idx,
+    )
+    .unwrap();
 
     let meta_a = rt_a.restart_metadata();
     assert!(rt_a.validate_restart_meta(&meta_a).is_ok());
-    assert!(rt_b.validate_restart_meta(&meta_a).is_err(), "swapped 2-mineral feedstock must fail validation");
-    assert!(rt_c.validate_restart_meta(&meta_a).is_err(), "changed bin count must fail validation");
+    assert!(
+        rt_b.validate_restart_meta(&meta_a).is_err(),
+        "swapped 2-mineral feedstock must fail validation"
+    );
+    assert!(
+        rt_c.validate_restart_meta(&meta_a).is_err(),
+        "changed bin count must fail validation"
+    );
 }
 
 #[test]
@@ -2156,11 +2381,14 @@ fn cdr_history_resumes_within_same_month_and_tracks_exact_interval_seconds() {
         cdr_history_path, read_cdr_hist_window, write_cdr_hist_window, CdrHistoryAccumulator,
         CdrPatchHistorySnapshot,
     };
-    use colm_core::cdr::{BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState, SOIL_LAYERS};
+    use colm_core::cdr::{
+        BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState, SOIL_LAYERS,
+    };
     use colm_core::CalendarTime;
     use colm_hist::schedule::ScheduledRecord;
 
-    let tmp_dir = std::env::temp_dir().join(format!("colm_cdr_same_month_resume_{}", std::process::id()));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("colm_cdr_same_month_resume_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let out_dir = tmp_dir.join("hist");
     std::fs::create_dir_all(&out_dir).unwrap();
@@ -2218,23 +2446,57 @@ fn cdr_history_resumes_within_same_month_and_tracks_exact_interval_seconds() {
     let mut acc1 = CdrHistoryAccumulator::new_with_records(
         out_dir.clone(),
         "demo".to_owned(),
-        vec![rec0, ScheduledRecord { record: 1, ..rec1.clone() }],
+        vec![
+            rec0,
+            ScheduledRecord {
+                record: 1,
+                ..rec1.clone()
+            },
+        ],
         [0, 1, 2, 3, 4, 5],
         false,
         None,
     );
-    let snap_a = [CdrPatchHistorySnapshot { soil_dz_m: dz, erw: Some(&erw), material_step: None }];
+    let snap_a = [CdrPatchHistorySnapshot {
+        soil_dz_m: dz,
+        erw: Some(&erw),
+        material_step: None,
+    }];
     assert!(acc1
-        .push_snapshots(CalendarTime { year: 2025, julian_day: 1, seconds: 1800 }, 1800.0, false, &snap_a, None)
+        .push_snapshots(
+            CalendarTime {
+                year: 2025,
+                julian_day: 1,
+                seconds: 1800
+            },
+            1800.0,
+            false,
+            &snap_a,
+            None
+        )
         .unwrap()
         .is_some());
     erw.last_fluxes.dissolution_kg_m2_s = 3.0e-7;
-    let snap_b = [CdrPatchHistorySnapshot { soil_dz_m: dz, erw: Some(&erw), material_step: None }];
+    let snap_b = [CdrPatchHistorySnapshot {
+        soil_dz_m: dz,
+        erw: Some(&erw),
+        material_step: None,
+    }];
     assert!(acc1
-        .push_snapshots(CalendarTime { year: 2025, julian_day: 1, seconds: 3600 }, 1800.0, false, &snap_b, None)
+        .push_snapshots(
+            CalendarTime {
+                year: 2025,
+                julian_day: 1,
+                seconds: 3600
+            },
+            1800.0,
+            false,
+            &snap_b,
+            None
+        )
         .unwrap()
         .is_none());
-    write_cdr_hist_window(&win_sidecar, acc1.snapshot_window().as_ref()).unwrap();
+    write_cdr_hist_window(&win_sidecar, acc1.snapshot_window().as_ref(), None).unwrap();
 
     // Segment 2: resumes mid-window inside the same month and writes record 1.
     let mut acc2 = CdrHistoryAccumulator::new_with_records(
@@ -2245,28 +2507,59 @@ fn cdr_history_resumes_within_same_month_and_tracks_exact_interval_seconds() {
         false,
         None,
     );
-    let restored_win = read_cdr_hist_window(&win_sidecar).unwrap().expect("expected open window");
+    let restored_win = read_cdr_hist_window(&win_sidecar)
+        .unwrap()
+        .expect("expected open window");
     acc2.restore_window(restored_win).unwrap();
     erw.last_fluxes.dissolution_kg_m2_s = 5.0e-7;
-    let snap_c = [CdrPatchHistorySnapshot { soil_dz_m: dz, erw: Some(&erw), material_step: None }];
+    let snap_c = [CdrPatchHistorySnapshot {
+        soil_dz_m: dz,
+        erw: Some(&erw),
+        material_step: None,
+    }];
     let path = acc2
-        .push_snapshots(CalendarTime { year: 2025, julian_day: 1, seconds: 5400 }, 1800.0, false, &snap_c, None)
+        .push_snapshots(
+            CalendarTime {
+                year: 2025,
+                julian_day: 1,
+                seconds: 5400,
+            },
+            1800.0,
+            false,
+            &snap_c,
+            None,
+        )
         .unwrap()
         .expect("expected second hourly record in same month file");
 
     assert_eq!(path, cdr_history_path(&out_dir, "demo", "2025-01"));
     let nc = netcdf::open(&path).unwrap();
-    let times = nc.variable("time").unwrap().get_values::<i32, _>(..).unwrap();
-    assert_eq!(times, vec![1000, 1060], "both hourly records must remain in same-month file");
+    let times = nc
+        .variable("time")
+        .unwrap()
+        .get_values::<i32, _>(..)
+        .unwrap();
+    assert_eq!(
+        times,
+        vec![1000, 1060],
+        "both hourly records must remain in same-month file"
+    );
     let intervals = nc
         .variable("CDR_INTERVAL_SECONDS")
         .unwrap()
         .get_values::<f64, _>(..)
         .unwrap();
     assert_eq!(intervals, vec![1800.0, 3600.0]);
-    let diss = nc.variable("CDR_DISS_RATE").unwrap().get_values::<f64, _>(..).unwrap();
+    let diss = nc
+        .variable("CDR_DISS_RATE")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
     assert!((diss[0] - 1.0e-7).abs() < 1.0e-15);
-    assert!((diss[1] - 4.0e-7).abs() < 1.0e-15, "mid-window mean across restart must equal (3e-7+5e-7)/2");
+    assert!(
+        (diss[1] - 4.0e-7).abs() < 1.0e-15,
+        "mid-window mean across restart must equal (3e-7+5e-7)/2"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
@@ -2283,15 +2576,893 @@ fn regional_application_map_returns_zero_outside_bounds() {
         let mut f = netcdf::create(&map_path).unwrap();
         f.add_dimension("lat", 2).unwrap();
         f.add_dimension("lon", 2).unwrap();
-        f.add_variable::<f64>("lat", &["lat"]).unwrap().put_values(&[40.0, 41.0], ..).unwrap();
-        f.add_variable::<f64>("lon", &["lon"]).unwrap().put_values(&[-90.0, -89.0], ..).unwrap();
-        f.add_variable::<f64>("rate_t_ha", &["lat", "lon"]).unwrap().put_values(&[50.0, 50.0, 50.0, 50.0], ..).unwrap();
+        f.add_variable::<f64>("lat", &["lat"])
+            .unwrap()
+            .put_values(&[40.0, 41.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("lon", &["lon"])
+            .unwrap()
+            .put_values(&[-90.0, -89.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("rate_t_ha", &["lat", "lon"])
+            .unwrap()
+            .put_values(&[50.0, 50.0, 50.0, 50.0], ..)
+            .unwrap();
     }
     let reader = SpatialApplicationMapReader::open(&map_path).unwrap();
     assert_eq!(reader.sample_rate_t_ha(-89.5, 40.5), 50.0);
-    assert_eq!(reader.sample_rate_t_ha(-100.0, 40.5), 0.0, "west of regional grid must be 0");
-    assert_eq!(reader.sample_rate_t_ha(-89.5, 10.0), 0.0, "south of regional grid must be 0");
+    assert_eq!(
+        reader.sample_rate_t_ha(-100.0, 40.5),
+        0.0,
+        "west of regional grid must be 0"
+    );
+    assert_eq!(
+        reader.sample_rate_t_ha(-89.5, 10.0),
+        0.0,
+        "south of regional grid must be 0"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[test]
+fn cdr_history_legacy_append_fills_old_interval_seconds_with_missing_sentinel() {
+    use crate::cdr_io::{cdr_history_path, CdrHistoryAccumulator, CdrPatchHistorySnapshot};
+    use colm_core::cdr::{
+        BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState,
+    };
+    use colm_hist::schedule::ScheduledRecord;
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_cdr_legfill_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let out_dir = tmp_dir.join("history");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // Seed a legacy file with time=[1000] and CDR_DISS_RATE=[1e-7], lacking CDR_INTERVAL_SECONDS & CDR_APPLIED_ROCK_CUM
+    let path = cdr_history_path(&out_dir, "demo", "2025-01");
+    {
+        let mut f = netcdf::create(&path).unwrap();
+        f.add_unlimited_dimension("time").unwrap();
+        f.add_dimension("patch", 1).unwrap();
+        f.add_variable::<i32>("time", &["time"])
+            .unwrap()
+            .put_values(&[1000_i32], 0..1)
+            .unwrap();
+        let mut diss = f
+            .add_variable::<f64>("CDR_DISS_RATE", &["time", "patch"])
+            .unwrap();
+        diss.put_attribute("_FillValue", colm_core::MISSING)
+            .unwrap();
+        diss.put_values(&[1.0e-7_f64], (0..1, ..)).unwrap();
+    }
+
+    let erw = ErwPatchState {
+        layers: (0..SOIL_LAYERS)
+            .map(|_| ErwLayerState {
+                soil_ph_pw: 6.2,
+                soil_ph_lab: 6.0,
+                pco2_atm: 0.004,
+                cec_molc_m2: 10.0,
+                appelo_alpha: 3.4,
+                exch_ca_molc_m2: 5.0,
+                exch_mg_molc_m2: 1.5,
+                exch_nak_molc_m2: 0.5,
+                exch_al_molc_m2: 0.1,
+                exch_h_molc_m2: 2.9,
+                soil_sic_mol_m2: 0.0,
+                soil_amsi_mol_m2: 0.0,
+                beerling_ta_offset_mol_l: 0.0,
+                bins: vec![PsdBinState::default()],
+            })
+            .collect(),
+        applied_rock_cum_kg_m2: 10.0,
+        dissolved_rock_cum_kg_m2: 0.2,
+        cdr_soil_cum_mol_m2: 0.2,
+        baseline_soil_ph_pw: [6.0; SOIL_LAYERS],
+        baseline_divalent_mol_l: [1.0e-3; SOIL_LAYERS],
+        baseline_aq_conc_mol_l: [0.0; 6],
+        last_bgc_diag: BgcCdrDiagnostics::new(SOIL_LAYERS),
+        last_fluxes: ErwStepFluxes {
+            dissolution_kg_m2_s: 1.0e-7,
+            cdr_soil_mol_m2_s: 2.0e-7,
+            ..ErwStepFluxes::default()
+        },
+    };
+    let mut acc = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![ScheduledRecord {
+            record: 0,
+            suffix: "2025-01".to_owned(),
+            write_at_tick: colm_hist::schedule::tick_seconds(2025, 1, 1800).unwrap(),
+            label_minutes: 1030,
+            natural_boundary: true,
+        }],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    let dz = [0.1; SOIL_LAYERS];
+    let snap = [CdrPatchHistorySnapshot {
+        soil_dz_m: dz,
+        erw: Some(&erw),
+        material_step: None,
+    }];
+    acc.push_snapshots(
+        colm_core::CalendarTime {
+            year: 2025,
+            julian_day: 1,
+            seconds: 1800,
+        },
+        1800.0,
+        false,
+        &snap,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+
+    let nc = netcdf::open(&path).unwrap();
+    let intervals = nc
+        .variable("CDR_INTERVAL_SECONDS")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert_eq!(intervals.len(), 2);
+    assert_eq!(
+        intervals[0],
+        colm_core::MISSING,
+        "legacy slot must receive explicit sentinel fill, not NC_FILL_DOUBLE"
+    );
+    assert_eq!(intervals[1], 1800.0);
+
+    let applied = nc
+        .variable("CDR_APPLIED_ROCK_CUM")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert_eq!(applied, vec![colm_core::MISSING, 10.0]);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn cdr_history_mid_hour_stop_and_resume_replaces_provisional_record_with_full_hour() {
+    use crate::cdr_io::{
+        cdr_hist_restart_sidecar_path, cdr_history_path, read_cdr_hist_window,
+        write_cdr_hist_window, CdrHistoryAccumulator, CdrPatchHistorySnapshot,
+    };
+    use colm_core::cdr::{
+        BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState,
+    };
+    use colm_hist::schedule::ScheduledRecord;
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_cdr_midhr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let out_dir = tmp_dir.join("history");
+    let restart_out = tmp_dir.join("restart.nc");
+    let win_sidecar = cdr_hist_restart_sidecar_path(&restart_out).unwrap();
+    let dz = [0.1; SOIL_LAYERS];
+
+    let mut erw = ErwPatchState {
+        layers: (0..SOIL_LAYERS)
+            .map(|_| ErwLayerState {
+                soil_ph_pw: 6.2,
+                soil_ph_lab: 6.0,
+                pco2_atm: 0.004,
+                cec_molc_m2: 10.0,
+                appelo_alpha: 3.4,
+                exch_ca_molc_m2: 5.0,
+                exch_mg_molc_m2: 1.5,
+                exch_nak_molc_m2: 0.5,
+                exch_al_molc_m2: 0.1,
+                exch_h_molc_m2: 2.9,
+                soil_sic_mol_m2: 0.0,
+                soil_amsi_mol_m2: 0.0,
+                beerling_ta_offset_mol_l: 0.0,
+                bins: vec![PsdBinState {
+                    radius_m: 1e-5,
+                    count_per_m2: 1.0,
+                    mass_kg_m2: 0.5, // column sum = 5.0 kg/m2 at t=1800s
+                }],
+            })
+            .collect(),
+        applied_rock_cum_kg_m2: 10.0,
+        dissolved_rock_cum_kg_m2: 5.0,
+        cdr_soil_cum_mol_m2: 0.2,
+        baseline_soil_ph_pw: [6.0; SOIL_LAYERS],
+        baseline_divalent_mol_l: [1.0e-3; SOIL_LAYERS],
+        baseline_aq_conc_mol_l: [0.0; 6],
+        last_bgc_diag: BgcCdrDiagnostics::new(SOIL_LAYERS),
+        last_fluxes: ErwStepFluxes {
+            dissolution_kg_m2_s: 1.0e-7,
+            cdr_soil_mol_m2_s: 2.0e-7,
+            ..ErwStepFluxes::default()
+        },
+    };
+
+    // Segment 1: stops at 00:30 (provisional boundary: natural_boundary = false)
+    let mut acc1 = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![ScheduledRecord {
+            record: 0,
+            suffix: "2025-01".to_owned(),
+            write_at_tick: colm_hist::schedule::tick_seconds(2025, 1, 1800).unwrap(),
+            label_minutes: 1030,
+            natural_boundary: false,
+        }],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    let snap1 = [CdrPatchHistorySnapshot {
+        soil_dz_m: dz,
+        erw: Some(&erw),
+        material_step: None,
+    }];
+    acc1.push_snapshots(
+        colm_core::CalendarTime {
+            year: 2025,
+            julian_day: 1,
+            seconds: 1800,
+        },
+        1800.0,
+        false,
+        &snap1,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    write_cdr_hist_window(&win_sidecar, acc1.snapshot_window().as_ref(), None).unwrap();
+
+    // Segment 2: resumes at 00:30 -> 01:00 and hits natural hourly boundary (label 1060)
+    let mut acc2 = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![ScheduledRecord {
+            record: 0,
+            suffix: "2025-01".to_owned(),
+            write_at_tick: colm_hist::schedule::tick_seconds(2025, 1, 3600).unwrap(),
+            label_minutes: 1060,
+            natural_boundary: true,
+        }],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    let restored = read_cdr_hist_window(&win_sidecar)
+        .unwrap()
+        .expect("provisional window must stay open across non-natural stop");
+    acc2.restore_window(restored).unwrap();
+
+    erw.last_fluxes.dissolution_kg_m2_s = 3.0e-7;
+    for layer in &mut erw.layers {
+        layer.bins[0].mass_kg_m2 = 0.0; // all dissolved by 01:00!
+    }
+    let snap2 = [CdrPatchHistorySnapshot {
+        soil_dz_m: dz,
+        erw: Some(&erw),
+        material_step: None,
+    }];
+    let path = acc2
+        .push_snapshots(
+            colm_core::CalendarTime {
+                year: 2025,
+                julian_day: 1,
+                seconds: 3600,
+            },
+            1800.0,
+            false,
+            &snap2,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(path, cdr_history_path(&out_dir, "demo", "2025-01"));
+    let nc = netcdf::open(&path).unwrap();
+    let times = nc
+        .variable("time")
+        .unwrap()
+        .get_values::<i32, _>(..)
+        .unwrap();
+    assert_eq!(
+        times,
+        vec![1060],
+        "provisional 00:30 slice must be replaced by full 01:00 slice"
+    );
+    let intervals = nc
+        .variable("CDR_INTERVAL_SECONDS")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert_eq!(intervals, vec![3600.0]);
+    let diss = nc
+        .variable("CDR_DISS_RATE")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert!((diss[0] - 2.0e-7).abs() < 1.0e-15);
+    let rock_end = nc
+        .variable("CDR_ROCK_MASS")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert!(
+        (rock_end[0] - 0.0).abs() < 1.0e-15,
+        "CDR_ROCK_MASS must reflect end-of-window inventory (0.0), not mean (2.5)"
+    );
+    let applied_cum = nc
+        .variable("CDR_APPLIED_ROCK_CUM")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert!((applied_cum[0] - 10.0).abs() < 1.0e-15);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn cdr_history_cross_file_yearly_resume_removes_prior_provisional_slice_without_double_counting() {
+    use crate::cdr_io::{
+        cdr_hist_restart_sidecar_path, cdr_history_path, read_cdr_hist_window,
+        write_cdr_hist_window, CdrHistoryAccumulator, CdrPatchHistorySnapshot,
+    };
+    use colm_core::cdr::{
+        BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState,
+    };
+    use colm_hist::schedule::ScheduledRecord;
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_cdr_xfile_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let out_dir = tmp_dir.join("history");
+    let win_sidecar = cdr_hist_restart_sidecar_path(&tmp_dir.join("restart.nc")).unwrap();
+    let dz = [0.1; SOIL_LAYERS];
+
+    let make_erw = |diss_rate: f64| ErwPatchState {
+        layers: (0..SOIL_LAYERS)
+            .map(|_| ErwLayerState {
+                soil_ph_pw: 6.2,
+                soil_ph_lab: 6.0,
+                pco2_atm: 0.004,
+                cec_molc_m2: 10.0,
+                appelo_alpha: 3.4,
+                exch_ca_molc_m2: 5.0,
+                exch_mg_molc_m2: 1.5,
+                exch_nak_molc_m2: 0.5,
+                exch_al_molc_m2: 0.1,
+                exch_h_molc_m2: 2.9,
+                soil_sic_mol_m2: 0.0,
+                soil_amsi_mol_m2: 0.0,
+                beerling_ta_offset_mol_l: 0.0,
+                bins: vec![PsdBinState {
+                    radius_m: 1e-5,
+                    count_per_m2: 1.0,
+                    mass_kg_m2: 0.5,
+                }],
+            })
+            .collect(),
+        applied_rock_cum_kg_m2: 4.0,
+        dissolved_rock_cum_kg_m2: 1.0,
+        cdr_soil_cum_mol_m2: 0.1,
+        baseline_soil_ph_pw: [6.0; SOIL_LAYERS],
+        baseline_divalent_mol_l: [1.0e-3; SOIL_LAYERS],
+        baseline_aq_conc_mol_l: [0.0; 6],
+        last_bgc_diag: BgcCdrDiagnostics::new(SOIL_LAYERS),
+        last_fluxes: ErwStepFluxes {
+            dissolution_kg_m2_s: diss_rate,
+            cdr_soil_mol_m2_s: 2.0e-7,
+            ..ErwStepFluxes::default()
+        },
+    };
+
+    // Case A: Prior file (2025-01) has BOTH a finalized record and a provisional record; when the
+    // full window later lands in 2025-12, ONLY the provisional slice in 2025-01 is stripped.
+    let mut acc1 = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![
+            ScheduledRecord {
+                record: 0,
+                suffix: "2025-01".to_owned(),
+                write_at_tick: colm_hist::schedule::tick_seconds(2025, 1, 1800).unwrap(),
+                label_minutes: 1030,
+                natural_boundary: true,
+            },
+            ScheduledRecord {
+                record: 1,
+                suffix: "2025-01".to_owned(),
+                write_at_tick: colm_hist::schedule::tick_seconds(2025, 2, 1800).unwrap(),
+                label_minutes: 2470,
+                natural_boundary: false,
+            },
+        ],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    let e_fin = make_erw(1.0e-7);
+    acc1.push_snapshots(
+        colm_core::CalendarTime {
+            year: 2025,
+            julian_day: 1,
+            seconds: 1800,
+        },
+        1800.0,
+        false,
+        &[CdrPatchHistorySnapshot {
+            soil_dz_m: dz,
+            erw: Some(&e_fin),
+            material_step: None,
+        }],
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let e_mid = make_erw(2.0e-7);
+    acc1.push_snapshots(
+        colm_core::CalendarTime {
+            year: 2025,
+            julian_day: 2,
+            seconds: 1800,
+        },
+        1800.0,
+        false,
+        &[CdrPatchHistorySnapshot {
+            soil_dz_m: dz,
+            erw: Some(&e_mid),
+            material_step: None,
+        }],
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    write_cdr_hist_window(&win_sidecar, acc1.snapshot_window().as_ref(), None).unwrap();
+
+    // Resume into next file suffix (2025-12) completing the yearly record.
+    let mut acc2 = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![ScheduledRecord {
+            record: 0,
+            suffix: "2025-12".to_owned(),
+            write_at_tick: colm_hist::schedule::tick_seconds(2025, 35, 3600).unwrap(),
+            label_minutes: 50000,
+            natural_boundary: true,
+        }],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    acc2.restore_window(read_cdr_hist_window(&win_sidecar).unwrap().unwrap())
+        .unwrap();
+    let e_end = make_erw(4.0e-7);
+    acc2.push_snapshots(
+        colm_core::CalendarTime {
+            year: 2025,
+            julian_day: 35,
+            seconds: 3600,
+        },
+        1800.0,
+        false,
+        &[CdrPatchHistorySnapshot {
+            soil_dz_m: dz,
+            erw: Some(&e_end),
+            material_step: None,
+        }],
+        None,
+    )
+    .unwrap()
+    .unwrap();
+
+    let p_jan = cdr_history_path(&out_dir, "demo", "2025-01");
+    let p_dec = cdr_history_path(&out_dir, "demo", "2025-12");
+    assert!(p_jan.is_file());
+    assert!(p_dec.is_file());
+
+    let nc_jan = netcdf::open(&p_jan).unwrap();
+    let t_jan = nc_jan
+        .variable("time")
+        .unwrap()
+        .get_values::<i32, _>(..)
+        .unwrap();
+    assert_eq!(
+        t_jan,
+        vec![1030],
+        "provisional slice 2470 must be stripped from 2025-01"
+    );
+    drop(nc_jan);
+
+    // Case B: If the prior file only held a single provisional slice, that file must be deleted.
+    let mut acc3 = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "solo".to_owned(),
+        vec![ScheduledRecord {
+            record: 0,
+            suffix: "2025-02".to_owned(),
+            write_at_tick: colm_hist::schedule::tick_seconds(2025, 40, 1800).unwrap(),
+            label_minutes: 60000,
+            natural_boundary: false,
+        }],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    acc3.push_snapshots(
+        colm_core::CalendarTime {
+            year: 2025,
+            julian_day: 40,
+            seconds: 1800,
+        },
+        1800.0,
+        false,
+        &[CdrPatchHistorySnapshot {
+            soil_dz_m: dz,
+            erw: Some(&e_mid),
+            material_step: None,
+        }],
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    write_cdr_hist_window(&win_sidecar, acc3.snapshot_window().as_ref(), None).unwrap();
+
+    let mut acc4 = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "solo".to_owned(),
+        vec![ScheduledRecord {
+            record: 0,
+            suffix: "2025-12".to_owned(),
+            write_at_tick: colm_hist::schedule::tick_seconds(2025, 365, 86400).unwrap(),
+            label_minutes: 525600,
+            natural_boundary: true,
+        }],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    acc4.restore_window(read_cdr_hist_window(&win_sidecar).unwrap().unwrap())
+        .unwrap();
+    acc4.push_snapshots(
+        colm_core::CalendarTime {
+            year: 2025,
+            julian_day: 365,
+            seconds: 86400,
+        },
+        1800.0,
+        false,
+        &[CdrPatchHistorySnapshot {
+            soil_dz_m: dz,
+            erw: Some(&e_end),
+            material_step: None,
+        }],
+        None,
+    )
+    .unwrap()
+    .unwrap();
+
+    assert!(
+        !cdr_history_path(&out_dir, "solo", "2025-02").exists(),
+        "single-record provisional file 2025-02 must be removed when superseded by 2025-12"
+    );
+    let nc_solo_dec = netcdf::open(cdr_history_path(&out_dir, "solo", "2025-12")).unwrap();
+    let intervals = nc_solo_dec
+        .variable("CDR_INTERVAL_SECONDS")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert_eq!(intervals, vec![3600.0]);
+    let diss = nc_solo_dec
+        .variable("CDR_DISS_RATE")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert!((diss[0] - 3.0e-7).abs() < 1.0e-15);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn cdr_restart_rejects_v1_sidecar_without_metadata() {
+    use crate::cdr_io::read_cdr_restart;
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_cdr_v1_reject_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let v1_path = tmp_dir.join("legacy_v1_cdr_restart.nc");
+    {
+        let mut f = netcdf::create(&v1_path).unwrap();
+        f.add_attribute("cdr_restart_schema_version", 1_i32)
+            .unwrap();
+        f.add_variable::<i32>("has_land", &[])
+            .unwrap()
+            .put_values(&[1_i32], ..)
+            .unwrap();
+        f.add_variable::<i32>("has_river", &[])
+            .unwrap()
+            .put_values(&[0_i32], ..)
+            .unwrap();
+    }
+    let err = read_cdr_restart(&v1_path).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("schema version 1"),
+        "expected v1 schema rejection, got: {err:#}"
+    );
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn regional_application_map_handles_dateline_crossing_grids() {
+    use crate::cdr_data::SpatialApplicationMapReader;
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_app_dateline_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // Case 1: non-monotonic seam across +180 / -180: [170, 175, 180, -175, -170]
+    let p1 = tmp_dir.join("seam.nc");
+    {
+        let mut f = netcdf::create(&p1).unwrap();
+        f.add_dimension("lat", 2).unwrap();
+        f.add_dimension("lon", 5).unwrap();
+        f.add_variable::<f64>("lat", &["lat"])
+            .unwrap()
+            .put_values(&[-18.0, -17.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("lon", &["lon"])
+            .unwrap()
+            .put_values(&[170.0, 175.0, 180.0, -175.0, -170.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("rate_t_ha", &["lat", "lon"])
+            .unwrap()
+            .put_values(&[40.0; 10], ..)
+            .unwrap();
+    }
+    let r1 = SpatialApplicationMapReader::open(&p1).unwrap();
+    assert_eq!(
+        r1.sample_rate_t_ha(-179.0, -17.5),
+        40.0,
+        "inside Fiji/dateline cell at 180 deg"
+    );
+    assert_eq!(r1.sample_rate_t_ha(178.0, -17.5), 40.0);
+    assert_eq!(
+        r1.sample_rate_t_ha(0.0, -17.5),
+        0.0,
+        "prime meridian must be outside"
+    );
+
+    // Case 2: unwrapped Pacific grid [-190, -185, -180, -175, -170]
+    let p2 = tmp_dir.join("unwrapped.nc");
+    {
+        let mut f = netcdf::create(&p2).unwrap();
+        f.add_dimension("lat", 2).unwrap();
+        f.add_dimension("lon", 5).unwrap();
+        f.add_variable::<f64>("lat", &["lat"])
+            .unwrap()
+            .put_values(&[-18.0, -17.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("lon", &["lon"])
+            .unwrap()
+            .put_values(&[-190.0, -185.0, -180.0, -175.0, -170.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("rate_t_ha", &["lat", "lon"])
+            .unwrap()
+            .put_values(&[30.0; 10], ..)
+            .unwrap();
+    }
+    let r2 = SpatialApplicationMapReader::open(&p2).unwrap();
+    assert_eq!(
+        r2.sample_rate_t_ha(175.0, -17.5),
+        30.0,
+        "175E == -185 must hit regional grid"
+    );
+    assert_eq!(r2.sample_rate_t_ha(0.0, -17.5), 0.0);
+
+    // Case 3: edge crossing dateline [170, 175, 180] queried at -179.5
+    let p3 = tmp_dir.join("edge_dl.nc");
+    {
+        let mut f = netcdf::create(&p3).unwrap();
+        f.add_dimension("lat", 2).unwrap();
+        f.add_dimension("lon", 3).unwrap();
+        f.add_variable::<f64>("lat", &["lat"])
+            .unwrap()
+            .put_values(&[-18.0, -17.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("lon", &["lon"])
+            .unwrap()
+            .put_values(&[170.0, 175.0, 180.0], ..)
+            .unwrap();
+        f.add_variable::<f64>("rate_t_ha", &["lat", "lon"])
+            .unwrap()
+            .put_values(&[25.0; 6], ..)
+            .unwrap();
+    }
+    let r3 = SpatialApplicationMapReader::open(&p3).unwrap();
+    assert_eq!(r3.sample_rate_t_ha(-179.5, -17.5), 25.0);
+    assert_eq!(r3.sample_rate_t_ha(160.0, -17.5), 0.0);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn cdr_history_rollback_to_earlier_checkpoint_removes_orphaned_later_slices_across_files() {
+    use crate::cdr_io::{cdr_history_path, CdrHistoryAccumulator, CdrPatchHistorySnapshot};
+    use colm_core::cdr::{
+        BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState,
+    };
+    use colm_hist::schedule::ScheduledRecord;
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_cdr_rollback_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let out_dir = tmp_dir.join("history");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let dz = [0.1; SOIL_LAYERS];
+    let erw = ErwPatchState {
+        layers: (0..SOIL_LAYERS)
+            .map(|_| ErwLayerState {
+                soil_ph_pw: 6.2,
+                soil_ph_lab: 6.0,
+                pco2_atm: 0.004,
+                cec_molc_m2: 10.0,
+                appelo_alpha: 3.4,
+                exch_ca_molc_m2: 5.0,
+                exch_mg_molc_m2: 1.5,
+                exch_nak_molc_m2: 0.5,
+                exch_al_molc_m2: 0.1,
+                exch_h_molc_m2: 2.9,
+                soil_sic_mol_m2: 0.0,
+                soil_amsi_mol_m2: 0.0,
+                beerling_ta_offset_mol_l: 0.0,
+                bins: vec![PsdBinState::default()],
+            })
+            .collect(),
+        applied_rock_cum_kg_m2: 4.0,
+        dissolved_rock_cum_kg_m2: 0.1,
+        cdr_soil_cum_mol_m2: 0.2,
+        baseline_soil_ph_pw: [6.0; SOIL_LAYERS],
+        baseline_divalent_mol_l: [1.0e-3; SOIL_LAYERS],
+        baseline_aq_conc_mol_l: [0.0; 6],
+        last_bgc_diag: BgcCdrDiagnostics::new(SOIL_LAYERS),
+        last_fluxes: ErwStepFluxes {
+            dissolution_kg_m2_s: 1.0e-7,
+            cdr_soil_mol_m2_s: 2.0e-7,
+            ..ErwStepFluxes::default()
+        },
+    };
+    let patch_snap = [CdrPatchHistorySnapshot {
+        soil_dz_m: dz,
+        erw: Some(&erw),
+        material_step: None,
+    }];
+
+    // Pre-existing timeline: checkpointed finalized record ending at 1030 min, plus orphaned
+    // post-checkpoint records at 1060 min (same file) and 1120 min (2025-02 file) from an
+    // interrupted later run that never saved a new checkpoint.
+    let mut prior = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![
+            ScheduledRecord {
+                record: 0,
+                suffix: "2025-01".to_owned(),
+                write_at_tick: colm_hist::schedule::tick_seconds(2025, 1, 1800).unwrap(),
+                label_minutes: 1030,
+                natural_boundary: true,
+            },
+            ScheduledRecord {
+                record: 1,
+                suffix: "2025-01".to_owned(),
+                write_at_tick: colm_hist::schedule::tick_seconds(2025, 1, 3600).unwrap(),
+                label_minutes: 1060,
+                natural_boundary: true,
+            },
+            ScheduledRecord {
+                record: 2,
+                suffix: "2025-02".to_owned(),
+                write_at_tick: colm_hist::schedule::tick_seconds(2025, 1, 7200).unwrap(),
+                label_minutes: 1120,
+                natural_boundary: false,
+            },
+        ],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    prior
+        .push_snapshots(
+            colm_core::CalendarTime {
+                year: 2025,
+                julian_day: 1,
+                seconds: 1800,
+            },
+            1800.0,
+            false,
+            &patch_snap,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    prior
+        .push_snapshots(
+            colm_core::CalendarTime {
+                year: 2025,
+                julian_day: 1,
+                seconds: 3600,
+            },
+            1800.0,
+            false,
+            &patch_snap,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    prior
+        .push_snapshots(
+            colm_core::CalendarTime {
+                year: 2025,
+                julian_day: 1,
+                seconds: 7200,
+            },
+            1800.0,
+            false,
+            &patch_snap,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+    // User rolls back to checkpoint at 1030 min (no provisional_record stored in that checkpoint!)
+    // and reruns window (1030, 1060] -> 30 min = 1800 s ending at label 1060.
+    let mut resumed = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![ScheduledRecord {
+            record: 0,
+            suffix: "2025-01".to_owned(),
+            write_at_tick: colm_hist::schedule::tick_seconds(2025, 1, 3600).unwrap(),
+            label_minutes: 1060,
+            natural_boundary: true,
+        }],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    resumed
+        .push_snapshots(
+            colm_core::CalendarTime {
+                year: 2025,
+                julian_day: 1,
+                seconds: 3600,
+            },
+            1800.0,
+            false,
+            &patch_snap,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+    let p_jan = cdr_history_path(&out_dir, "demo", "2025-01");
+    let p_feb = cdr_history_path(&out_dir, "demo", "2025-02");
+    assert!(p_jan.is_file());
+    assert!(
+        !p_feb.exists(),
+        "orphaned post-checkpoint file 2025-02 must be removed on rollback rerun"
+    );
+    let nc = netcdf::open(&p_jan).unwrap();
+    let times = nc
+        .variable("time")
+        .unwrap()
+        .get_values::<i32, _>(..)
+        .unwrap();
+    assert_eq!(times, vec![1030, 1060]);
+    let intervals = nc
+        .variable("CDR_INTERVAL_SECONDS")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert_eq!(intervals, vec![1800.0, 1800.0]);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

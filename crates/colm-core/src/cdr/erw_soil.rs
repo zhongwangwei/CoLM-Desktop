@@ -314,12 +314,12 @@ pub fn solve_soil_pco2_profile(
     let mut dg = [0.0_f64; SOIL_LAYERS];
     for (j, l) in layers.iter().enumerate() {
         let theta_sat = l.theta_sat.clamp(0.05, 0.95);
-        let water_vol = (l.wliq_kg_m2 / WATER_DENSITY_KG_M3 + l.wice_kg_m2 / 917.0)
-            / l.dz_m.max(1.0e-4);
+        let water_vol =
+            (l.wliq_kg_m2 / WATER_DENSITY_KG_M3 + l.wice_kg_m2 / 917.0) / l.dz_m.max(1.0e-4);
         let sat = (water_vol / theta_sat).clamp(0.0, 0.98);
         let d0 = 1.381e-5 * (l.temp_k.clamp(220.0, 340.0) / 273.15).powf(1.81);
-        dg[j] = (d0 * (1.0 - sat).max(0.02).powf(10.0 / 3.0) * theta_sat.powf(4.0 / 3.0))
-            .max(1.0e-10);
+        dg[j] =
+            (d0 * (1.0 - sat).max(0.02).powf(10.0 / 3.0) * theta_sat.powf(4.0 / 3.0)).max(1.0e-10);
     }
 
     let k_top = dg[0] / (0.5 * layers[0].dz_m.max(1.0e-4));
@@ -682,16 +682,7 @@ fn solve_inner_fh_partition(
         // SCEPTER v1.0 (`scepter.f90:19869`) runs `beta_ON = .false.` (`beta = 1.0`),
         // keeping Appelo's `gamma = 10^(alpha * f_H)` while enforcing `sum = f_H + sum f_i = 1`.
         let sum = fh_clamped + f_ca + f_mg + f_nak + f_al;
-        (
-            sum - 1.0,
-            aq_ca,
-            aq_mg,
-            aq_nak,
-            f_ca,
-            f_mg,
-            f_nak,
-            f_al,
-        )
+        (sum - 1.0, aq_ca, aq_mg, aq_nak, f_ca, f_mg, f_nak, f_al)
     };
 
     let mut lo = 1.0e-11_f64;
@@ -720,15 +711,7 @@ fn solve_inner_fh_partition(
     let (_, aq_ca, aq_mg, aq_nak, f_ca, f_mg, f_nak, f_al) = eval_site(fh_star);
     let f_h_eq = (1.0 - f_ca - f_mg - f_nak - f_al).max(0.0);
     (
-        fh_star,
-        aq_ca,
-        aq_mg,
-        aq_nak,
-        f_ca,
-        f_mg,
-        f_nak,
-        f_al,
-        f_h_eq,
+        fh_star, aq_ca, aq_mg, aq_nak, f_ca, f_mg, f_nak, f_al, f_h_eq,
     )
 }
 
@@ -746,19 +729,7 @@ pub fn solve_layer_cec_carbonate(
     temp_k: f64,
     pco2_atm: f64,
     beerling_ta_offset_mol_l: f64,
-) -> (
-    f64,
-    f64,
-    f64,
-    f64,
-    f64,
-    f64,
-    f64,
-    f64,
-    f64,
-    f64,
-    f64,
-) {
+) -> (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64) {
     let out = solve_layer_cec_inner(
         config,
         texture,
@@ -854,9 +825,7 @@ fn solve_layer_cec_inner(
 
     // Fixed-point ionic-strength iterations for self-consistent Davies activity coefficients.
     let mut ionic_strength = (0.5
-        * ((4.0 * (tot_ca_mol / wliq)
-            + 4.0 * (tot_mg_mol / wliq)
-            + (tot_nak_mol / wliq))
+        * ((4.0 * (tot_ca_mol / wliq) + 4.0 * (tot_mg_mol / wliq) + (tot_nak_mol / wliq))
             .min(0.02)
             + acid_conc))
         .clamp(1.0e-5, 0.5);
@@ -879,8 +848,7 @@ fn solve_layer_cec_inner(
                 config.soil.al_cap_mol_l,
             );
             let al_spec = al_hydrolysis_speciation(h, tk, ionic_strength, config.soil.al_cap_mol_l);
-            let ta_ion =
-                2.0 * aq_ca + 2.0 * aq_mg + aq_nak + al_spec.al_charge_eq_l - acid_conc;
+            let ta_ion = 2.0 * aq_ca + 2.0 * aq_mg + aq_nak + al_spec.al_charge_eq_l - acid_conc;
             let ta_carb = open_system_ta(h, co2_aq, k1p, k2p, kwp, g1);
             ta_carb - ta_ion
         };
@@ -1068,8 +1036,7 @@ impl ErwPatchState {
                 let (k1p, k2p, kwp, g1, _) = mixed_carbonate_constants(tk, is0);
                 let co2_aq = kh_co2(tk) * pco2_0[j].max(1.0e-6);
                 ta_carb_0 = open_system_ta(h0, co2_aq, k1p, k2p, kwp, g1);
-                let al_spec_0 =
-                    al_hydrolysis_speciation(h0, tk, is0, config.soil.al_cap_mol_l);
+                let al_spec_0 = al_hydrolysis_speciation(h0, tk, is0, config.soil.al_cap_mol_l);
                 let min_ca = (0.5
                     * (ta_carb_0 - al_spec_0.al_charge_eq_l - 2.0 * aq_mg - aq_nak + 1.0e-5))
                     .max(5.0e-4);
@@ -1098,8 +1065,8 @@ impl ErwPatchState {
             let cg1 = davies_gamma(1, is0, tk);
             let cg2 = davies_gamma(2, is0, tk);
             let cg3 = davies_gamma(3, is0, tk);
-            let a_al3 = cg3
-                * al_hydrolysis_speciation(h0, tk, is0, config.soil.al_cap_mol_l).al3_mol_l;
+            let a_al3 =
+                cg3 * al_hydrolysis_speciation(h0, tk, is0, config.soil.al_cap_mol_l).al3_mol_l;
             let const_chg = sel.alpha >= 50.0 || sel.alpha <= 0.0;
 
             let eval_site_fixed_aq = |fh: f64| -> (f64, f64, f64, f64, f64) {
@@ -1113,7 +1080,13 @@ impl ErwPatchState {
                 let f_mg = k_mg * cg2 * aq_mg * r * r;
                 let f_nak = k_nak * cg1 * aq_nak * r;
                 let f_al = k_al * a_al3 * r * r * r;
-                (fh + f_ca + f_mg + f_nak + f_al - 1.0, f_ca, f_mg, f_nak, f_al)
+                (
+                    fh + f_ca + f_mg + f_nak + f_al - 1.0,
+                    f_ca,
+                    f_mg,
+                    f_nak,
+                    f_al,
+                )
             };
 
             let mut lo = 1.0e-11_f64;
@@ -1157,7 +1130,14 @@ impl ErwPatchState {
                     let ta0 = 2.0 * aq_ca + 2.0 * aq_mg + aq_nak - aq_acid;
                     (0.0, 0.0, 0.0, 0.0, 0.0, ta0 - ta_buf_0)
                 } else {
-                    (f_ca * cec, f_mg * cec, f_nak * cec, f_al * cec, f_h * cec, 0.0)
+                    (
+                        f_ca * cec,
+                        f_mg * cec,
+                        f_nak * cec,
+                        f_al * cec,
+                        f_h * cec,
+                        0.0,
+                    )
                 };
 
             let carb = solve_open(
@@ -1297,7 +1277,8 @@ pub fn apply_rock_to_column(
                 }
                 let idx = m_idx * n_bins + b_idx;
                 let bin = &mut layer.bins[idx];
-                let d_count = dm / ((4.0 / 3.0) * std::f64::consts::PI * r0.powi(3) * spec.density_kg_m3);
+                let d_count =
+                    dm / ((4.0 / 3.0) * std::f64::consts::PI * r0.powi(3) * spec.density_kg_m3);
                 if bin.mass_kg_m2 <= 0.0 || bin.count_per_m2 <= 0.0 {
                     bin.radius_m = r0;
                     bin.count_per_m2 = d_count;
@@ -1328,7 +1309,10 @@ pub fn soil_step(
     psd_template: &[(f64, f64)],
     forcing: &SoilColumnForcing,
 ) -> Result<ErwStepFluxes> {
-    ensure!(state.layers.len() == SOIL_LAYERS, "expected {SOIL_LAYERS} soil layers");
+    ensure!(
+        state.layers.len() == SOIL_LAYERS,
+        "expected {SOIL_LAYERS} soil layers"
+    );
     ensure!(forcing.dt_s > 0.0, "dt_s must be positive");
     let expected_bins = minerals.len().saturating_mul(psd_template.len());
     for (j, layer) in state.layers.iter().enumerate() {
@@ -1390,8 +1374,14 @@ pub fn soil_step(
         let wliq = lf.wliq_kg_m2;
         let frozen = lf.temp_k <= 273.15 || wliq <= 1.0e-6;
         if frozen {
-            ls.soil_ph_lab =
-                compute_lab_soil_ph(config, forcing.texture_class, ls, aq, lf, forcing.atm_pco2_atm);
+            ls.soil_ph_lab = compute_lab_soil_ph(
+                config,
+                forcing.texture_class,
+                ls,
+                aq,
+                lf,
+                forcing.atm_pco2_atm,
+            );
             continue;
         }
 
@@ -1403,16 +1393,8 @@ pub fn soil_step(
         total_nitrif_acid_molc += nit_acid_layer_molc;
 
         // Probe dissolution fraction over full dt_s to choose adaptive substep count (1..=16).
-        let n_substeps = compute_substeps(
-            ls,
-            config,
-            minerals,
-            n_bins,
-            lf,
-            sat,
-            e_bio,
-            forcing.dt_s,
-        );
+        let n_substeps =
+            compute_substeps(ls, config, minerals, n_bins, lf, sat, e_bio, forcing.dt_s);
         let dt_sub = forcing.dt_s / n_substeps as f64;
         let acid_sub = nit_acid_layer_molc / n_substeps as f64;
 
@@ -1557,10 +1539,7 @@ pub fn soil_step(
                     sic_changed = true;
                 }
             } else if eq.omega_calcite < 1.0 && ls.soil_sic_mol_m2 > 0.0 {
-                let d_diss = (sat
-                    * ls.soil_sic_mol_m2
-                    * (1.0 - eq.omega_calcite)
-                    * dt_sub
+                let d_diss = (sat * ls.soil_sic_mol_m2 * (1.0 - eq.omega_calcite) * dt_sub
                     / TAU_CACO3_DISS_S)
                     .min(ls.soil_sic_mol_m2);
                 if d_diss > 0.0 {
@@ -1603,8 +1582,7 @@ pub fn soil_step(
                 let si_conc = aq.si_mol_m2 / wliq;
                 let omega_amsi = si_conc / k_amsi_eq;
                 let k_amsi_kin = 10.0_f64.powf(-12.23)
-                    * (-74.5 / GAS_CONSTANT_KJ_MOL_K * (1.0 / lf.temp_k - 1.0 / TEMP_REF_K))
-                        .exp();
+                    * (-74.5 / GAS_CONSTANT_KJ_MOL_K * (1.0 / lf.temp_k - 1.0 / TEMP_REF_K)).exp();
                 let area_eff = 1.0e5 * lf.dz_m;
                 if omega_amsi > 1.0 {
                     let excess_si = (aq.si_mol_m2 - k_amsi_eq * wliq).max(0.0);
@@ -1626,8 +1604,14 @@ pub fn soil_step(
         }
 
         // Update diagnostic 1:1 H2O / CaCl2 laboratory pH after chemistry step.
-        ls.soil_ph_lab =
-            compute_lab_soil_ph(config, forcing.texture_class, ls, aq, lf, forcing.atm_pco2_atm);
+        ls.soil_ph_lab = compute_lab_soil_ph(
+            config,
+            forcing.texture_class,
+            ls,
+            aq,
+            lf,
+            forcing.atm_pco2_atm,
+        );
 
         let mass_end = ls.total_rock_mass_kg_m2();
         let delta_sic = ls.soil_sic_mol_m2 - sic_start;
@@ -1974,8 +1958,7 @@ mod tests {
                 cfg.feedstock.field_factor = 1.0;
 
                 let minerals = cfg.resolve_minerals().unwrap();
-                let psd =
-                    build_default_psd(cfg.feedstock.p80_um, cfg.feedstock.n_bins).unwrap();
+                let psd = build_default_psd(cfg.feedstock.p80_um, cfg.feedstock.n_bins).unwrap();
                 let mut col = test_soil_column();
                 let pco2_0 = solve_soil_pco2_profile(&col.layers, col.atm_pco2_atm, None);
                 let ph_0 = [5.4; SOIL_LAYERS];
@@ -2071,8 +2054,6 @@ mod tests {
             "expected secondary amorphous silica precipitation"
         );
         // Si mass conservation: remaining dissolved + precipitated amsi == initial (plus trace mineral diss).
-        assert!(
-            (aq[0].si_mol_m2 + state.layers[0].soil_amsi_mol_m2 - si_before).abs() < 1.0e-3
-        );
+        assert!((aq[0].si_mol_m2 + state.layers[0].soil_amsi_mol_m2 - si_before).abs() < 1.0e-3);
     }
 }

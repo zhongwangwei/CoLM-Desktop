@@ -197,3 +197,344 @@ fn a_new_year_midnight_end_falls_back_to_the_previous_year() {
         }
     );
 }
+
+#[test]
+fn lake_only_block_writes_no_land_cdr_sidecar_and_resumes_cleanly() {
+    use colm_core::material::MaterialSet;
+    use colm_runtime::cdr::CdrRuntime;
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_lake_cdr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let mut set = MaterialSet::default();
+    let idx = set.append_cdr_solutes().unwrap();
+    let loaded = colm_runtime::cdr::parse_cdr_toml(
+        "[cdr]\nenabled = true\n",
+        None,
+        PathBuf::from("cdr.toml"),
+    )
+    .unwrap();
+    let cdr_rt = CdrRuntime::from_loaded(&loaded, idx).unwrap();
+
+    let restart_path = tmp_dir.join("case_restart_2025-01-01-01800_N00E000.nc");
+    {
+        let mut f = netcdf::create(&restart_path).unwrap();
+        f.add_dimension("patch", 1).unwrap();
+        f.add_variable::<f64>("t_soisno", &["patch"])
+            .unwrap()
+            .put_values(&[285.0], ..)
+            .unwrap();
+    }
+
+    // Lake-only / non-soil block writes no land CDR sidecar (write_land_cdr_restart_if_active
+    // checks states.iter().any(|s| s.cdr.is_some()), which is false when patch_type != 0).
+    let states: Vec<StandardLctSnowSoilState> = Vec::new();
+    let wrote = write_land_cdr_restart_if_active(
+        &restart_path,
+        &states,
+        Some(&cdr_rt.restart_metadata()),
+        "ckpt-lake",
+        false,
+    )
+    .unwrap();
+    assert!(!wrote);
+    let sidecar = colm_runtime::cdr_io::cdr_restart_sidecar_path(&restart_path).unwrap();
+    assert!(
+        !sidecar.exists(),
+        "lake-only block should not write a land CDR sidecar"
+    );
+
+    // Resuming a non-soil block with seed_aqueous_pools=false must NOT demand a land sidecar.
+    let loaded_none =
+        load_land_cdr_sidecar_if_needed(Some(&restart_path), false, false, &cdr_rt, 1).unwrap();
+    assert!(loaded_none.is_none());
+
+    // Conversely, a soil block resuming evolved CDR aqueous tracers without a sidecar must fail.
+    let soil_err =
+        load_land_cdr_sidecar_if_needed(Some(&restart_path), true, false, &cdr_rt, 1).unwrap_err();
+    assert!(format!("{soil_err:#}").contains("required CDR sidecar"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn cdr_restart_rejects_checkpoint_mismatch_and_refuses_to_mix_cold_aqueous_with_old_sidecar() {
+    use colm_core::cdr::{
+        BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState, SOIL_LAYERS,
+    };
+    use colm_core::material::MaterialSet;
+    use colm_runtime::cdr::CdrRuntime;
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_ckpt_cdr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let mut set = MaterialSet::default();
+    let idx = set.append_cdr_solutes().unwrap();
+    let loaded = colm_runtime::cdr::parse_cdr_toml(
+        "[cdr]\nenabled = true\n",
+        None,
+        PathBuf::from("cdr.toml"),
+    )
+    .unwrap();
+    let cdr_rt = CdrRuntime::from_loaded(&loaded, idx).unwrap();
+
+    let restart_path = tmp_dir.join("case_restart_2025-01-01-03600_N00E000.nc");
+    {
+        let mut f = netcdf::create(&restart_path).unwrap();
+        f.add_dimension("patch", 1).unwrap();
+        f.add_variable::<f64>("t_soisno", &["patch"])
+            .unwrap()
+            .put_values(&[285.0], ..)
+            .unwrap();
+    }
+    let sidecar = colm_runtime::cdr_io::cdr_restart_sidecar_path(&restart_path).unwrap();
+    let mut erw = ErwPatchState {
+        layers: (0..SOIL_LAYERS)
+            .map(|_| ErwLayerState {
+                soil_ph_pw: 6.2,
+                soil_ph_lab: 6.0,
+                pco2_atm: 0.004,
+                cec_molc_m2: 10.0,
+                appelo_alpha: 3.4,
+                exch_ca_molc_m2: 5.0,
+                exch_mg_molc_m2: 1.5,
+                exch_nak_molc_m2: 0.5,
+                exch_al_molc_m2: 0.1,
+                exch_h_molc_m2: 2.9,
+                soil_sic_mol_m2: 0.0,
+                soil_amsi_mol_m2: 0.0,
+                beerling_ta_offset_mol_l: 0.0,
+                bins: vec![PsdBinState {
+                    radius_m: 1.0e-5,
+                    count_per_m2: 1.0,
+                    mass_kg_m2: 0.5,
+                }],
+            })
+            .collect(),
+        applied_rock_cum_kg_m2: 10.0,
+        dissolved_rock_cum_kg_m2: 2.0,
+        cdr_soil_cum_mol_m2: 0.3,
+        baseline_soil_ph_pw: [6.0; SOIL_LAYERS],
+        baseline_divalent_mol_l: [1.0e-3; SOIL_LAYERS],
+        baseline_aq_conc_mol_l: [0.0; 6],
+        last_bgc_diag: BgcCdrDiagnostics::new(SOIL_LAYERS),
+        last_fluxes: ErwStepFluxes::default(),
+    };
+    erw.layers[0].bins[0].mass_kg_m2 = 0.5;
+    let meta = cdr_rt.restart_metadata();
+
+    // 1. Interrupted write leaves new unstamped main restart + old sidecar -> rejected whether seeding or not.
+    colm_runtime::cdr_io::write_cdr_restart(
+        &sidecar,
+        Some(&[Some(erw.clone())]),
+        None,
+        Some(&meta),
+        Some("ckpt-old"),
+    )
+    .unwrap();
+    let mix_err =
+        load_land_cdr_sidecar_if_needed(Some(&restart_path), true, true, &cdr_rt, 1).unwrap_err();
+    assert!(format!("{mix_err:#}").contains("refusing to mix"));
+    let unstamped_err =
+        load_land_cdr_sidecar_if_needed(Some(&restart_path), true, false, &cdr_rt, 1).unwrap_err();
+    assert!(format!("{unstamped_err:#}").contains("cdr_checkpoint_id"));
+
+    // 2. Stamped with a DIFFERENT checkpoint ID -> rejected!
+    colm_runtime::cdr_io::stamp_restart_checkpoint_id(&restart_path, "ckpt-new").unwrap();
+    let mismatch_err =
+        load_land_cdr_sidecar_if_needed(Some(&restart_path), true, false, &cdr_rt, 1).unwrap_err();
+    assert!(format!("{mismatch_err:#}").contains("checkpoint ID mismatch"));
+
+    // 3. Stamped with matching checkpoint ID -> accepted and restores state cleanly!
+    colm_runtime::cdr_io::write_cdr_restart(
+        &sidecar,
+        Some(&[Some(erw.clone())]),
+        None,
+        Some(&meta),
+        Some("ckpt-new"),
+    )
+    .unwrap();
+    let restored = load_land_cdr_sidecar_if_needed(Some(&restart_path), true, false, &cdr_rt, 1)
+        .unwrap()
+        .expect("matching checkpoint ID must restore land CDR state");
+    assert_eq!(restored, vec![Some(erw)]);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn cdr_checkpoint_set_enforces_single_batch_id_across_blocks_river_and_open_history_window() {
+    use colm_core::cdr::{
+        BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState, SOIL_LAYERS,
+    };
+    use colm_core::material::MaterialSet;
+    use colm_hist::schedule::ScheduledRecord;
+    use colm_runtime::cdr::CdrRuntime;
+    use colm_runtime::cdr_io::{
+        read_restart_cdr_hist_window_open, read_restart_checkpoint_id,
+        stamp_restart_cdr_checkpoint, write_cdr_hist_window, CdrHistoryAccumulator,
+        CdrPatchHistorySnapshot,
+    };
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_ckpt_set_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let mut set = MaterialSet::default();
+    let idx = set.append_cdr_solutes().unwrap();
+    let loaded = colm_runtime::cdr::parse_cdr_toml(
+        "[cdr]\nenabled = true\n",
+        None,
+        PathBuf::from("cdr.toml"),
+    )
+    .unwrap();
+    let cdr_rt = CdrRuntime::from_loaded(&loaded, idx).unwrap();
+
+    let mut acc = CdrHistoryAccumulator::new_with_records(
+        tmp_dir.join("hist"),
+        "demo".to_owned(),
+        vec![ScheduledRecord {
+            record: 0,
+            suffix: "2025-01".to_owned(),
+            write_at_tick: colm_hist::schedule::tick_seconds(2025, 1, 3600).unwrap(),
+            label_minutes: 1060,
+            natural_boundary: true,
+        }],
+        cdr_rt.solute_indices,
+        false,
+        None,
+    );
+    let erw = ErwPatchState {
+        layers: (0..SOIL_LAYERS)
+            .map(|_| ErwLayerState {
+                soil_ph_pw: 6.2,
+                soil_ph_lab: 6.0,
+                pco2_atm: 0.004,
+                cec_molc_m2: 10.0,
+                appelo_alpha: 3.4,
+                exch_ca_molc_m2: 5.0,
+                exch_mg_molc_m2: 1.5,
+                exch_nak_molc_m2: 0.5,
+                exch_al_molc_m2: 0.1,
+                exch_h_molc_m2: 2.9,
+                soil_sic_mol_m2: 0.0,
+                soil_amsi_mol_m2: 0.0,
+                beerling_ta_offset_mol_l: 0.0,
+                bins: vec![PsdBinState::default()],
+            })
+            .collect(),
+        applied_rock_cum_kg_m2: 10.0,
+        dissolved_rock_cum_kg_m2: 2.0,
+        cdr_soil_cum_mol_m2: 0.3,
+        baseline_soil_ph_pw: [6.0; SOIL_LAYERS],
+        baseline_divalent_mol_l: [1.0e-3; SOIL_LAYERS],
+        baseline_aq_conc_mol_l: [0.0; 6],
+        last_bgc_diag: BgcCdrDiagnostics::new(SOIL_LAYERS),
+        last_fluxes: ErwStepFluxes {
+            dissolution_kg_m2_s: 1.0e-7,
+            cdr_soil_mol_m2_s: 2.0e-7,
+            ..ErwStepFluxes::default()
+        },
+    };
+    let patch_snap = [CdrPatchHistorySnapshot {
+        soil_dz_m: [0.1; SOIL_LAYERS],
+        erw: Some(&erw),
+        material_step: None,
+    }];
+    acc.push_snapshots(
+        CalendarTime {
+            year: 2025,
+            julian_day: 1,
+            seconds: 1800,
+        },
+        1800.0,
+        false,
+        &patch_snap,
+        None,
+    )
+    .unwrap();
+    let snap = acc
+        .snapshot_window()
+        .expect("expected open half-hour window");
+
+    let mk_nc = |name: &str| {
+        let p = tmp_dir.join(name);
+        let mut f = netcdf::create(&p).unwrap();
+        f.add_dimension("patch", 1).unwrap();
+        f.add_variable::<f64>("t_soisno", &["patch"])
+            .unwrap()
+            .put_values(&[285.0], ..)
+            .unwrap();
+        p
+    };
+    let b0 = mk_nc("b0.nc");
+    let b1 = mk_nc("b1.nc");
+    let riv = mk_nc("riv.nc");
+    let win_path = colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(&b0).unwrap();
+
+    stamp_restart_cdr_checkpoint(&b0, "batch-1", true).unwrap();
+    stamp_restart_cdr_checkpoint(&b1, "batch-1", true).unwrap();
+    stamp_restart_cdr_checkpoint(&riv, "batch-1", true).unwrap();
+    assert_eq!(read_restart_cdr_hist_window_open(&b0).unwrap(), Some(true));
+
+    let comp = |p: &PathBuf, restored: bool| -> CdrCheckpointComponent {
+        CdrCheckpointComponent {
+            path: p.clone(),
+            restored,
+            checkpoint_id: read_restart_checkpoint_id(p).unwrap(),
+            hist_window_open: read_restart_cdr_hist_window_open(p).unwrap(),
+        }
+    };
+
+    // 1. Open window declared (cdr_hist_window_open=1) while sidecar is MISSING -> must reject!
+    let err_missing_win = validate_cdr_checkpoint_set(
+        &[comp(&b0, true), comp(&b1, true), comp(&riv, true)],
+        Some(&win_path),
+    )
+    .unwrap_err();
+    assert!(format!("{err_missing_win:#}").contains("is missing"));
+
+    // 2. Write matching open window sidecar -> validates and restores cleanly!
+    write_cdr_hist_window(&win_path, Some(&snap), Some("batch-1")).unwrap();
+    let restored = validate_cdr_checkpoint_set(
+        &[comp(&b0, true), comp(&b1, true), comp(&riv, true)],
+        Some(&win_path),
+    )
+    .unwrap()
+    .expect("matching batch-1 set must restore window");
+    assert_eq!(restored.steps, 1);
+
+    // 3. Cross-block mismatch -> rejected!
+    let b1_other = mk_nc("b1_other.nc");
+    stamp_restart_cdr_checkpoint(&b1_other, "batch-2", true).unwrap();
+    let err_block =
+        validate_cdr_checkpoint_set(&[comp(&b0, true), comp(&b1_other, true)], Some(&win_path))
+            .unwrap_err();
+    assert!(format!("{err_block:#}").contains("checkpoint ID mismatch"));
+
+    // 4. River batch mismatch -> rejected!
+    let riv_other = mk_nc("riv_other.nc");
+    stamp_restart_cdr_checkpoint(&riv_other, "batch-2", true).unwrap();
+    let err_riv =
+        validate_cdr_checkpoint_set(&[comp(&b0, true), comp(&riv_other, true)], Some(&win_path))
+            .unwrap_err();
+    assert!(format!("{err_riv:#}").contains("checkpoint ID mismatch"));
+
+    // 5. Mixed cold + restored components -> rejected!
+    let b1_cold = mk_nc("b1_cold.nc");
+    let err_mixed =
+        validate_cdr_checkpoint_set(&[comp(&b0, true), comp(&b1_cold, false)], Some(&win_path))
+            .unwrap_err();
+    assert!(format!("{err_mixed:#}").contains("refusing partial recovery"));
+
+    // 6. Closed window declared (cdr_hist_window_open=0) while stale sidecar exists -> rejected!
+    let b0_closed = mk_nc("b0_closed.nc");
+    stamp_restart_cdr_checkpoint(&b0_closed, "batch-1", false).unwrap();
+    let err_stale =
+        validate_cdr_checkpoint_set(&[comp(&b0_closed, true)], Some(&win_path)).unwrap_err();
+    assert!(format!("{err_stale:#}").contains("stale sidecar"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

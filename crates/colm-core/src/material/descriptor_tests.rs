@@ -247,7 +247,10 @@ fn append_cdr_solutes_mounts_empty_and_appends_after_existing_and_rejects_duplic
     assert_eq!(empty.materials[0].charge, 2);
     assert_eq!(empty.materials[3].charge, -1);
     assert_eq!(empty.materials[4].reaction_mode, ReactionMode::Provider);
-    assert!(empty.materials.iter().all(MaterialDescriptor::uses_land_water_transport));
+    assert!(empty
+        .materials
+        .iter()
+        .all(MaterialDescriptor::uses_land_water_transport));
 
     let mut existing = MaterialSet::build(
         &MaterialNamelist {
@@ -263,5 +266,8 @@ fn append_cdr_solutes_mounts_empty_and_appends_after_existing_and_rejects_duplic
     assert!(is_cdr_solute(&existing.materials[6]));
 
     let dup_err = existing.append_cdr_solutes().unwrap_err();
-    assert!(dup_err.to_string().contains("DEF_SOLUTE_NAMES"), "{dup_err}");
+    assert!(
+        dup_err.to_string().contains("DEF_SOLUTE_NAMES"),
+        "{dup_err}"
+    );
 }

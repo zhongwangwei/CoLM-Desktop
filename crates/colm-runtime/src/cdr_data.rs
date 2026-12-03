@@ -32,6 +32,7 @@ const SOILGRIDS_HORIZONS: [(&str, f64, f64); 6] = [
 struct GriddedField {
     lat: Vec<f64>,
     lon: Vec<f64>,
+    lon_monotonic: bool,
     /// Depth intervals `(top_m, bot_m)` per depth slice; length 1 for 2D fields.
     depths_m: Vec<(f64, f64)>,
     /// Flattened `[d * nlat * nlon + j * nlon + i]`, `NaN` for missing/fill.
@@ -97,7 +98,8 @@ impl GriddedField {
         let values = raw
             .into_iter()
             .map(|v| {
-                if !v.is_finite() || fill.is_some_and(|f| (v - f).abs() <= 1.0e-6 * f.abs().max(1.0))
+                if !v.is_finite()
+                    || fill.is_some_and(|f| (v - f).abs() <= 1.0e-6 * f.abs().max(1.0))
                 {
                     f64::NAN
                 } else {
@@ -106,9 +108,11 @@ impl GriddedField {
             })
             .collect();
 
+        let lon_monotonic = is_monotonic(&lon);
         Ok(Self {
             lat,
             lon,
+            lon_monotonic,
             depths_m,
             values,
         })
@@ -117,15 +121,8 @@ impl GriddedField {
     /// Nearest-neighbor sample across all depth slices at `(lon_deg, lat_deg)`.
     /// Returns `None` outside the grid's spatial bounds.
     fn sample_column(&self, lon_deg: f64, lat_deg: f64) -> Option<Vec<((f64, f64), f64)>> {
-        if !axis_contains(&self.lat, lat_deg, false) {
-            return None;
-        }
-        let wrapped_lon = wrap_lon_to_axis(&self.lon, lon_deg);
-        if !axis_contains(&self.lon, wrapped_lon, true) {
-            return None;
-        }
-        let j = nearest_index(&self.lat, lat_deg)?;
-        let i = nearest_index(&self.lon, wrapped_lon)?;
+        let j = nearest_bounded_lat_index(&self.lat, lat_deg)?;
+        let i = nearest_periodic_lon_index(&self.lon, lon_deg, self.lon_monotonic)?;
         let nlat = self.lat.len();
         let nlon = self.lon.len();
         let mut out = Vec::with_capacity(self.depths_m.len());
@@ -141,15 +138,8 @@ impl GriddedField {
     }
 
     fn sample_2d(&self, lon_deg: f64, lat_deg: f64) -> Option<f64> {
-        if !axis_contains(&self.lat, lat_deg, false) {
-            return None;
-        }
-        let wrapped_lon = wrap_lon_to_axis(&self.lon, lon_deg);
-        if !axis_contains(&self.lon, wrapped_lon, true) {
-            return None;
-        }
-        let j = nearest_index(&self.lat, lat_deg)?;
-        let i = nearest_index(&self.lon, wrapped_lon)?;
+        let j = nearest_bounded_lat_index(&self.lat, lat_deg)?;
+        let i = nearest_periodic_lon_index(&self.lon, lon_deg, self.lon_monotonic)?;
         let v = self.values[j * self.lon.len() + i];
         v.is_finite().then_some(v)
     }
@@ -163,6 +153,7 @@ struct SoilGridsTile {
     bot_m: f64,
     lat: Vec<f64>,
     lon: Vec<f64>,
+    lon_monotonic: bool,
     fill: i16,
 }
 
@@ -178,28 +169,23 @@ impl SoilGridsTile {
             .variable("Band1")
             .with_context(|| format!("SoilGrids tile {} missing Band1", path.display()))?;
         let fill = attr_f64(&var, "_FillValue").unwrap_or(-32768.0) as i16;
+        let lon_monotonic = is_monotonic(&lon);
         Ok(Self {
             path,
             top_m,
             bot_m,
             lat,
             lon,
+            lon_monotonic,
             fill,
         })
     }
 
     fn sample_pixel(&self, lon_deg: f64, lat_deg: f64) -> Result<Option<f64>> {
-        if !axis_contains(&self.lat, lat_deg, false) {
-            return Ok(None);
-        }
-        let wrapped_lon = wrap_lon_to_axis(&self.lon, lon_deg);
-        if !axis_contains(&self.lon, wrapped_lon, true) {
-            return Ok(None);
-        }
-        let Some(j) = nearest_index(&self.lat, lat_deg) else {
+        let Some(j) = nearest_bounded_lat_index(&self.lat, lat_deg) else {
             return Ok(None);
         };
-        let Some(i) = nearest_index(&self.lon, wrapped_lon) else {
+        let Some(i) = nearest_periodic_lon_index(&self.lon, lon_deg, self.lon_monotonic) else {
             return Ok(None);
         };
         let file = netcdf::open(&self.path)
@@ -207,9 +193,12 @@ impl SoilGridsTile {
         let var = file
             .variable("Band1")
             .with_context(|| format!("SoilGrids tile {} missing Band1", self.path.display()))?;
-        let val = var
-            .get_values::<i16, _>([j..=j, i..=i])
-            .with_context(|| format!("failed reading pixel [{j},{i}] from {}", self.path.display()))?;
+        let val = var.get_values::<i16, _>([j..=j, i..=i]).with_context(|| {
+            format!(
+                "failed reading pixel [{j},{i}] from {}",
+                self.path.display()
+            )
+        })?;
         let raw = val.first().copied().unwrap_or(self.fill);
         if raw == self.fill || raw < 0 {
             Ok(None)
@@ -358,8 +347,7 @@ impl SpatialSoilChemReader {
         for j in 0..SOIL_LAYERS {
             // Convert SoilGrids CEC [mmol_c / kg_soil] -> areal capacity [mol_c / m2] per layer.
             cec_molc_m2[j] =
-                (cec_mmol_kg[j].max(1.0) * 1.0e-3 * bulk_density_kg_m3[j] * layer_dz_m[j])
-                    .max(0.1);
+                (cec_mmol_kg[j].max(1.0) * 1.0e-3 * bulk_density_kg_m3[j] * layer_dz_m[j]).max(0.1);
         }
         Ok(Some(cec_molc_m2))
     }
@@ -501,8 +489,13 @@ fn read_coord(file: &netcdf::File, candidates: &[&str]) -> Result<Vec<f64>> {
 }
 
 fn read_depth_intervals(file: &netcdf::File, ndep: usize) -> Vec<(f64, f64)> {
-    if let (Some(top_v), Some(bot_v)) = (file.variable("depth_top_cm"), file.variable("depth_bot_cm")) {
-        if let (Ok(tops), Ok(bots)) = (top_v.get_values::<f64, _>(..), bot_v.get_values::<f64, _>(..)) {
+    if let (Some(top_v), Some(bot_v)) =
+        (file.variable("depth_top_cm"), file.variable("depth_bot_cm"))
+    {
+        if let (Ok(tops), Ok(bots)) = (
+            top_v.get_values::<f64, _>(..),
+            bot_v.get_values::<f64, _>(..),
+        ) {
             if tops.len() == ndep && bots.len() == ndep {
                 return tops
                     .into_iter()
@@ -542,40 +535,79 @@ fn attr_f64(var: &netcdf::Variable, name: &str) -> Option<f64> {
     }
 }
 
-fn wrap_lon_to_axis(axis: &[f64], lon_deg: f64) -> f64 {
-    let min = axis.iter().copied().fold(f64::INFINITY, f64::min);
-    let max = axis.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if min >= -0.5 && max > 180.5 {
-        let mut x = lon_deg.rem_euclid(360.0);
-        if x < 0.0 {
-            x += 360.0;
-        }
-        x
-    } else {
-        let mut x = (lon_deg + 180.0).rem_euclid(360.0) - 180.0;
-        if x < -180.0 {
-            x += 360.0;
-        }
-        x
-    }
+fn is_monotonic(axis: &[f64]) -> bool {
+    axis.windows(2).all(|w| w[1] >= w[0]) || axis.windows(2).all(|w| w[1] <= w[0])
 }
 
-fn axis_contains(axis: &[f64], target: f64, periodic_360: bool) -> bool {
-    if axis.is_empty() || !target.is_finite() {
-        return false;
+fn angular_diff_deg(a: f64, b: f64) -> f64 {
+    ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs()
+}
+
+fn local_half_step_linear(axis: &[f64], idx: usize) -> f64 {
+    if axis.len() < 2 {
+        return 0.5;
     }
-    let min = axis.iter().copied().fold(f64::INFINITY, f64::min);
-    let max = axis.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let half_step = if axis.len() >= 2 {
-        ((max - min).abs() / (axis.len() - 1) as f64) * 0.5
-    } else {
-        0.5
+    let left = (idx > 0).then(|| (axis[idx] - axis[idx - 1]).abs());
+    let right = (idx + 1 < axis.len()).then(|| (axis[idx + 1] - axis[idx]).abs());
+    let span = match (left, right) {
+        (Some(l), Some(r)) => l.max(r),
+        (Some(l), None) => l,
+        (None, Some(r)) => r,
+        (None, None) => 1.0,
     };
-    if periodic_360 && (max - min) + 2.0 * half_step >= 359.0 {
-        return true;
+    0.5 * span.max(1.0e-9)
+}
+
+fn local_half_step_angular(axis: &[f64], idx: usize) -> f64 {
+    if axis.len() < 2 {
+        return 0.5;
     }
-    let eps = 1.0e-9;
-    target >= min - half_step - eps && target <= max + half_step + eps
+    let left = (idx > 0).then(|| angular_diff_deg(axis[idx], axis[idx - 1]));
+    let right = (idx + 1 < axis.len()).then(|| angular_diff_deg(axis[idx + 1], axis[idx]));
+    let span = match (left, right) {
+        (Some(l), Some(r)) => l.max(r),
+        (Some(l), None) => l,
+        (None, Some(r)) => r,
+        (None, None) => 1.0,
+    };
+    0.5 * span.max(1.0e-9)
+}
+
+fn nearest_bounded_lat_index(axis: &[f64], lat_deg: f64) -> Option<usize> {
+    let idx = nearest_index(axis, lat_deg)?;
+    let dist = (axis[idx] - lat_deg).abs();
+    let half_step = local_half_step_linear(axis, idx);
+    (dist <= half_step + 1.0e-9).then_some(idx)
+}
+
+fn nearest_periodic_lon_index(axis: &[f64], lon_deg: f64, monotonic: bool) -> Option<usize> {
+    if axis.is_empty() || !lon_deg.is_finite() {
+        return None;
+    }
+    let best_i = if monotonic {
+        let base = lon_deg.rem_euclid(360.0);
+        let mut best: Option<(usize, f64)> = None;
+        for shift in [-360.0, 0.0, 360.0] {
+            if let Some(cand) = nearest_index(axis, base + shift) {
+                let d = angular_diff_deg(axis[cand], lon_deg);
+                if best.is_none_or(|(_, bd)| d < bd) {
+                    best = Some((cand, d));
+                }
+            }
+        }
+        best?.0
+    } else {
+        axis.iter()
+            .enumerate()
+            .filter(|(_, x)| x.is_finite())
+            .min_by(|(_, a), (_, b)| {
+                angular_diff_deg(**a, lon_deg).total_cmp(&angular_diff_deg(**b, lon_deg))
+            })?
+            .0
+    };
+    let dist = angular_diff_deg(axis[best_i], lon_deg);
+    let half_step = local_half_step_angular(axis, best_i);
+    (dist <= half_step + 1.0e-9).then_some(best_i)
 }
 
 fn nearest_index(axis: &[f64], target: f64) -> Option<usize> {

@@ -808,10 +808,13 @@ export default function CdrSettingsDialog({
       </Field>
 
       <Field
-        label={t('河湖背景水化学 NetCDF（GLORICH）', 'River background chemistry NetCDF (GLORICH)')}
+        label={t(
+          '河湖冷启动背景水化学 NetCDF（GLORICH）',
+          'River cold-start background chemistry NetCDF (GLORICH)',
+        )}
         hint={t(
-          `含 bg_alk_mol_l, bg_dic_mol_l, bg_ca_mol_l, bg_mg_mol_l：${glorichNcHint}`,
-          `Contains bg_alk/dic/ca/mg_mol_l: ${glorichNcHint}`,
+          `full_solute 模式下用于河湖水体 t=0 冷启动赋初值（含 bg_alk/dic/ca/mg_mol_l）：${glorichNcHint}`,
+          `Seeds river cold-start pools at t=0 under full_solute (bg_alk/dic/ca/mg_mol_l): ${glorichNcHint}`,
         )}
       >
         <div className="browse-input">

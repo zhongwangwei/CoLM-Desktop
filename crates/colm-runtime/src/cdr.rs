@@ -241,7 +241,7 @@ impl Default for ErwRiverToml {
         let d = RiverCdrConfig::default();
         Self {
             enabled: d.enabled,
-            background_mode: "perturbation_plus_background".to_owned(),
+            background_mode: "full_solute".to_owned(),
             default_bg_alk_mol_l: d.default_bg_alk_mol_l,
             default_bg_dic_mol_l: d.default_bg_dic_mol_l,
             default_bg_ca_mol_l: d.default_bg_ca_mol_l,
@@ -317,9 +317,9 @@ fn parse_wetting_mode(raw: &str) -> Result<WettingMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "pore_scale" | "pore_scale_anand" | "anand" => Ok(WettingMode::PoreScaleAnand),
         "power_law" => Ok(WettingMode::PowerLaw),
-        other => bail!(
-            "unsupported erw.soil.wetting_mode {other:?}; expected pore_scale|power_law"
-        ),
+        other => {
+            bail!("unsupported erw.soil.wetting_mode {other:?}; expected pore_scale|power_law")
+        }
     }
 }
 
@@ -328,9 +328,7 @@ fn parse_texture_class(raw: &str) -> Result<SoilTextureClass> {
         "sand" => Ok(SoilTextureClass::Sand),
         "loam" => Ok(SoilTextureClass::Loam),
         "clay" => Ok(SoilTextureClass::Clay),
-        other => bail!(
-            "unsupported erw.soil.default_texture {other:?}; expected sand|loam|clay"
-        ),
+        other => bail!("unsupported erw.soil.default_texture {other:?}; expected sand|loam|clay"),
     }
 }
 
@@ -346,9 +344,13 @@ fn parse_river_background_mode(raw: &str) -> Result<RiverBackgroundMode> {
 }
 
 /// Parse `cdr.toml` text into a validated [`LoadedCdrConfig`].
-pub fn parse_cdr_toml(source: &str, base_dir: Option<&Path>, path: PathBuf) -> Result<LoadedCdrConfig> {
-    let parsed: CdrTomlFile =
-        toml::from_str(source).with_context(|| format!("invalid CDR config in {}", path.display()))?;
+pub fn parse_cdr_toml(
+    source: &str,
+    base_dir: Option<&Path>,
+    path: PathBuf,
+) -> Result<LoadedCdrConfig> {
+    let parsed: CdrTomlFile = toml::from_str(source)
+        .with_context(|| format!("invalid CDR config in {}", path.display()))?;
 
     ensure!(
         !parsed.cdr.pathways.is_empty(),
@@ -364,12 +366,8 @@ pub fn parse_cdr_toml(source: &str, base_dir: Option<&Path>, path: PathBuf) -> R
         );
     }
 
-    let mineral_fractions: Vec<(String, f64)> = parsed
-        .erw
-        .feedstock
-        .mineral_fractions
-        .into_iter()
-        .collect();
+    let mineral_fractions: Vec<(String, f64)> =
+        parsed.erw.feedstock.mineral_fractions.into_iter().collect();
     let mut preset = parsed.erw.feedstock.preset.map(|raw| {
         raw.trim()
             .strip_prefix("preset:")
@@ -379,8 +377,7 @@ pub fn parse_cdr_toml(source: &str, base_dir: Option<&Path>, path: PathBuf) -> R
     if preset.is_none() && mineral_fractions.is_empty() {
         preset = ErwFeedstockConfig::default().preset;
     }
-    let (app_mode, continuous_application) =
-        parse_application_mode(&parsed.erw.application.mode)?;
+    let (app_mode, continuous_application) = parse_application_mode(&parsed.erw.application.mode)?;
 
     let resolve_opt = |opt: Option<PathBuf>| -> Option<PathBuf> {
         opt.map(|raw| {
@@ -476,6 +473,13 @@ pub fn parse_cdr_toml(source: &str, base_dir: Option<&Path>, path: PathBuf) -> R
     config
         .validate()
         .with_context(|| format!("invalid CDR physics configuration in {}", path.display()))?;
+    ensure!(
+        !(config.enabled
+            && config.river.enabled
+            && config.river.background_mode == RiverBackgroundMode::PerturbationPlusBackground),
+        "{}: erw.river.background_mode = 'perturbation_plus_background' is not supported in online coupled land-river runs because land runoff carries full non-negative solutes; use background_mode = 'full_solute' and subtract a paired zero-rock Control run (`colm-cli cdr-clone-control`)",
+        path.display()
+    );
 
     Ok(LoadedCdrConfig {
         path,
@@ -828,7 +832,10 @@ pub fn build_soil_column_forcing(
             .filter(|v| v.is_finite() && *v > 0.0 && *v > -1.0e20);
         let bd_soil = soil_field(SoilField::BulkDensity, j)
             .filter(|v| v.is_finite() && *v > 0.0 && *v > -1.0e20);
-        let bulk_density_kg_m3 = bd_soil.or(bd_sidecar).unwrap_or(1300.0).clamp(400.0, 2200.0);
+        let bulk_density_kg_m3 = bd_soil
+            .or(bd_sidecar)
+            .unwrap_or(1300.0)
+            .clamp(400.0, 2200.0);
 
         let om_sidecar = template
             .sidecar_statics

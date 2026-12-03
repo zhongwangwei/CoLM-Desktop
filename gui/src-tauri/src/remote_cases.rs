@@ -193,23 +193,125 @@ fn write_files(dir: &Path, files: &Value, remote: &str) -> Result<(), String> {
         return Err("服务器未返回 case.nml".into());
     }
     for (name, content) in files {
-        if !name.ends_with(".nml") || name.contains(['/', '\\']) || name == ".nml" {
+        let is_flat_csv = name.ends_with(".csv") && name != ".csv";
+        let valid_name =
+            (name.ends_with(".nml") && name != ".nml") || name == "cdr.toml" || is_flat_csv;
+        if !valid_name || name.contains(['/', '\\']) {
             return Err("服务器返回无效配置文件名".into());
         }
         let text = content.as_str().ok_or("服务器返回无效配置文本")?;
-        let local = rewrite_namelist(text, |value| {
-            let mut local = value.to_owned();
-            for target in files.keys() {
-                local = local.replace(
-                    &format!("{remote}/{target}"),
-                    &dir.join(target).to_string_lossy().replace('\\', "/"),
-                );
-            }
-            local
-        })?;
+        let local = if name.ends_with(".nml") {
+            rewrite_namelist(text, |value| {
+                let mut local = value.to_owned();
+                for target in files.keys() {
+                    local = local.replace(
+                        &format!("{remote}/{target}"),
+                        &dir.join(target).to_string_lossy().replace('\\', "/"),
+                    );
+                }
+                local
+            })?
+        } else if name == "cdr.toml" {
+            let local_dir = dir.to_string_lossy().replace('\\', "/");
+            text.replace(&format!("{remote}/"), &format!("{local_dir}/"))
+        } else {
+            text.to_owned()
+        };
         std::fs::write(dir.join(name), local).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+struct CdrPublishInfo {
+    files: BTreeMap<String, String>,
+    checks: Vec<Value>,
+}
+
+fn validate_cdr_server_path(
+    key: &str,
+    raw_path: &str,
+    local_dir: &str,
+    remote: &str,
+) -> Result<String, String> {
+    if raw_path == "~" || raw_path.starts_with("~/") || raw_path.starts_with("~\\") {
+        return Err(format!(
+            "服务器算例不支持未展开的波浪号 CDR 路径（{key} = {raw_path:?}）；请使用服务器绝对路径"
+        ));
+    }
+    let server_path = server_text(raw_path, local_dir, remote);
+    let has_parent_dir = Path::new(&server_path)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
+    if !server_path.starts_with('/')
+        || server_path.chars().any(char::is_control)
+        || has_parent_dir
+        || server_path.contains('\\')
+    {
+        return Err(format!(
+            "服务器配置同步要求 CDR 外部资产使用不含 `..` 的服务器绝对路径（{key} = {raw_path:?}）"
+        ));
+    }
+    Ok(server_path)
+}
+
+fn parse_cdr_toml_publish_info(dir: &Path, remote: &str) -> Result<Option<CdrPublishInfo>, String> {
+    let cdr_path = dir.join("cdr.toml");
+    if !cdr_path.is_file() {
+        return Ok(None);
+    }
+    let cdr_text = std::fs::read_to_string(&cdr_path).map_err(|e| e.to_string())?;
+    let parsed = colm_model::inspect_cdr_toml_assets(&cdr_text)
+        .map_err(|e| format!("无法解析 cdr.toml：{e}"))?;
+
+    let local_dir = dir.to_string_lossy();
+    let mut files = BTreeMap::new();
+    let mut checks = Vec::new();
+    for asset in parsed.assets {
+        let p = Path::new(&asset.path);
+        let is_flat_csv = asset.key == "psd_csv"
+            && p.is_relative()
+            && p.components().count() == 1
+            && p.components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            && p.extension().is_some_and(|e| e == "csv");
+        if is_flat_csv {
+            let full = dir.join(p);
+            if full.is_file() {
+                let csv_name = p.to_string_lossy().into_owned();
+                if let std::collections::btree_map::Entry::Vacant(slot) = files.entry(csv_name) {
+                    let csv_text = std::fs::read_to_string(&full).map_err(|e| e.to_string())?;
+                    slot.insert(csv_text);
+                }
+            } else if parsed.enabled {
+                return Err(format!("CDR 粒径文件缺失：{}", asset.path));
+            }
+        } else if parsed.enabled {
+            let server_path = validate_cdr_server_path(asset.key, &asset.path, &local_dir, remote)?;
+            checks.push(json!({
+                "path": server_path,
+                "directory": asset.is_directory,
+            }));
+        }
+    }
+    let rewritten_toml = colm_model::rewrite_cdr_toml_asset_paths(&cdr_text, |_, raw| {
+        Ok(server_text(raw, &local_dir, remote))
+    })
+    .map_err(|e| e.to_string())?;
+    files.insert("cdr.toml".into(), rewritten_toml);
+    Ok(Some(CdrPublishInfo { files, checks }))
+}
+
+pub(crate) fn cdr_server_checks(dir: &Path, remote: &str) -> Result<Vec<Value>, String> {
+    Ok(parse_cdr_toml_publish_info(dir, remote)?
+        .map(|info| info.checks)
+        .unwrap_or_default())
+}
+
+pub(crate) fn merge_server_checks(mut base: Value, extra: Vec<Value>) -> Value {
+    if let Some(arr) = base.as_array_mut() {
+        arr.extend(extra);
+    }
+    base
 }
 
 fn publish_files(dir: &Path, remote: &str) -> Result<BTreeMap<String, String>, String> {
@@ -262,43 +364,10 @@ fn publish_files(dir: &Path, remote: &str) -> Result<BTreeMap<String, String>, S
     if dir.join("hybrid.toml").exists() {
         return Err("服务器配置同步尚不支持混合模型资产；请使用远程运行生成的完整模型快照".into());
     }
-    if dir.join("cdr.toml").is_file() {
-        let cdr_text = std::fs::read_to_string(dir.join("cdr.toml")).map_err(|e| e.to_string())?;
-        for line in cdr_text.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('#') {
-                continue;
-            }
-            if let Some((lhs, rhs)) = trimmed.split_once('=') {
-                if lhs.trim() == "psd_csv" {
-                    let unquoted = rhs.trim().trim_matches('"').trim_matches('\'');
-                    let psd_path = Path::new(unquoted);
-                    if psd_path.is_relative()
-                        && psd_path.components().count() == 1
-                        && psd_path
-                            .components()
-                            .all(|c| matches!(c, std::path::Component::Normal(_)))
-                        && psd_path.extension().is_some_and(|e| e == "csv")
-                    {
-                        let full = dir.join(psd_path);
-                        if full.is_file() {
-                            let csv_name = psd_path.to_string_lossy().into_owned();
-                            if let std::collections::btree_map::Entry::Vacant(slot) =
-                                files.entry(csv_name)
-                            {
-                                let csv_text =
-                                    std::fs::read_to_string(&full).map_err(|e| e.to_string())?;
-                                slot.insert(csv_text);
-                            }
-                        }
-                    }
-                }
-            }
+    if let Some(cdr_info) = parse_cdr_toml_publish_info(dir, remote)? {
+        for (k, v) in cdr_info.files {
+            files.entry(k).or_insert(v);
         }
-        files.insert(
-            "cdr.toml".into(),
-            server_text(&cdr_text, &dir.to_string_lossy(), remote),
-        );
     }
     let metadata = dir.join(".colm-desktop.json");
     if metadata.is_file() {
@@ -460,7 +529,10 @@ async fn finish_locally(
         &std::fs::read_to_string(preview_dir.join("case.nml")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let checks = crate::config::server_runtime_paths(&doc, dir, None)?;
+    let checks = merge_server_checks(
+        crate::config::server_runtime_paths(&doc, dir, None)?,
+        cdr_server_checks(&preview_dir, remote)?,
+    );
     let files = publish_files(&preview_dir, remote)?;
     creation.check()?;
     Ok(json!({"out":remote,"token":token,"files":files,"checks":checks}))
@@ -919,7 +991,10 @@ pub(crate) async fn sync_case(app: &tauri::AppHandle, dir: &str) -> Result<(), S
             &std::fs::read_to_string(dir.join("case.nml")).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        let checks = crate::config::server_runtime_paths(&doc, &source_dir, None)?;
+        let checks = merge_server_checks(
+            crate::config::server_runtime_paths(&doc, &source_dir, None)?,
+            cdr_server_checks(dir, &remote)?,
+        );
         let files = publish_files(dir, &remote)?;
         command(
             app,
@@ -1136,5 +1211,101 @@ mod tests {
             forcing.get("DEF_dir_forcing"),
             Some(&colm_namelist::Value::Str("/server/data/".into()))
         );
+    }
+
+    #[test]
+    fn publish_files_handles_cdr_toml_flat_csv_and_rejects_relative_binary_assets() {
+        let dir = std::env::temp_dir().join(format!("remote-cdr-sync-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = PreviewCleanup(dir.clone());
+        std::fs::write(dir.join("case.nml"), "&nl_colm\n DEF_CASE_NAME='demo'\n/\n").unwrap();
+        std::fs::write(dir.join("psd.csv"), "diameter_um,mass_fraction\n10,1.0\n").unwrap();
+        std::fs::write(
+            dir.join("cdr.toml"),
+            "[cdr]\nenabled = true\n[erw.feedstock]\npsd_csv = \"psd.csv\"\n[erw.soil]\nsoil_ph_file = \"/server/cdr/soil.nc\"\nsoilgrids_dir = \"/server/cdr/soilgrids\"\n",
+        )
+        .unwrap();
+        let files = publish_files(&dir, "/server/demo").unwrap();
+        assert!(files.contains_key("cdr.toml"));
+        assert!(files.contains_key("psd.csv"));
+        let checks = cdr_server_checks(&dir, "/server/demo").unwrap();
+        assert_eq!(
+            checks,
+            vec![
+                json!({"path": "/server/cdr/soilgrids", "directory": true}),
+                json!({"path": "/server/cdr/soil.nc", "directory": false}),
+            ]
+        );
+
+        // Unexpanded tilde, relative paths, Windows drive paths, and '..' traversal must fail when enabled.
+        for bad_path in [
+            "inputs/soil.nc",
+            "~/soil.nc",
+            r"C:\data\soil.nc",
+            "/server/../secret.nc",
+        ] {
+            std::fs::write(
+                dir.join("cdr.toml"),
+                format!("[cdr]\nenabled = true\n[erw.soil]\nsoil_ph_file = {bad_path:?}\n"),
+            )
+            .unwrap();
+            assert!(
+                publish_files(&dir, "/server/demo").is_err(),
+                "expected invalid server CDR path {bad_path:?} to be rejected"
+            );
+            assert!(cdr_server_checks(&dir, "/server/demo").is_err());
+        }
+
+        // Disabled cdr.toml still publishes cleanly without asset errors or checks.
+        std::fs::write(
+            dir.join("cdr.toml"),
+            "[cdr]\nenabled = false\n[erw.soil]\nsoil_ph_file = \"inputs/soil.nc\"\n",
+        )
+        .unwrap();
+        assert!(publish_files(&dir, "/server/demo")
+            .unwrap()
+            .contains_key("cdr.toml"));
+        assert!(cdr_server_checks(&dir, "/server/demo").unwrap().is_empty());
+
+        // Quoted section headers, quoted keys, dotted keys, and inline tables must all be parsed
+        // by a real TOML parser rather than line-by-line string splitting.
+        std::fs::write(
+            dir.join("cdr.toml"),
+            r#"
+cdr.enabled = true
+
+[erw."soil"]
+"soil_ph_file" = '/server/cdr/quoted_ph.nc'
+'soilgrids_dir' = "/server/cdr/quoted_sg"
+
+[erw]
+river = { "background_file" = "/server/cdr/inline_glorich.csv" }
+"#,
+        )
+        .unwrap();
+        let quoted_checks = cdr_server_checks(&dir, "/server/demo").unwrap();
+        assert_eq!(
+            quoted_checks,
+            vec![
+                json!({"path": "/server/cdr/quoted_sg", "directory": true}),
+                json!({"path": "/server/cdr/quoted_ph.nc", "directory": false}),
+                json!({"path": "/server/cdr/inline_glorich.csv", "directory": false}),
+            ]
+        );
+
+        // Quoted relative/invalid paths inside inline tables or quoted headers must be rejected.
+        std::fs::write(
+            dir.join("cdr.toml"),
+            r#"
+[cdr]
+"enabled" = true
+
+[erw."soil"]
+"soil_ph_file" = "inputs/quoted_relative.nc"
+"#,
+        )
+        .unwrap();
+        assert!(publish_files(&dir, "/server/demo").is_err());
+        assert!(cdr_server_checks(&dir, "/server/demo").is_err());
     }
 }

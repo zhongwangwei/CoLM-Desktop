@@ -762,10 +762,7 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
         "history-repos" | "history-sync" | "history-track" | "history-commit" => {
             history::dispatch(cmd, opts)?;
         }
-        "cdr-config-get"
-        | "cdr-config-set"
-        | "cdr-psd-preview"
-        | "cdr-clone-control"
+        "cdr-config-get" | "cdr-config-set" | "cdr-psd-preview" | "cdr-clone-control"
         | "cdr-summary" => {
             cdr_cmd::dispatch(cmd, opts)?;
         }
@@ -2828,11 +2825,7 @@ fn rust_model_cdr_arguments(case_nml: &Path) -> Result<Vec<String>> {
 }
 
 /// `--engine fortran` 不支持 CDR；当 `cdr.toml` 激活时在启动前明确拒绝。
-fn reject_fortran_cdr_config(
-    runs_model: bool,
-    engine: ModelEngine,
-    case_nml: &Path,
-) -> Result<()> {
+fn reject_fortran_cdr_config(runs_model: bool, engine: ModelEngine, case_nml: &Path) -> Result<()> {
     if let (true, ModelEngine::Fortran, Some(path)) = (runs_model, engine, cdr_config(case_nml)?) {
         bail!(
             "{} enables Carbon Dioxide Removal (CDR), which only the Rust model engine runs; \
@@ -8532,9 +8525,9 @@ fn history_files(out: &Path) -> Result<Vec<PathBuf>> {
         .with_context(|| format!("no history at {}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| (n.contains("_hist_") || n.contains("_cdr_hist_")) && n.ends_with(".nc"))
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                (n.contains("_hist_") || n.contains("_cdr_hist_")) && n.ends_with(".nc")
+            })
         })
         .collect();
     // 文件名是 `NAME_hist_YYYY-MM.nc`，月份补零，所以字典序就是时间序。
@@ -8619,12 +8612,10 @@ fn infer_flat_cdr_case_prefix(files: &[PathBuf]) -> Option<String> {
     }
     // If both `<case>_hist_...` and `<case>_cdr_hist_...` exist, then `pre_hist_stems` contains
     // both `<case>` and `<case>_cdr`. Picking `<case>` avoids misclassifying `<name>_cdr_hist_`!
-    pre_hist_stems
-        .iter()
-        .find_map(|stem| {
-            let base = stem.strip_suffix("_cdr")?;
-            pre_hist_stems.contains(base).then(|| base.to_owned())
-        })
+    pre_hist_stems.iter().find_map(|stem| {
+        let base = stem.strip_suffix("_cdr")?;
+        pre_hist_stems.contains(base).then(|| base.to_owned())
+    })
 }
 
 fn history_streams(files: &[PathBuf]) -> Vec<Vec<PathBuf>> {
@@ -9165,10 +9156,8 @@ mod option_boundary_tests {
 
     #[test]
     fn fortran_engine_rejects_active_cdr_toml_and_allows_disabled() {
-        let dir = std::env::temp_dir().join(format!(
-            "colm_cli_cdr_engine_gate_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("colm_cli_cdr_engine_gate_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let case_nml = dir.join("case.nml");

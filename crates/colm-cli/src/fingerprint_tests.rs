@@ -726,7 +726,10 @@ fn a_cdr_config_and_its_psd_only_touch_the_colm_stage() {
     let meta_a = std::fs::metadata(dir.join("soil_ph.nc")).unwrap();
     let fp_a = compute("colm", &case, "k").unwrap();
     std::fs::write(dir.join("soil_ph.nc"), &fixed_bytes_b).unwrap();
-    let f = std::fs::OpenOptions::new().write(true).open(dir.join("soil_ph.nc")).unwrap();
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("soil_ph.nc"))
+        .unwrap();
     let _ = f.set_modified(meta_a.modified().unwrap());
     drop(f);
     let fp_b = compute("colm", &case, "k").unwrap();
@@ -747,7 +750,10 @@ fn a_cdr_config_and_its_psd_only_touch_the_colm_stage() {
     let fp_sg1 = compute("colm", &case, "k").unwrap();
     std::fs::write(sg_dir.join("phh2o_05cm_mean_250m.nc"), b"tile-v2").unwrap();
     let fp_sg2 = compute("colm", &case, "k").unwrap();
-    assert!(fp_sg1 != fp_sg2, "editing a tile inside soilgrids_dir must invalidate CDR fingerprint");
+    assert!(
+        fp_sg1 != fp_sg2,
+        "editing a tile inside soilgrids_dir must invalidate CDR fingerprint"
+    );
 
     assert!(baseline[0] == compute("mksrfdata", &case, "k").unwrap());
     assert!(baseline[1] == compute("mkinidata", &case, "k").unwrap());

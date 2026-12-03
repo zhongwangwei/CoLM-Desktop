@@ -1529,6 +1529,62 @@ impl RiverMaterials {
         }
     }
 
+    /// Seed initial `CDR_*` river tracer pools `[kmol]` and concentrations `[kmol m-3 == mol L-1]`
+    /// from gridded GLORICH background chemistry on a clean cold start under `FullSolute` mode.
+    pub(crate) fn seed_cdr_background(
+        &mut self,
+        net: &RiverNetwork,
+        levee: Option<&Levee>,
+        state: &super::RiverState,
+        reservoir: Option<&super::reservoir::Reservoir>,
+        solute_indices: [usize; 6],
+        cells: &[crate::cdr_data::RiverCellBackground],
+    ) {
+        let n = net.len().min(cells.len());
+        for i in 0..n {
+            let bg = &cells[i];
+            let ca = bg.ca_mol_l.max(0.0);
+            let mg = bg.mg_mol_l.max(0.0);
+            let dic = bg.dic_mol_l.max(0.0);
+            let alk = bg.alk_mol_l.max(0.0);
+            let rem = alk - 2.0 * ca - 2.0 * mg;
+            let nak = rem.max(0.0);
+            let acid = (-rem).max(0.0);
+            let concs = [ca, mg, nak, acid, dic, 0.0];
+
+            let cell = CellWater {
+                wdsrf: state.wdsrf[i],
+                volwater_ucat: state.volwater[i],
+                volresv: reservoir
+                    .and_then(|res| res.of_catchment[i])
+                    .and_then(|r| state.volresv.as_ref().and_then(|v| v.get(r).copied()))
+                    .filter(|v| v.is_finite() && *v != colm_core::MISSING),
+                levsto: state.levsto.as_ref().map(|levsto| levsto[i]),
+            };
+            let volwater = cell_volume(net, levee, i, &cell);
+            let has_levee = levee.is_some_and(|l| l.has[i])
+                && !reservoir.is_some_and(|r| r.of_catchment[i].is_some());
+            let lev_vol = if has_levee {
+                cell.levsto.unwrap_or(0.0).max(0.0)
+            } else {
+                0.0
+            };
+
+            for (k, &itrc) in solute_indices.iter().enumerate() {
+                if itrc >= self.set.len() {
+                    continue;
+                }
+                let conc = concs[k];
+                // 1 m3 water * 1 mol/L = 1000 mol = 1 kmol.
+                self.mass[itrc][i] = volwater.max(0.0) * conc;
+                if levee.is_some() {
+                    self.levsto[itrc][i] = lev_vol * conc;
+                }
+                self.conc[itrc][i] = if volwater <= V_DRY_OFF { 0.0 } else { conc };
+            }
+        }
+    }
+
     /// 写续跑前的状态检查（`validate_riverlake_restart_state`）与亚尘埃负值清零。
     pub fn validate_for_restart(&mut self) -> Result<()> {
         for itrc in self.transport() {
@@ -1665,9 +1721,8 @@ impl RiverMaterials {
         let mut summary = colm_core::cdr::RiverStepSummary::default();
 
         for i in 0..n {
-            let built_resv = reservoir.and_then(|table| {
-                table.of_catchment[i].filter(|&r| table.is_built(r, year))
-            });
+            let built_resv = reservoir
+                .and_then(|table| table.of_catchment[i].filter(|&r| table.is_built(r, year)));
             let visible_vol_m3 = match built_resv {
                 Some(r) => state
                     .volresv
@@ -1730,8 +1785,8 @@ impl RiverMaterials {
             let vis_ca_before = vis_pools.ca_mol;
             let vis_dic_before = vis_pools.dic_mol;
 
-            let mut prot_storage = (protected_vol_m3 > colm_core::cdr::RIVER_V_DRY_OFF_M3)
-                .then(|| {
+            let mut prot_storage =
+                (protected_vol_m3 > colm_core::cdr::RIVER_V_DRY_OFF_M3).then(|| {
                     let mut p_arr = [0.0_f64; 6];
                     for (k, &itrc) in cdr.solute_indices.iter().enumerate() {
                         p_arr[k] = self.levsto[itrc][i].max(0.0) * KMOL_TO_MOL;

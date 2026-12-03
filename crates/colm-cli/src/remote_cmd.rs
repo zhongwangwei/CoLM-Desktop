@@ -2832,8 +2832,18 @@ pub(super) fn cmd_read(opts: &Opts) -> Result<()> {
         "--corrected",
         "--summary-only",
         "--pairs-var",
+        "--control",
     ] {
         for value in opts.get_all(flag) {
+            if flag == "--control" {
+                ensure!(
+                    value.starts_with('/')
+                        && !value.trim_end_matches('/').is_empty()
+                        && !value.contains(|c: char| c.is_control() || c == '\\')
+                        && !value.split('/').any(|part| matches!(part, "." | "..")),
+                    "--control in remote-read must be an absolute server path without parent traversal, got {value}"
+                );
+            }
             args.extend([flag.to_owned(), value]);
         }
     }

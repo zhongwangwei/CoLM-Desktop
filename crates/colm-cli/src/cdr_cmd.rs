@@ -53,7 +53,10 @@ pub fn dispatch(cmd: &str, opts: &Opts) -> Result<()> {
             let dest = opts.need("--dest")?;
             cmd_clone_control(&src, &dest)
         }
-        "cdr-summary" => cmd_summary(&opts.positional_case()?),
+        "cdr-summary" => cmd_summary(
+            &opts.positional_case()?,
+            opts.get("--control").as_deref().map(Path::new),
+        ),
         other => bail!("unknown CDR subcommand {other}"),
     }
 }
@@ -195,7 +198,7 @@ impl Default for CdrUiConfig {
             soc_ca_half_sat_mol_l: b.soc_ca_half_sat_mol_l,
             p_fert_gain_max: b.p_fert_gain_max,
             river_enabled: r.enabled,
-            background_mode: "perturbation_plus_background".to_owned(),
+            background_mode: "full_solute".to_owned(),
             default_bg_alk_mol_l: r.default_bg_alk_mol_l,
             default_bg_dic_mol_l: r.default_bg_dic_mol_l,
             default_bg_ca_mol_l: r.default_bg_ca_mol_l,
@@ -217,7 +220,8 @@ impl Default for CdrUiConfig {
 impl CdrUiConfig {
     fn to_core_config(&self) -> Result<CdrConfig> {
         ensure!(
-            !self.pathways.is_empty() && self.pathways.iter().all(|p| p.eq_ignore_ascii_case("erw")),
+            !self.pathways.is_empty()
+                && self.pathways.iter().all(|p| p.eq_ignore_ascii_case("erw")),
             "pathways must contain \"erw\""
         );
         let app_mode = match self.application_mode.trim().to_ascii_lowercase().as_str() {
@@ -251,7 +255,12 @@ impl CdrUiConfig {
         let preset = self
             .preset
             .as_ref()
-            .map(|p| p.trim().strip_prefix("preset:").unwrap_or(p.trim()).to_owned())
+            .map(|p| {
+                p.trim()
+                    .strip_prefix("preset:")
+                    .unwrap_or(p.trim())
+                    .to_owned()
+            })
             .filter(|s| !s.is_empty());
         let mineral_fractions: Vec<(String, f64)> = self
             .mineral_fractions
@@ -331,6 +340,12 @@ impl CdrUiConfig {
             },
         };
         cfg.validate()?;
+        ensure!(
+            !(cfg.enabled
+                && cfg.river.enabled
+                && cfg.river.background_mode == RiverBackgroundMode::PerturbationPlusBackground),
+            "erw.river.background_mode = 'perturbation_plus_background' is not supported for online coupled land-river runs; use 'full_solute' and compare against a paired zero-rock Control run"
+        );
         Ok(cfg)
     }
 
@@ -351,15 +366,21 @@ impl CdrUiConfig {
         let erw = val.get("erw");
         if let Some(fs) = erw.and_then(|e| e.get("feedstock")) {
             if fs.get("preset").is_some() {
-                out.preset = fs
-                    .get("preset")
-                    .and_then(toml::Value::as_str)
-                    .map(|s| s.trim().strip_prefix("preset:").unwrap_or(s.trim()).to_owned());
+                out.preset = fs.get("preset").and_then(toml::Value::as_str).map(|s| {
+                    s.trim()
+                        .strip_prefix("preset:")
+                        .unwrap_or(s.trim())
+                        .to_owned()
+                });
             }
             if let Some(tbl) = fs.get("mineral_fractions").and_then(toml::Value::as_table) {
                 out.mineral_fractions = tbl
                     .iter()
-                    .filter_map(|(k, v)| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)).map(|f| (k.clone(), f)))
+                    .filter_map(|(k, v)| {
+                        v.as_float()
+                            .or_else(|| v.as_integer().map(|i| i as f64))
+                            .map(|f| (k.clone(), f))
+                    })
                     .collect();
                 if !out.mineral_fractions.is_empty() && fs.get("preset").is_none() {
                     out.preset = None;
@@ -381,11 +402,18 @@ impl CdrUiConfig {
             }
             get_f64(app, "rate_t_ha", &mut out.rate_t_ha);
             get_f64(app, "tillage_depth_m", &mut out.tillage_depth_m);
-            if let Some(doy) = app.get("apply_day_of_year").and_then(toml::Value::as_integer) {
+            if let Some(doy) = app
+                .get("apply_day_of_year")
+                .and_then(toml::Value::as_integer)
+            {
                 out.apply_day_of_year = doy.clamp(1, 366) as u16;
             }
             if let Some(arr) = app.get("years").and_then(toml::Value::as_array) {
-                out.years = arr.iter().filter_map(toml::Value::as_integer).map(|i| i as i32).collect();
+                out.years = arr
+                    .iter()
+                    .filter_map(toml::Value::as_integer)
+                    .map(|i| i as i32)
+                    .collect();
             }
             if let Some(arr) = app.get("schedule").and_then(toml::Value::as_array) {
                 let mut pairs = Vec::new();
@@ -408,12 +436,19 @@ impl CdrUiConfig {
             }
             get_bool(app, "cropland_only", &mut out.cropland_only);
             if let Some(arr) = app.get("allowed_landtypes").and_then(toml::Value::as_array) {
-                out.allowed_landtypes = arr.iter().filter_map(toml::Value::as_integer).map(|i| i as i32).collect();
+                out.allowed_landtypes = arr
+                    .iter()
+                    .filter_map(toml::Value::as_integer)
+                    .map(|i| i as i32)
+                    .collect();
             }
             if let Some(v) = app.get("max_initial_ph").and_then(as_num) {
                 out.max_initial_ph = Some(v);
             }
-            if let Some(s) = app.get("application_map_file").and_then(toml::Value::as_str) {
+            if let Some(s) = app
+                .get("application_map_file")
+                .and_then(toml::Value::as_str)
+            {
                 out.application_map_file = Some(s.to_owned());
             }
         }
@@ -431,13 +466,29 @@ impl CdrUiConfig {
             }
             get_f64(soil, "pore_mixing_alpha", &mut out.pore_mixing_alpha);
             get_f64(soil, "moisture_exponent", &mut out.moisture_exponent);
-            get_bool(soil, "enable_biotic_enhancement", &mut out.enable_biotic_enhancement);
+            get_bool(
+                soil,
+                "enable_biotic_enhancement",
+                &mut out.enable_biotic_enhancement,
+            );
             get_bool(soil, "enable_al_inhibition", &mut out.enable_al_inhibition);
-            get_bool(soil, "enable_secondary_amsi", &mut out.enable_secondary_amsi);
+            get_bool(
+                soil,
+                "enable_secondary_amsi",
+                &mut out.enable_secondary_amsi,
+            );
             get_f64(soil, "lab_ph_water_ratio", &mut out.lab_ph_water_ratio);
             get_f64(soil, "lab_ph_cacl2_mol_l", &mut out.lab_ph_cacl2_mol_l);
-            get_bool(soil, "enable_crop_organic_acid", &mut out.enable_crop_organic_acid);
-            get_f64(soil, "nitrification_acid_stoich", &mut out.nitrification_acid_stoich);
+            get_bool(
+                soil,
+                "enable_crop_organic_acid",
+                &mut out.enable_crop_organic_acid,
+            );
+            get_f64(
+                soil,
+                "nitrification_acid_stoich",
+                &mut out.nitrification_acid_stoich,
+            );
             get_bool(soil, "calcite_fast_eq", &mut out.calcite_fast_eq);
             get_f64(soil, "al_cap_mol_l", &mut out.al_cap_mol_l);
             if let Some(s) = soil.get("soilgrids_dir").and_then(toml::Value::as_str) {
@@ -452,10 +503,22 @@ impl CdrUiConfig {
         }
         if let Some(bgc) = erw.and_then(|e| e.get("bgc_coupling")) {
             get_bool(bgc, "enable_n_ph_coupling", &mut out.enable_n_ph_coupling);
-            get_bool(bgc, "enable_val_martin_gross_nmin", &mut out.enable_val_martin_gross_nmin);
-            get_bool(bgc, "no_frozen_nitrif_denitrif", &mut out.no_frozen_nitrif_denitrif);
+            get_bool(
+                bgc,
+                "enable_val_martin_gross_nmin",
+                &mut out.enable_val_martin_gross_nmin,
+            );
+            get_bool(
+                bgc,
+                "no_frozen_nitrif_denitrif",
+                &mut out.no_frozen_nitrif_denitrif,
+            );
             get_bool(bgc, "crop_ph_floor", &mut out.crop_ph_floor);
-            get_bool(bgc, "denit_ph_cropland_only", &mut out.denit_ph_cropland_only);
+            get_bool(
+                bgc,
+                "denit_ph_cropland_only",
+                &mut out.denit_ph_cropland_only,
+            );
             get_bool(bgc, "enable_soc_ph_scaling", &mut out.enable_soc_ph_scaling);
             get_f64(bgc, "soc_ph_50_lo", &mut out.soc_ph_50_lo);
             get_f64(bgc, "soc_ph_50_hi", &mut out.soc_ph_50_hi);
@@ -467,7 +530,11 @@ impl CdrUiConfig {
                     }
                 }
             }
-            get_bool(bgc, "enable_soc_ca_stabilization", &mut out.enable_soc_ca_stabilization);
+            get_bool(
+                bgc,
+                "enable_soc_ca_stabilization",
+                &mut out.enable_soc_ca_stabilization,
+            );
             get_f64(bgc, "soc_ca_alpha_stab", &mut out.soc_ca_alpha_stab);
             get_f64(bgc, "soc_ca_half_sat_mol_l", &mut out.soc_ca_half_sat_mol_l);
             get_f64(bgc, "p_fert_gain_max", &mut out.p_fert_gain_max);
@@ -494,7 +561,11 @@ impl CdrUiConfig {
             }
         }
         if let Some(output) = erw.and_then(|e| e.get("output")) {
-            get_bool(output, "write_layered_diagnostics", &mut out.write_layered_diagnostics);
+            get_bool(
+                output,
+                "write_layered_diagnostics",
+                &mut out.write_layered_diagnostics,
+            );
         }
         Ok(out)
     }
@@ -504,7 +575,10 @@ impl CdrUiConfig {
         if let Some(preset) = self.preset.as_deref().filter(|s| !s.is_empty()) {
             feedstock.insert(
                 "preset".into(),
-                toml::Value::String(format!("preset:{}", preset.strip_prefix("preset:").unwrap_or(preset))),
+                toml::Value::String(format!(
+                    "preset:{}",
+                    preset.strip_prefix("preset:").unwrap_or(preset)
+                )),
             );
         }
         if !self.mineral_fractions.is_empty() {
@@ -523,14 +597,28 @@ impl CdrUiConfig {
         feedstock.insert("field_factor".into(), toml::Value::Float(self.field_factor));
 
         let mut app = toml::map::Map::new();
-        app.insert("mode".into(), toml::Value::String(self.application_mode.clone()));
+        app.insert(
+            "mode".into(),
+            toml::Value::String(self.application_mode.clone()),
+        );
         app.insert("rate_t_ha".into(), toml::Value::Float(self.rate_t_ha));
-        app.insert("tillage_depth_m".into(), toml::Value::Float(self.tillage_depth_m));
-        app.insert("apply_day_of_year".into(), toml::Value::Integer(i64::from(self.apply_day_of_year)));
+        app.insert(
+            "tillage_depth_m".into(),
+            toml::Value::Float(self.tillage_depth_m),
+        );
+        app.insert(
+            "apply_day_of_year".into(),
+            toml::Value::Integer(i64::from(self.apply_day_of_year)),
+        );
         if !self.years.is_empty() {
             app.insert(
                 "years".into(),
-                toml::Value::Array(self.years.iter().map(|&y| toml::Value::Integer(i64::from(y))).collect()),
+                toml::Value::Array(
+                    self.years
+                        .iter()
+                        .map(|&y| toml::Value::Integer(i64::from(y)))
+                        .collect(),
+                ),
             );
         }
         if !self.schedule.is_empty() {
@@ -549,7 +637,10 @@ impl CdrUiConfig {
                 ),
             );
         }
-        app.insert("cropland_only".into(), toml::Value::Boolean(self.cropland_only));
+        app.insert(
+            "cropland_only".into(),
+            toml::Value::Boolean(self.cropland_only),
+        );
         if !self.allowed_landtypes.is_empty() {
             app.insert(
                 "allowed_landtypes".into(),
@@ -564,44 +655,125 @@ impl CdrUiConfig {
         if let Some(max_ph) = self.max_initial_ph {
             app.insert("max_initial_ph".into(), toml::Value::Float(max_ph));
         }
-        if let Some(map_file) = self.application_map_file.as_deref().filter(|s| !s.trim().is_empty()) {
-            app.insert("application_map_file".into(), toml::Value::String(map_file.trim().to_owned()));
+        if let Some(map_file) = self
+            .application_map_file
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            app.insert(
+                "application_map_file".into(),
+                toml::Value::String(map_file.trim().to_owned()),
+            );
         }
 
         let mut soil = toml::map::Map::new();
-        soil.insert("buffer_mode".into(), toml::Value::String(self.buffer_mode.clone()));
+        soil.insert(
+            "buffer_mode".into(),
+            toml::Value::String(self.buffer_mode.clone()),
+        );
         soil.insert("appelo_alpha".into(), toml::Value::Float(self.appelo_alpha));
-        soil.insert("default_soil_ph".into(), toml::Value::Float(self.default_soil_ph));
-        soil.insert("default_texture".into(), toml::Value::String(self.default_texture.clone()));
-        soil.insert("wetting_mode".into(), toml::Value::String(self.wetting_mode.clone()));
-        soil.insert("pore_mixing_alpha".into(), toml::Value::Float(self.pore_mixing_alpha));
-        soil.insert("moisture_exponent".into(), toml::Value::Float(self.moisture_exponent));
-        soil.insert("enable_biotic_enhancement".into(), toml::Value::Boolean(self.enable_biotic_enhancement));
-        soil.insert("enable_al_inhibition".into(), toml::Value::Boolean(self.enable_al_inhibition));
-        soil.insert("enable_secondary_amsi".into(), toml::Value::Boolean(self.enable_secondary_amsi));
-        soil.insert("lab_ph_water_ratio".into(), toml::Value::Float(self.lab_ph_water_ratio));
-        soil.insert("lab_ph_cacl2_mol_l".into(), toml::Value::Float(self.lab_ph_cacl2_mol_l));
-        soil.insert("enable_crop_organic_acid".into(), toml::Value::Boolean(self.enable_crop_organic_acid));
-        soil.insert("nitrification_acid_stoich".into(), toml::Value::Float(self.nitrification_acid_stoich));
-        soil.insert("calcite_fast_eq".into(), toml::Value::Boolean(self.calcite_fast_eq));
+        soil.insert(
+            "default_soil_ph".into(),
+            toml::Value::Float(self.default_soil_ph),
+        );
+        soil.insert(
+            "default_texture".into(),
+            toml::Value::String(self.default_texture.clone()),
+        );
+        soil.insert(
+            "wetting_mode".into(),
+            toml::Value::String(self.wetting_mode.clone()),
+        );
+        soil.insert(
+            "pore_mixing_alpha".into(),
+            toml::Value::Float(self.pore_mixing_alpha),
+        );
+        soil.insert(
+            "moisture_exponent".into(),
+            toml::Value::Float(self.moisture_exponent),
+        );
+        soil.insert(
+            "enable_biotic_enhancement".into(),
+            toml::Value::Boolean(self.enable_biotic_enhancement),
+        );
+        soil.insert(
+            "enable_al_inhibition".into(),
+            toml::Value::Boolean(self.enable_al_inhibition),
+        );
+        soil.insert(
+            "enable_secondary_amsi".into(),
+            toml::Value::Boolean(self.enable_secondary_amsi),
+        );
+        soil.insert(
+            "lab_ph_water_ratio".into(),
+            toml::Value::Float(self.lab_ph_water_ratio),
+        );
+        soil.insert(
+            "lab_ph_cacl2_mol_l".into(),
+            toml::Value::Float(self.lab_ph_cacl2_mol_l),
+        );
+        soil.insert(
+            "enable_crop_organic_acid".into(),
+            toml::Value::Boolean(self.enable_crop_organic_acid),
+        );
+        soil.insert(
+            "nitrification_acid_stoich".into(),
+            toml::Value::Float(self.nitrification_acid_stoich),
+        );
+        soil.insert(
+            "calcite_fast_eq".into(),
+            toml::Value::Boolean(self.calcite_fast_eq),
+        );
         soil.insert("al_cap_mol_l".into(), toml::Value::Float(self.al_cap_mol_l));
-        if let Some(dir) = self.soilgrids_dir.as_deref().filter(|s| !s.trim().is_empty()) {
-            soil.insert("soilgrids_dir".into(), toml::Value::String(dir.trim().to_owned()));
+        if let Some(dir) = self
+            .soilgrids_dir
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            soil.insert(
+                "soilgrids_dir".into(),
+                toml::Value::String(dir.trim().to_owned()),
+            );
         }
-        if let Some(f) = self.soil_ph_file.as_deref().filter(|s| !s.trim().is_empty()) {
-            soil.insert("soil_ph_file".into(), toml::Value::String(f.trim().to_owned()));
+        if let Some(f) = self
+            .soil_ph_file
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            soil.insert(
+                "soil_ph_file".into(),
+                toml::Value::String(f.trim().to_owned()),
+            );
         }
         if let Some(f) = self.cec_file.as_deref().filter(|s| !s.trim().is_empty()) {
             soil.insert("cec_file".into(), toml::Value::String(f.trim().to_owned()));
         }
 
         let mut bgc = toml::map::Map::new();
-        bgc.insert("enable_n_ph_coupling".into(), toml::Value::Boolean(self.enable_n_ph_coupling));
-        bgc.insert("enable_val_martin_gross_nmin".into(), toml::Value::Boolean(self.enable_val_martin_gross_nmin));
-        bgc.insert("no_frozen_nitrif_denitrif".into(), toml::Value::Boolean(self.no_frozen_nitrif_denitrif));
-        bgc.insert("crop_ph_floor".into(), toml::Value::Boolean(self.crop_ph_floor));
-        bgc.insert("denit_ph_cropland_only".into(), toml::Value::Boolean(self.denit_ph_cropland_only));
-        bgc.insert("enable_soc_ph_scaling".into(), toml::Value::Boolean(self.enable_soc_ph_scaling));
+        bgc.insert(
+            "enable_n_ph_coupling".into(),
+            toml::Value::Boolean(self.enable_n_ph_coupling),
+        );
+        bgc.insert(
+            "enable_val_martin_gross_nmin".into(),
+            toml::Value::Boolean(self.enable_val_martin_gross_nmin),
+        );
+        bgc.insert(
+            "no_frozen_nitrif_denitrif".into(),
+            toml::Value::Boolean(self.no_frozen_nitrif_denitrif),
+        );
+        bgc.insert(
+            "crop_ph_floor".into(),
+            toml::Value::Boolean(self.crop_ph_floor),
+        );
+        bgc.insert(
+            "denit_ph_cropland_only".into(),
+            toml::Value::Boolean(self.denit_ph_cropland_only),
+        );
+        bgc.insert(
+            "enable_soc_ph_scaling".into(),
+            toml::Value::Boolean(self.enable_soc_ph_scaling),
+        );
         bgc.insert("soc_ph_50_lo".into(), toml::Value::Float(self.soc_ph_50_lo));
         bgc.insert("soc_ph_50_hi".into(), toml::Value::Float(self.soc_ph_50_hi));
         bgc.insert("soc_ph_slope".into(), toml::Value::Float(self.soc_ph_slope));
@@ -612,28 +784,77 @@ impl CdrUiConfig {
                 toml::Value::Float(self.soc_ph_bounds[1]),
             ]),
         );
-        bgc.insert("enable_soc_ca_stabilization".into(), toml::Value::Boolean(self.enable_soc_ca_stabilization));
-        bgc.insert("soc_ca_alpha_stab".into(), toml::Value::Float(self.soc_ca_alpha_stab));
-        bgc.insert("soc_ca_half_sat_mol_l".into(), toml::Value::Float(self.soc_ca_half_sat_mol_l));
-        bgc.insert("p_fert_gain_max".into(), toml::Value::Float(self.p_fert_gain_max));
+        bgc.insert(
+            "enable_soc_ca_stabilization".into(),
+            toml::Value::Boolean(self.enable_soc_ca_stabilization),
+        );
+        bgc.insert(
+            "soc_ca_alpha_stab".into(),
+            toml::Value::Float(self.soc_ca_alpha_stab),
+        );
+        bgc.insert(
+            "soc_ca_half_sat_mol_l".into(),
+            toml::Value::Float(self.soc_ca_half_sat_mol_l),
+        );
+        bgc.insert(
+            "p_fert_gain_max".into(),
+            toml::Value::Float(self.p_fert_gain_max),
+        );
 
         let mut riv = toml::map::Map::new();
         riv.insert("enabled".into(), toml::Value::Boolean(self.river_enabled));
-        riv.insert("background_mode".into(), toml::Value::String(self.background_mode.clone()));
-        riv.insert("default_bg_alk_mol_l".into(), toml::Value::Float(self.default_bg_alk_mol_l));
-        riv.insert("default_bg_dic_mol_l".into(), toml::Value::Float(self.default_bg_dic_mol_l));
-        riv.insert("default_bg_ca_mol_l".into(), toml::Value::Float(self.default_bg_ca_mol_l));
-        riv.insert("default_bg_mg_mol_l".into(), toml::Value::Float(self.default_bg_mg_mol_l));
-        riv.insert("enable_degassing".into(), toml::Value::Boolean(self.enable_degassing));
-        riv.insert("allow_river_ingassing".into(), toml::Value::Boolean(self.allow_river_ingassing));
-        riv.insert("enable_calcite_precip".into(), toml::Value::Boolean(self.enable_calcite_precip));
+        riv.insert(
+            "background_mode".into(),
+            toml::Value::String(self.background_mode.clone()),
+        );
+        riv.insert(
+            "default_bg_alk_mol_l".into(),
+            toml::Value::Float(self.default_bg_alk_mol_l),
+        );
+        riv.insert(
+            "default_bg_dic_mol_l".into(),
+            toml::Value::Float(self.default_bg_dic_mol_l),
+        );
+        riv.insert(
+            "default_bg_ca_mol_l".into(),
+            toml::Value::Float(self.default_bg_ca_mol_l),
+        );
+        riv.insert(
+            "default_bg_mg_mol_l".into(),
+            toml::Value::Float(self.default_bg_mg_mol_l),
+        );
+        riv.insert(
+            "enable_degassing".into(),
+            toml::Value::Boolean(self.enable_degassing),
+        );
+        riv.insert(
+            "allow_river_ingassing".into(),
+            toml::Value::Boolean(self.allow_river_ingassing),
+        );
+        riv.insert(
+            "enable_calcite_precip".into(),
+            toml::Value::Boolean(self.enable_calcite_precip),
+        );
         riv.insert("omega_crit".into(), toml::Value::Float(self.omega_crit));
-        riv.insert("k_calcite_mol_m2_s".into(), toml::Value::Float(self.k_calcite_mol_m2_s));
+        riv.insert(
+            "k_calcite_mol_m2_s".into(),
+            toml::Value::Float(self.k_calcite_mol_m2_s),
+        );
         riv.insert("n_calcite".into(), toml::Value::Float(self.n_calcite));
-        riv.insert("ocean_salinity_psu".into(), toml::Value::Float(self.ocean_salinity_psu));
+        riv.insert(
+            "ocean_salinity_psu".into(),
+            toml::Value::Float(self.ocean_salinity_psu),
+        );
         riv.insert("ocean_temp_c".into(), toml::Value::Float(self.ocean_temp_c));
-        if let Some(bgf) = self.background_file.as_deref().filter(|s| !s.trim().is_empty()) {
-            riv.insert("background_file".into(), toml::Value::String(bgf.trim().to_owned()));
+        if let Some(bgf) = self
+            .background_file
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            riv.insert(
+                "background_file".into(),
+                toml::Value::String(bgf.trim().to_owned()),
+            );
         }
 
         let mut output = toml::map::Map::new();
@@ -654,7 +875,12 @@ impl CdrUiConfig {
         cdr.insert("enabled".into(), toml::Value::Boolean(self.enabled));
         cdr.insert(
             "pathways".into(),
-            toml::Value::Array(self.pathways.iter().map(|s| toml::Value::String(s.clone())).collect()),
+            toml::Value::Array(
+                self.pathways
+                    .iter()
+                    .map(|s| toml::Value::String(s.clone()))
+                    .collect(),
+            ),
         );
 
         let mut root = toml::map::Map::new();
@@ -787,8 +1013,7 @@ fn cmd_config_set(case: &Path, json: &str) -> Result<()> {
     let toml_text = config.to_toml_string()?;
     let cdr_path = case.join("cdr.toml");
     let tmp = case.join("cdr.toml.tmp");
-    std::fs::write(&tmp, &toml_text)
-        .with_context(|| format!("cannot write {}", tmp.display()))?;
+    std::fs::write(&tmp, &toml_text).with_context(|| format!("cannot write {}", tmp.display()))?;
     std::fs::rename(&tmp, &cdr_path)
         .with_context(|| format!("cannot replace {}", cdr_path.display()))?;
     println!(
@@ -875,6 +1100,165 @@ fn cmd_psd_preview(
     Ok(())
 }
 
+fn clone_relative_asset_or_canonicalize(
+    src: &Path,
+    canonical_src: &Path,
+    dest: &Path,
+    raw: &str,
+) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == "~"
+        || trimmed.starts_with("~/")
+        || trimmed.starts_with("~\\")
+    {
+        return Ok(trimmed.to_owned());
+    }
+    let rel = Path::new(trimmed);
+    if rel.is_absolute() {
+        return Ok(trimmed.to_owned());
+    }
+    let joined = src.join(rel);
+    if !joined.exists() {
+        return Ok(trimmed.to_owned());
+    }
+    let meta = std::fs::symlink_metadata(&joined)?;
+    let safe_normal = rel
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    let canonical_target = joined.canonicalize()?;
+    if safe_normal && meta.is_file() && canonical_target.starts_with(canonical_src) {
+        let dest_asset = dest.join(rel);
+        if let Some(parent) = dest_asset.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(&joined, &dest_asset)?;
+        Ok(rel.to_string_lossy().replace('\\', "/"))
+    } else {
+        Ok(canonical_target.to_string_lossy().into_owned())
+    }
+}
+
+fn clone_namelist_asset(
+    raw_path: &str,
+    src: &Path,
+    canonical_src: &Path,
+    dest: &Path,
+    canonical_dest: &Path,
+    keep_relative_if_inside: bool,
+) -> Result<String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("null")
+        || trimmed == "~"
+        || trimmed.starts_with("~/")
+        || trimmed.starts_with("~\\")
+    {
+        return Ok(trimmed.to_owned());
+    }
+    let rel = Path::new(trimmed);
+    let candidate = if rel.is_absolute() {
+        rel.to_path_buf()
+    } else {
+        src.join(rel)
+    };
+    if !candidate.exists() {
+        return Ok(raw_path.to_owned());
+    }
+    let canonical_target = candidate.canonicalize()?;
+    if canonical_target.starts_with(canonical_src)
+        && std::fs::symlink_metadata(&candidate)?.is_file()
+    {
+        if let Ok(rel_in_src) = canonical_target.strip_prefix(canonical_src) {
+            if !rel_in_src.as_os_str().is_empty() {
+                let dest_asset = dest.join(rel_in_src);
+                if let Some(parent) = dest_asset.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                if !dest_asset.exists() {
+                    std::fs::copy(&canonical_target, &dest_asset)?;
+                }
+                if keep_relative_if_inside {
+                    return Ok(rel_in_src.to_string_lossy().replace('\\', "/"));
+                }
+                return Ok(canonical_dest
+                    .join(rel_in_src)
+                    .to_string_lossy()
+                    .replace('\\', "/"));
+            }
+        }
+    }
+    if !rel.is_absolute() {
+        Ok(canonical_target.to_string_lossy().replace('\\', "/"))
+    } else {
+        Ok(raw_path.to_owned())
+    }
+}
+
+fn rewrite_cloned_namelist_paths(
+    text: &str,
+    src: &Path,
+    canonical_src: &Path,
+    dest: &Path,
+    canonical_dest: &Path,
+) -> Result<String> {
+    let mut doc = colm_namelist::parse(text)?;
+    for key in doc.paths() {
+        let lower = key.to_ascii_lowercase();
+        if lower == "def_case_name" || lower == "def_dir_output" {
+            continue;
+        }
+        if lower == "def_solute_param_files" {
+            let Some(colm_namelist::Value::Str(raw)) = doc.get(&key) else {
+                continue;
+            };
+            let rewritten =
+                colm_namelist::material_files::rewrite_param_files(raw, |entry_path| {
+                    clone_namelist_asset(entry_path, src, canonical_src, dest, canonical_dest, true)
+                })?;
+            if rewritten != *raw {
+                doc.set(&key, colm_namelist::Value::Str(rewritten))?;
+            }
+            continue;
+        }
+        let is_param_file = colm_namelist::material::PARAM_FILE_FIELDS
+            .iter()
+            .any(|field| key.eq_ignore_ascii_case(field));
+        let path_field = is_param_file
+            || lower.contains("file")
+            || lower.contains("namelist")
+            || lower.contains("dir")
+            || lower.contains("path")
+            || lower.ends_with("_data")
+            || lower == "site_fsitedata";
+        if !path_field {
+            continue;
+        }
+        let Some(colm_namelist::Value::Str(raw)) = doc.get(&key) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("null")
+            || trimmed.contains([',', ';'])
+        {
+            continue;
+        }
+        let updated = clone_namelist_asset(
+            trimmed,
+            src,
+            canonical_src,
+            dest,
+            canonical_dest,
+            is_param_file,
+        )?;
+        if updated != *raw {
+            doc.set(&key, colm_namelist::Value::Str(updated))?;
+        }
+    }
+    Ok(doc.to_string())
+}
+
 fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
     let layout = Layout::new(src);
     ensure!(
@@ -890,12 +1274,12 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
     let src_name = colm_case::case_name(&layout.case_nml())?;
     let dest_name = format!("{src_name}_control");
 
-    std::fs::create_dir_all(dest)
-        .with_context(|| format!("cannot create {}", dest.display()))?;
+    std::fs::create_dir_all(dest).with_context(|| format!("cannot create {}", dest.display()))?;
+    let canonical_src = src.canonicalize().unwrap_or_else(|_| src.to_path_buf());
     let canonical_dest = std::fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
 
-    let entries = std::fs::read_dir(src)
-        .with_context(|| format!("cannot list {}", src.display()))?;
+    let entries =
+        std::fs::read_dir(src).with_context(|| format!("cannot list {}", src.display()))?;
     for entry in entries {
         let entry = entry?;
         let file_type = entry.file_type()?;
@@ -911,9 +1295,8 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
         {
             continue;
         }
-        let ext_ok = name_str.ends_with(".nml")
-            || name_str.ends_with(".csv")
-            || name_str.ends_with(".toml");
+        let ext_ok =
+            name_str.ends_with(".nml") || name_str.ends_with(".csv") || name_str.ends_with(".toml");
         if !ext_ok {
             continue;
         }
@@ -925,11 +1308,60 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
             let new_out = canonical_dest.join("out").display().to_string();
             text = doc.replace_or_set_character("DEF_CASE_NAME", &dest_name, &text);
             text = doc.replace_or_set_character("DEF_dir_output", &new_out, &text);
+            text =
+                rewrite_cloned_namelist_paths(&text, src, &canonical_src, dest, &canonical_dest)?;
             std::fs::write(&dst_file, text)?;
+        } else if name_str.ends_with(".nml") {
+            let raw_text = std::fs::read_to_string(&src_file)?;
+            let rewritten = rewrite_cloned_namelist_paths(
+                &raw_text,
+                src,
+                &canonical_src,
+                dest,
+                &canonical_dest,
+            )?;
+            std::fs::write(&dst_file, rewritten)?;
         } else {
             std::fs::copy(&src_file, &dst_file)?;
         }
     }
+
+    // Preserve GUI desktop metadata (e.g., crop toggle & engine) without carrying over server-host
+    // bindings so cloned Control cases keep identical physical/crop configurations.
+    let meta_src = src.join(".colm-desktop.json");
+    if meta_src.is_file() {
+        let raw_meta = std::fs::read_to_string(&meta_src)
+            .with_context(|| format!("cannot read {}", meta_src.display()))?;
+        let mut meta_val: serde_json::Value = serde_json::from_str(&raw_meta)
+            .with_context(|| format!("invalid JSON in {}", meta_src.display()))?;
+        if let Some(obj) = meta_val.as_object_mut() {
+            obj.remove("remote_directory");
+            obj.remove("run_host");
+        }
+        std::fs::write(
+            dest.join(".colm-desktop.json"),
+            serde_json::to_string_pretty(&meta_val)?,
+        )?;
+    }
+
+    let src_hybrid_climate = src.join("hybrid_climate");
+    if src_hybrid_climate.is_dir() {
+        let dst_hybrid_climate = dest.join("hybrid_climate");
+        std::fs::create_dir_all(&dst_hybrid_climate)?;
+        for item in std::fs::read_dir(&src_hybrid_climate)? {
+            let item = item?;
+            ensure!(
+                item.file_type()?.is_file(),
+                "hybrid_climate entry must be a regular file: {}",
+                item.path().display()
+            );
+            std::fs::copy(item.path(), dst_hybrid_climate.join(item.file_name()))?;
+        }
+    }
+
+    // Preserve model revision bindings (`model-binding.json`) and case override sidecars
+    // (`case-data.json`), updating case-specific SHA/paths to match the cloned Control `case.nml`.
+    clone_model_sidecars(src, dest, &canonical_dest)?;
 
     // Write Control cdr.toml keeping identical feedstock/soil/BGC/river chemistry & diagnostics
     // while zeroing all rock application sources for exact subtractable ERW - Control baselines.
@@ -939,6 +1371,20 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
     } else {
         CdrUiConfig::default()
     };
+    for field in [
+        &mut ctrl_cfg.psd_csv,
+        &mut ctrl_cfg.soilgrids_dir,
+        &mut ctrl_cfg.soil_ph_file,
+        &mut ctrl_cfg.cec_file,
+        &mut ctrl_cfg.background_file,
+    ] {
+        if let Some(raw) = field.take() {
+            let resolved = clone_relative_asset_or_canonicalize(src, &canonical_src, dest, &raw)?;
+            if !resolved.is_empty() {
+                *field = Some(resolved);
+            }
+        }
+    }
     ctrl_cfg.enabled = true;
     ctrl_cfg.rate_t_ha = 0.0;
     ctrl_cfg.schedule.clear();
@@ -957,6 +1403,160 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
             "case_name": dest_name,
         }))?
     );
+    Ok(())
+}
+
+fn clone_model_sidecars(src: &Path, dest: &Path, canonical_dest: &Path) -> Result<()> {
+    use sha2::Digest;
+
+    let src_binding_path = src.join(colm_model::BINDING_FILE);
+    let src_data_path = src.join(colm_model::CASE_DATA_FILE);
+    let src_run_path = src.join(colm_model::RUN_MANIFEST);
+
+    if !src_binding_path.is_file() && !src_data_path.is_file() && !src_run_path.is_file() {
+        return Ok(());
+    }
+
+    let dest_case_bytes = std::fs::read(dest.join("case.nml"))
+        .context("cannot read cloned case.nml for model sidecar sync")?;
+    let dest_case_sha256 = format!("{:x}", sha2::Sha256::digest(&dest_case_bytes));
+    let dest_doc = colm_namelist::parse(std::str::from_utf8(&dest_case_bytes)?)?;
+    let mut fields = BTreeMap::new();
+    let mut model_fields = Vec::new();
+    for key in dest_doc.paths() {
+        if colm_model::is_model_field(&key) {
+            model_fields.push(key);
+        } else if let Some(val) = dest_doc.get(&key) {
+            fields.insert(key, val.to_string());
+        }
+    }
+
+    let src_data: Option<colm_model::CaseData> = if src_data_path.is_file() {
+        let data: colm_model::CaseData = serde_json::from_slice(
+            &std::fs::read(&src_data_path)
+                .with_context(|| format!("cannot read {}", src_data_path.display()))?,
+        )
+        .with_context(|| format!("invalid JSON in {}", src_data_path.display()))?;
+        ensure!(
+            data.schema == colm_model::SCHEMA,
+            "unsupported case-data schema {} in {}",
+            data.schema,
+            src_data_path.display()
+        );
+        Some(data)
+    } else {
+        None
+    };
+
+    if src_binding_path.is_file() {
+        let binding: colm_model::CaseBinding = serde_json::from_slice(
+            &std::fs::read(&src_binding_path)
+                .with_context(|| format!("cannot read {}", src_binding_path.display()))?,
+        )
+        .with_context(|| format!("invalid JSON in {}", src_binding_path.display()))?;
+        ensure!(
+            binding.schema == colm_model::SCHEMA,
+            "unsupported model-binding schema {} in {}",
+            binding.schema,
+            src_binding_path.display()
+        );
+        let data = src_data.as_ref().with_context(|| {
+            format!(
+                "source case {} has {} without matching {}",
+                src.display(),
+                colm_model::BINDING_FILE,
+                colm_model::CASE_DATA_FILE
+            )
+        })?;
+        ensure!(
+            data.original_case_sha256 == binding.original_case_sha256,
+            "source model-binding.json and case-data.json disagree in {}",
+            src.display()
+        );
+
+        let dest_binding = colm_model::CaseBinding {
+            schema: colm_model::SCHEMA,
+            version: binding.version,
+            original_case_sha256: dest_case_sha256.clone(),
+            migrated_unix: binding.migrated_unix,
+            model_fields,
+        };
+        std::fs::write(
+            dest.join(colm_model::BINDING_FILE),
+            serde_json::to_vec_pretty(&dest_binding)?,
+        )?;
+        let dest_data = colm_model::CaseData {
+            schema: colm_model::SCHEMA,
+            source_case: canonical_dest.to_path_buf(),
+            original_case_sha256: dest_case_sha256,
+            fields,
+            process_file_bindings: data.process_file_bindings.clone(),
+            case_field_edits: data.case_field_edits.clone(),
+        };
+        std::fs::write(
+            dest.join(colm_model::CASE_DATA_FILE),
+            serde_json::to_vec_pretty(&dest_data)?,
+        )?;
+        return Ok(());
+    }
+
+    if let Some(data) = src_data.as_ref() {
+        let dest_data = colm_model::CaseData {
+            schema: colm_model::SCHEMA,
+            source_case: canonical_dest.to_path_buf(),
+            original_case_sha256: dest_case_sha256.clone(),
+            fields: fields.clone(),
+            process_file_bindings: data.process_file_bindings.clone(),
+            case_field_edits: data.case_field_edits.clone(),
+        };
+        std::fs::write(
+            dest.join(colm_model::CASE_DATA_FILE),
+            serde_json::to_vec_pretty(&dest_data)?,
+        )?;
+    }
+
+    if src_run_path.is_file() {
+        let run: colm_model::MaterializedRun = serde_json::from_slice(
+            &std::fs::read(&src_run_path)
+                .with_context(|| format!("cannot read {}", src_run_path.display()))?,
+        )
+        .with_context(|| format!("invalid JSON in {}", src_run_path.display()))?;
+        ensure!(
+            run.schema == colm_model::SCHEMA,
+            "unsupported model-run schema {} in {}",
+            run.schema,
+            src_run_path.display()
+        );
+        if !dest.join(colm_model::CASE_DATA_FILE).exists() {
+            let dest_data = colm_model::CaseData {
+                schema: colm_model::SCHEMA,
+                source_case: canonical_dest.to_path_buf(),
+                original_case_sha256: dest_case_sha256.clone(),
+                fields,
+                process_file_bindings: BTreeMap::new(),
+                case_field_edits: BTreeMap::new(),
+            };
+            std::fs::write(
+                dest.join(colm_model::CASE_DATA_FILE),
+                serde_json::to_vec_pretty(&dest_data)?,
+            )?;
+        }
+        let migrated_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let dest_binding = colm_model::CaseBinding {
+            schema: colm_model::SCHEMA,
+            version: run.version,
+            original_case_sha256: dest_case_sha256,
+            migrated_unix,
+            model_fields,
+        };
+        std::fs::write(
+            dest.join(colm_model::BINDING_FILE),
+            serde_json::to_vec_pretty(&dest_binding)?,
+        )?;
+    }
+
     Ok(())
 }
 
@@ -1020,18 +1620,237 @@ fn resolve_summary_out_dir(case: &Path, layout: &Layout) -> PathBuf {
     layout.out()
 }
 
-fn cmd_summary(case: &Path) -> Result<()> {
-    let payload = build_summary_json(case)?;
+fn cmd_summary(case: &Path, control: Option<&Path>) -> Result<()> {
+    let payload = build_summary_with_control(case, control)?;
     println!("{}", serde_json::to_string(&payload)?);
     Ok(())
 }
 
+#[cfg(test)]
 fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
+    build_summary_with_control(case, None)
+}
+
+struct SingleSummaryResult {
+    json: serde_json::Value,
+    available: bool,
+    has_river: bool,
+    n_patches: usize,
+    n_river_cells: usize,
+    time_unix: Vec<i64>,
+    step_dt: Vec<f64>,
+    valid_soil_mask: Vec<bool>,
+    valid_river_mask: Vec<bool>,
+}
+
+fn build_summary_with_control(case: &Path, control: Option<&Path>) -> Result<serde_json::Value> {
+    let treat_res = build_single_summary(case)?;
+    let mut treat = treat_res.json;
+    let Some(ctrl_dir) = control else {
+        return Ok(treat);
+    };
+    ensure!(
+        treat_res.available,
+        "treatment case has no CDR history (_cdr_hist_*.nc) to difference against Control"
+    );
+    let ctrl_res = build_single_summary(ctrl_dir)?;
+    ensure!(
+        ctrl_res.available,
+        "Control case {} has no CDR history (_cdr_hist_*.nc) to difference against",
+        ctrl_dir.display()
+    );
+    let ctrl = ctrl_res.json;
+    let ctrl_applied = ctrl["kpis"]["applied_rock_t_ha"].as_f64().unwrap_or(0.0);
+    ensure!(
+        ctrl_applied <= 1.0e-6,
+        "Control case {} has applied_rock_t_ha = {ctrl_applied:.4} (> 0); expected a zero-rock Control baseline",
+        ctrl_dir.display()
+    );
+    let treat_has_river = treat_res.has_river;
+    let ctrl_has_river = ctrl_res.has_river;
+    ensure!(
+        treat_has_river == ctrl_has_river,
+        "Treatment has_river ({treat_has_river}) does not match Control has_river ({ctrl_has_river})"
+    );
+    ensure!(
+        treat_res.n_patches == ctrl_res.n_patches,
+        "Treatment patch count ({}) does not match Control patch count ({})",
+        treat_res.n_patches,
+        ctrl_res.n_patches
+    );
+    ensure!(
+        treat_res.n_river_cells == ctrl_res.n_river_cells,
+        "Treatment river_cell count ({}) does not match Control river_cell count ({})",
+        treat_res.n_river_cells,
+        ctrl_res.n_river_cells
+    );
+    ensure!(
+        treat_res.time_unix.len() == ctrl_res.time_unix.len(),
+        "Treatment CDR history record count ({}) does not match Control ({}); both runs must cover identical periods",
+        treat_res.time_unix.len(),
+        ctrl_res.time_unix.len()
+    );
+    for i in 0..treat_res.time_unix.len() {
+        ensure!(
+            treat_res.time_unix[i] == ctrl_res.time_unix[i],
+            "Treatment CDR history timestamp ({}) at record {i} does not match Control ({})",
+            treat_res.time_unix[i],
+            ctrl_res.time_unix[i]
+        );
+        ensure!(
+            (treat_res.step_dt[i] - ctrl_res.step_dt[i]).abs() <= 1.0,
+            "Treatment CDR history duration ({} s) at record {i} does not match Control ({} s)",
+            treat_res.step_dt[i],
+            ctrl_res.step_dt[i]
+        );
+        ensure!(
+            treat_res.valid_soil_mask[i] == ctrl_res.valid_soil_mask[i],
+            "Treatment soil record validity ({}) at record {i} does not match Control ({})",
+            treat_res.valid_soil_mask[i],
+            ctrl_res.valid_soil_mask[i]
+        );
+        ensure!(
+            treat_res.valid_river_mask[i] == ctrl_res.valid_river_mask[i],
+            "Treatment river record validity ({}) at record {i} does not match Control ({})",
+            treat_res.valid_river_mask[i],
+            ctrl_res.valid_river_mask[i]
+        );
+    }
+
+    let tk = treat["kpis"]
+        .as_object()
+        .context("treatment kpis must be a JSON object")?
+        .clone();
+    let ck = ctrl["kpis"]
+        .as_object()
+        .context("control kpis must be a JSON object")?;
+    let diff = |field: &str| -> f64 {
+        tk.get(field)
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0)
+            - ck.get(field)
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0)
+    };
+    let applied_rock = tk
+        .get("applied_rock_t_ha")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
+    let net_soil_delta = diff("net_soil_co2_t_ha");
+    let leach_ta_delta = diff("leach_ta_kmol_ha");
+    let leach_dic_delta = diff("leach_dic_t_co2_ha");
+    let river_degas_delta = diff("river_degas_t_co2");
+    let river_precip_delta = diff("river_precip_t_co2");
+    let gross_ocean = tk
+        .get("ocean_net_cdr_t_co2")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
+    let ctrl_ocean = ck
+        .get("ocean_net_cdr_t_co2")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
+    let net_ocean_delta = gross_ocean - ctrl_ocean;
+    let capture_ratio = if applied_rock > 0.0 {
+        net_soil_delta / applied_rock
+    } else {
+        0.0
+    };
+    let opt_diff = |field: &str| -> Option<f64> {
+        match (
+            tk.get(field).and_then(serde_json::Value::as_f64),
+            ck.get(field).and_then(serde_json::Value::as_f64),
+        ) {
+            (Some(a), Some(b)) => Some(a - b),
+            _ => None,
+        }
+    };
+    let d_ph_pw = opt_diff("latest_ph_pw");
+    let d_ph_lab = opt_diff("latest_ph_lab");
+
+    if let Some(obj) = treat.as_object_mut() {
+        obj.insert("paired_control".into(), serde_json::Value::Bool(true));
+        obj.insert(
+            "control_dir".into(),
+            serde_json::Value::String(ctrl_dir.display().to_string()),
+        );
+        obj.insert(
+            "river_accounting_mode".into(),
+            serde_json::Value::String(
+                if treat_has_river {
+                    "net_erw_delta"
+                } else {
+                    "soil_only_delta"
+                }
+                .to_owned(),
+            ),
+        );
+        let mut next_kpis = tk;
+        next_kpis.insert(
+            "net_soil_co2_t_ha".into(),
+            serde_json::json!(net_soil_delta),
+        );
+        next_kpis.insert("leach_ta_kmol_ha".into(), serde_json::json!(leach_ta_delta));
+        next_kpis.insert(
+            "leach_dic_t_co2_ha".into(),
+            serde_json::json!(leach_dic_delta),
+        );
+        next_kpis.insert(
+            "river_degas_t_co2".into(),
+            serde_json::json!(river_degas_delta),
+        );
+        next_kpis.insert(
+            "river_precip_t_co2".into(),
+            serde_json::json!(river_precip_delta),
+        );
+        next_kpis.insert(
+            "ocean_net_cdr_t_co2".into(),
+            serde_json::json!(net_ocean_delta),
+        );
+        next_kpis.insert(
+            "gross_ocean_alk_cdr_t_co2".into(),
+            serde_json::json!(gross_ocean),
+        );
+        next_kpis.insert(
+            "control_ocean_alk_cdr_t_co2".into(),
+            serde_json::json!(ctrl_ocean),
+        );
+        next_kpis.insert(
+            "capture_ratio_tco2_per_trock".into(),
+            serde_json::json!(capture_ratio),
+        );
+        if let Some(d_pw) = d_ph_pw {
+            next_kpis.insert("delta_ph_pw".into(), serde_json::json!(d_pw));
+        }
+        if let Some(d_lab) = d_ph_lab {
+            next_kpis.insert("delta_ph_lab".into(), serde_json::json!(d_lab));
+        }
+        obj.insert("kpis".into(), serde_json::Value::Object(next_kpis));
+    }
+    Ok(treat)
+}
+
+fn empty_single_summary() -> SingleSummaryResult {
+    SingleSummaryResult {
+        json: serde_json::json!({ "available": false }),
+        available: false,
+        has_river: false,
+        n_patches: 0,
+        n_river_cells: 0,
+        time_unix: Vec::new(),
+        step_dt: Vec::new(),
+        valid_soil_mask: Vec::new(),
+        valid_river_mask: Vec::new(),
+    }
+}
+
+fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
     let layout = Layout::new(case);
     let name = colm_case::case_name(&layout.case_nml())?;
-    let hist_dir = resolve_summary_out_dir(case, &layout).join(&name).join("history");
+    let hist_dir = resolve_summary_out_dir(case, &layout)
+        .join(&name)
+        .join("history");
     if !hist_dir.is_dir() {
-        return Ok(serde_json::json!({ "available": false }));
+        return Ok(empty_single_summary());
     }
 
     let cdr_prefix = format!("{name}_cdr_hist_");
@@ -1045,7 +1864,7 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
         .collect();
     cdr_files.sort();
     if cdr_files.is_empty() {
-        return Ok(serde_json::json!({ "available": false }));
+        return Ok(empty_single_summary());
     }
 
     let mut time_minutes = Vec::<f64>::new();
@@ -1053,6 +1872,7 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
     let mut ph_pw_mean = Vec::<f64>::new();
     let mut ph_lab_mean = Vec::<f64>::new();
     let mut rock_mass_t_ha = Vec::<f64>::new();
+    let mut applied_rock_cum_t_ha = Vec::<f64>::new();
     let mut diss_rate = Vec::<f64>::new();
     let mut net_soil_co2_rate = Vec::<f64>::new();
     let mut leach_ta_rate = Vec::<f64>::new();
@@ -1069,6 +1889,8 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
     let mut ocean_cdr_rate = Vec::<f64>::new();
     let mut max_omega_calcite = 0.0_f64;
     let mut layered = false;
+    let mut expected_patches: Option<usize> = None;
+    let mut expected_river_cells: Option<usize> = None;
 
     for fp in &cdr_files {
         let file = netcdf::open(fp).with_context(|| format!("cannot open {}", fp.display()))?;
@@ -1090,19 +1912,34 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
             interval_seconds.resize(interval_seconds.len() + nt, f64::NAN);
         }
 
-        let ph_var = file.variable("CDR_SOIL_PH_PW").context("missing CDR_SOIL_PH_PW")?;
+        let ph_var = file
+            .variable("CDR_SOIL_PH_PW")
+            .context("missing CDR_SOIL_PH_PW")?;
         let dims = ph_var.dimensions();
         let file_layered = dims.len() == 3;
         layered |= file_layered;
 
         let n_patch = file.dimension("patch").map_or(1, |d| d.len()).max(1);
+        if let Some(prev) = expected_patches {
+            ensure!(
+                prev == n_patch,
+                "CDR history patch dimension mismatch across files: {prev} vs {n_patch} in {}",
+                fp.display()
+            );
+        } else {
+            expected_patches = Some(n_patch);
+        }
         let n_layer = if file_layered {
             file.dimension("soil_layer").map_or(10, |d| d.len())
         } else {
             1
         };
         let soil_dz: Option<Vec<f64>> = (n_layer >= 2)
-            .then(|| colm_core::colm_soil_grid(n_layer).ok().map(|g| g.thickness_m))
+            .then(|| {
+                colm_core::colm_soil_grid(n_layer)
+                    .ok()
+                    .map(|g| g.thickness_m)
+            })
             .flatten();
 
         type PatchMeanOut = (Vec<f64>, Option<Vec<Vec<f64>>>);
@@ -1133,7 +1970,8 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
                             for l in 0..nl {
                                 let v = raw[(t * n_patch + p) * nl + l];
                                 if is_valid(v) {
-                                    let w = weights.and_then(|arr| arr.get(l).copied()).unwrap_or(1.0);
+                                    let w =
+                                        weights.and_then(|arr| arr.get(l).copied()).unwrap_or(1.0);
                                     p_sum += v * w;
                                     p_ok = true;
                                 }
@@ -1162,7 +2000,11 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
                                     l_cnt += 1;
                                 }
                             }
-                            ls[l].push(if l_cnt > 0 { l_acc / l_cnt as f64 } else { f64::NAN });
+                            ls[l].push(if l_cnt > 0 {
+                                l_acc / l_cnt as f64
+                            } else {
+                                f64::NAN
+                            });
                         }
                     }
                 }
@@ -1172,7 +2014,9 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
         let nox_is_volumetric = file
             .variable("CDR_NOX_FLUX")
             .and_then(|v| v.attribute("units")?.value().ok())
-            .is_some_and(|attr| matches!(attr, netcdf::AttributeValue::Str(ref u) if u.contains("m-3")));
+            .is_some_and(
+                |attr| matches!(attr, netcdf::AttributeValue::Str(ref u) if u.contains("m-3")),
+            );
 
         let (pw, pw_l) = read_patch_mean("CDR_SOIL_PH_PW", false, None)?;
         let (lab, lab_l) = read_patch_mean("CDR_SOIL_PH_LAB", false, None)?;
@@ -1191,6 +2035,13 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
             },
         )?;
         let (nh3, _) = read_patch_mean("CDR_NH3_FRAC", false, None)?;
+
+        if file.variable("CDR_APPLIED_ROCK_CUM").is_some() {
+            let (applied, _) = read_patch_mean("CDR_APPLIED_ROCK_CUM", false, None)?;
+            applied_rock_cum_t_ha.extend(applied.into_iter().map(|v| v * 10.0));
+        } else {
+            applied_rock_cum_t_ha.resize(applied_rock_cum_t_ha.len() + nt, f64::NAN);
+        }
 
         ph_pw_mean.extend(pw);
         ph_lab_mean.extend(lab);
@@ -1223,6 +2074,16 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
 
         if file.variable("CDR_OCEAN_NET_CDR").is_some() {
             has_river = true;
+            let file_riv_cells = file.dimension("river_cell").map_or(0, |d| d.len());
+            if let Some(prev) = expected_river_cells {
+                ensure!(
+                    prev == file_riv_cells,
+                    "CDR history river_cell dimension mismatch across files: {prev} vs {file_riv_cells} in {}",
+                    fp.display()
+                );
+            } else {
+                expected_river_cells = Some(file_riv_cells);
+            }
             riv_degas_rate.extend(read_file_1d(&file, fp, "CDR_RIV_DEGAS_CO2")?);
             riv_precip_rate.extend(read_file_1d(&file, fp, "CDR_RIV_CACO3_PRECIP")?);
             ocean_ta_rate.extend(read_file_1d(&file, fp, "CDR_OCEAN_EXPORT_TA")?);
@@ -1247,7 +2108,7 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
     }
 
     if time_minutes.is_empty() {
-        return Ok(serde_json::json!({ "available": false }));
+        return Ok(empty_single_summary());
     }
 
     let time_unix = colm_hist::time::unix_seconds(&time_minutes);
@@ -1256,7 +2117,7 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
     let mut step_dt = vec![0.0_f64; time_unix.len()];
     for i in 0..time_unix.len() {
         let recorded = interval_seconds.get(i).copied().unwrap_or(f64::NAN);
-        if recorded.is_finite() && recorded > 0.0 {
+        if is_valid(recorded) && recorded > 0.0 {
             step_dt[i] = recorded;
         } else if time_unix.len() >= 2 {
             step_dt[i] = if i == 0 {
@@ -1268,6 +2129,41 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
             step_dt[i] = 86_400.0;
         }
     }
+
+    for i in 1..time_unix.len() {
+        ensure!(
+            time_unix[i] > time_unix[i - 1],
+            "CDR history contains duplicate or out-of-order timestamp ({} <= {}); remove stale/overlapping _cdr_hist_*.nc records",
+            time_unix[i],
+            time_unix[i - 1]
+        );
+        let cur_start_s = time_unix[i] as f64 - step_dt[i];
+        let prev_end_s = time_unix[i - 1] as f64;
+        ensure!(
+            cur_start_s >= prev_end_s - 1.0,
+            "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
+            i,
+            cur_start_s,
+            prev_end_s
+        );
+    }
+
+    let valid_soil_mask: Vec<bool> = (0..time_unix.len())
+        .map(|i| {
+            diss_rate[i].is_finite()
+                && net_soil_co2_rate[i].is_finite()
+                && leach_ta_rate[i].is_finite()
+                && leach_dic_rate[i].is_finite()
+        })
+        .collect();
+    let valid_river_mask: Vec<bool> = (0..time_unix.len())
+        .map(|i| {
+            has_river
+                && ocean_cdr_rate[i].is_finite()
+                && riv_degas_rate[i].is_finite()
+                && riv_precip_rate[i].is_finite()
+        })
+        .collect();
 
     // Integrate rates: dissolution_kg_m2_s * 10 = t ha-1 s-1; mol C m-2 s-1 * 44.01e-3 * 10 = t CO2 ha-1 s-1.
     let mol_c_m2_to_t_co2_ha = 44.01e-3 * 10.0;
@@ -1292,6 +2188,11 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
         }
     }
 
+    let latest_applied_cum = applied_rock_cum_t_ha
+        .iter()
+        .rev()
+        .copied()
+        .find(|v| v.is_finite());
     let final_rock_t_ha = rock_mass_t_ha
         .iter()
         .rev()
@@ -1303,7 +2204,8 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
         .copied()
         .filter(|v| v.is_finite())
         .fold(0.0_f64, f64::max);
-    let applied_rock_t_ha = (dissolved_rock_t_ha + final_rock_t_ha).max(max_rock_seen);
+    let applied_rock_t_ha = latest_applied_cum
+        .unwrap_or_else(|| (dissolved_rock_t_ha + final_rock_t_ha).max(max_rock_seen));
     let dissolved_pct = if applied_rock_t_ha > 0.0 {
         (100.0 * dissolved_rock_t_ha / applied_rock_t_ha).clamp(0.0, 100.0)
     } else {
@@ -1337,7 +2239,11 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
                 n += 1;
             }
         }
-        if n > 0 { s / n as f64 } else { 0.0 }
+        if n > 0 {
+            s / n as f64
+        } else {
+            0.0
+        }
     };
 
     let capture_ratio = if applied_rock_t_ha > 0.0 {
@@ -1347,13 +2253,13 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
     };
 
     let opt_vec = |vals: &[f64]| -> Vec<Option<f64>> {
-        vals.iter()
-            .map(|&v| v.is_finite().then_some(v))
-            .collect()
+        vals.iter().map(|&v| v.is_finite().then_some(v)).collect()
     };
 
-    Ok(serde_json::json!({
+    let json = serde_json::json!({
         "available": true,
+        "paired_control": false,
+        "river_accounting_mode": if has_river { "gross_total" } else { "soil_only" },
         "files": cdr_files.len(),
         "layered": layered,
         "has_river": has_river,
@@ -1367,6 +2273,7 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
             "river_degas_t_co2": river_degas_t_co2,
             "river_precip_t_co2": river_precip_t_co2,
             "ocean_net_cdr_t_co2": ocean_net_cdr_t_co2,
+            "gross_ocean_alk_cdr_t_co2": ocean_net_cdr_t_co2,
             "capture_ratio_tco2_per_trock": capture_ratio,
             "max_omega_calcite": max_omega_calcite,
             "mean_nox_flux": mean_valid(&nox_flux),
@@ -1385,18 +2292,56 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
             "ph_pw_layers": if layered { Some(ph_pw_layers.iter().map(|v| opt_vec(v)).collect::<Vec<_>>()) } else { None },
             "ph_lab_layers": if layered { Some(ph_lab_layers.iter().map(|v| opt_vec(v)).collect::<Vec<_>>()) } else { None },
         }
-    }))
+    });
+    Ok(SingleSummaryResult {
+        json,
+        available: true,
+        has_river,
+        n_patches: expected_patches.unwrap_or(1),
+        n_river_cells: expected_river_cells.unwrap_or(0),
+        time_unix,
+        step_dt,
+        valid_soil_mask,
+        valid_river_mask,
+    })
 }
 
 fn is_valid(v: f64) -> bool {
     v.is_finite() && (v - colm_core::MISSING).abs() > 1.0e20 && v.abs() < 1.0e30
 }
 
+fn nc_attr_f64(var: &netcdf::Variable, name: &str) -> Option<f64> {
+    match var.attribute(name)?.value().ok()? {
+        netcdf::AttributeValue::Double(v) => Some(v),
+        netcdf::AttributeValue::Float(v) => Some(f64::from(v)),
+        netcdf::AttributeValue::Int(v) => Some(f64::from(v)),
+        netcdf::AttributeValue::Short(v) => Some(f64::from(v)),
+        netcdf::AttributeValue::Longlong(v) => Some(v as f64),
+        netcdf::AttributeValue::Uchar(v) => Some(f64::from(v)),
+        netcdf::AttributeValue::Ushort(v) => Some(f64::from(v)),
+        netcdf::AttributeValue::Uint(v) => Some(f64::from(v)),
+        netcdf::AttributeValue::Ulonglong(v) => Some(v as f64),
+        netcdf::AttributeValue::Schar(v) => Some(f64::from(v)),
+        _ => None,
+    }
+}
+
 fn read_file_1d(file: &netcdf::File, path: &Path, var_name: &str) -> Result<Vec<f64>> {
     let var = file
         .variable(var_name)
         .with_context(|| format!("missing {var_name} in {}", path.display()))?;
-    Ok(var.get_values::<f64, _>(..)?)
+    let fill = nc_attr_f64(&var, "_FillValue").or_else(|| nc_attr_f64(&var, "missing_value"));
+    let raw = var.get_values::<f64, _>(..)?;
+    Ok(raw
+        .into_iter()
+        .map(|v| {
+            if !is_valid(v) || fill.is_some_and(|f| (v - f).abs() <= 1.0e-6 * f.abs().max(1.0)) {
+                f64::NAN
+            } else {
+                v
+            }
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -1428,8 +2373,8 @@ mod tests {
 
     #[test]
     fn cdr_psd_preview_parses_bundled_energy_farm_csv() {
-        let csv_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/Cdr/energy_farm_psd.csv");
+        let csv_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/Cdr/energy_farm_psd.csv");
         cmd_psd_preview(Some(&csv_path), None, 100.0, 8).unwrap();
     }
 
@@ -1454,7 +2399,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let bad_csv = dir.join("bad_psd.csv");
-        std::fs::write(&bad_csv, "diameter_um,mass_fraction\n10,0.4\nnot_a_number,0.6\n").unwrap();
+        std::fs::write(
+            &bad_csv,
+            "diameter_um,mass_fraction\n10,0.4\nnot_a_number,0.6\n",
+        )
+        .unwrap();
         assert!(cmd_psd_preview(Some(&bad_csv), None, 100.0, 8).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1509,10 +2458,15 @@ mod tests {
             other => panic!("unexpected DEF_dir_output: {other:?}"),
         };
         let expected_out = std::fs::canonicalize(&dst).unwrap().join("out");
-        assert!(Path::new(&out_val).is_absolute(), "expected absolute DEF_dir_output, got {out_val}");
+        assert!(
+            Path::new(&out_val).is_absolute(),
+            "expected absolute DEF_dir_output, got {out_val}"
+        );
         assert_eq!(PathBuf::from(&out_val), expected_out);
 
-        let dst_cdr = CdrUiConfig::from_toml_str(&std::fs::read_to_string(dst.join("cdr.toml")).unwrap()).unwrap();
+        let dst_cdr =
+            CdrUiConfig::from_toml_str(&std::fs::read_to_string(dst.join("cdr.toml")).unwrap())
+                .unwrap();
         assert!(dst_cdr.enabled, "paired Control keeps chemistry/BGC active");
         assert_eq!(dst_cdr.rate_t_ha, 0.0);
         assert!(dst_cdr.schedule.is_empty());
@@ -1525,7 +2479,8 @@ mod tests {
     #[test]
     fn cdr_summary_aligns_river_series_when_earlier_file_omits_river_vars() {
         let _guard = crate::netcdf_test_guard();
-        let dir = std::env::temp_dir().join(format!("colm_cli_cdr_riv_align_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("colm_cli_cdr_riv_align_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let hist_dir = dir.join("out").join("demo").join("history");
         std::fs::create_dir_all(&hist_dir).unwrap();
@@ -1606,7 +2561,10 @@ mod tests {
             mineral_fractions: stale,
             ..Default::default()
         };
-        assert!(conflict.to_core_config().is_err(), "preset + custom fractions must fail validation");
+        assert!(
+            conflict.to_core_config().is_err(),
+            "preset + custom fractions must fail validation"
+        );
 
         let cfg = CdrUiConfig {
             enabled: true,
@@ -1618,7 +2576,10 @@ mod tests {
         };
         let core_cfg = cfg.to_core_config().unwrap();
         assert_eq!(core_cfg.application.mode, ApplicationMode::Schedule);
-        assert_eq!(core_cfg.application.schedule, vec![(115, 25.0), (280, 25.0)]);
+        assert_eq!(
+            core_cfg.application.schedule,
+            vec![(115, 25.0), (280, 25.0)]
+        );
 
         let toml_text = cfg.to_toml_string().unwrap();
         let back = CdrUiConfig::from_toml_str(&toml_text).unwrap();
@@ -1644,16 +2605,28 @@ mod tests {
             let mut main = netcdf::create(hist_dir.join("demo_cdr_hist_2025-01.nc")).unwrap();
             main.add_dimension("time", 1).unwrap();
             main.add_dimension("patch", 1).unwrap();
-            main.add_variable::<f64>("time", &["time"]).unwrap().put_values(&[56_802_240.0], ..).unwrap();
-            main.add_variable::<f64>("f_fsena", &["time", "patch"]).unwrap().put_values(&[10.0], ..).unwrap();
+            main.add_variable::<f64>("time", &["time"])
+                .unwrap()
+                .put_values(&[56_802_240.0], ..)
+                .unwrap();
+            main.add_variable::<f64>("f_fsena", &["time", "patch"])
+                .unwrap()
+                .put_values(&[10.0], ..)
+                .unwrap();
         }
         // Single 30-min (1800 s) CDR history record: 1e-7 kg m-2 s-1 * 10 * 1800 s = 0.0018 t/ha.
         {
             let mut cdr = netcdf::create(hist_dir.join("demo_cdr_cdr_hist_2025-01.nc")).unwrap();
             cdr.add_dimension("time", 1).unwrap();
             cdr.add_dimension("patch", 1).unwrap();
-            cdr.add_variable::<f64>("time", &["time"]).unwrap().put_values(&[56_802_240.0], ..).unwrap();
-            cdr.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"]).unwrap().put_values(&[1800.0], ..).unwrap();
+            cdr.add_variable::<f64>("time", &["time"])
+                .unwrap()
+                .put_values(&[56_802_240.0], ..)
+                .unwrap();
+            cdr.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[1800.0], ..)
+                .unwrap();
             for (name, val) in [
                 ("CDR_SOIL_PH_PW", 6.2),
                 ("CDR_SOIL_PH_LAB", 6.0),
@@ -1665,7 +2638,10 @@ mod tests {
                 ("CDR_NOX_FLUX", 1.0e-7),
                 ("CDR_NH3_FRAC", 0.02),
             ] {
-                cdr.add_variable::<f64>(name, &["time", "patch"]).unwrap().put_values(&[val], ..).unwrap();
+                cdr.add_variable::<f64>(name, &["time", "patch"])
+                    .unwrap()
+                    .put_values(&[val], ..)
+                    .unwrap();
             }
         }
 
@@ -1753,8 +2729,562 @@ mod tests {
             dz_sum,
             mean_nox
         );
-        cmd_summary(&dir).unwrap();
+        cmd_summary(&dir, None).unwrap();
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdr_summary_filters_netcdf_fill_in_interval_seconds_and_prefers_applied_rock_cum() {
+        let dir = std::env::temp_dir().join(format!("colm_cdr_fill_cum_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hist_dir = dir.join("out/demo/history");
+        std::fs::create_dir_all(&hist_dir).unwrap();
+        std::fs::write(
+            dir.join("case.nml"),
+            "&nl_colm\n  DEF_CASE_NAME = 'demo'\n/\n",
+        )
+        .unwrap();
+
+        let nc_path = hist_dir.join("demo_cdr_hist_2025-01.nc");
+        {
+            let mut f = netcdf::create(&nc_path).unwrap();
+            f.add_unlimited_dimension("time").unwrap();
+            f.add_dimension("patch", 1).unwrap();
+            f.add_variable::<i32>("time", &["time"])
+                .unwrap()
+                .put_values(&[1000_i32, 1030_i32], ..)
+                .unwrap();
+            // Simulate legacy row 0 getting NC_FILL_DOUBLE (9.969209968386869e+36) when row 1 added CDR_INTERVAL_SECONDS!
+            let nc_fill_double: f64 = 9.969209968386869e+36;
+            f.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[nc_fill_double, 1800.0], ..)
+                .unwrap();
+            // Two 1800s records at 1.0e-7 kg/m2/s = 0.0036 t/ha dissolved (NOT 9.97e30 t/ha!)
+            f.add_variable::<f64>("CDR_DISS_RATE", &["time", "patch"])
+                .unwrap()
+                .put_values(&[1.0e-7, 1.0e-7], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_APPLIED_ROCK_CUM", &["time", "patch"])
+                .unwrap()
+                .put_values(&[10.0, 10.0], ..)
+                .unwrap();
+            for (name, vals) in [
+                ("CDR_SOIL_PH_PW", [6.1, 6.2]),
+                ("CDR_SOIL_PH_LAB", [6.0, 6.0]),
+                ("CDR_ROCK_MASS", [5.0, 0.0]),
+                ("CDR_NET_SOIL_CO2", [0.0, 0.0]),
+                ("CDR_LEACH_TA", [0.0, 0.0]),
+                ("CDR_LEACH_DIC", [0.0, 0.0]),
+                ("CDR_NOX_FLUX", [0.0, 0.0]),
+                ("CDR_NH3_FRAC", [0.0, 0.0]),
+            ] {
+                f.add_variable::<f64>(name, &["time", "patch"])
+                    .unwrap()
+                    .put_values(&vals, ..)
+                    .unwrap();
+            }
+        }
+        let s = build_summary_json(&dir).unwrap();
+        let diss = s["kpis"]["dissolved_rock_t_ha"].as_f64().unwrap();
+        assert!((diss - 0.0036).abs() < 1.0e-9, "dissolved_rock_t_ha={diss}");
+        let applied = s["kpis"]["applied_rock_t_ha"].as_f64().unwrap();
+        assert!(
+            (applied - 100.0).abs() < 1.0e-9,
+            "applied_rock_t_ha={applied}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdr_clone_control_copies_relative_subdirectory_assets_and_canonicalizes_parent_refs() {
+        let tmp = std::env::temp_dir().join(format!("colm_cdr_clone_rel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let src = tmp.join("erw_case");
+        let dest = tmp.join("ctrl_case");
+        std::fs::create_dir_all(src.join("inputs")).unwrap();
+        std::fs::write(
+            src.join("case.nml"),
+            "&nl_colm\n  DEF_CASE_NAME = 'field'\n/\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("inputs/psd.csv"),
+            "diameter_um,mass_fraction\n10,1.0\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("inputs/soil.nc"), b"dummy-nc").unwrap();
+        std::fs::write(tmp.join("shared_bg.nc"), b"dummy-bg").unwrap();
+        std::fs::write(
+            src.join("cdr.toml"),
+            "[cdr]\nenabled = true\n[erw.feedstock]\npsd_csv = \"inputs/psd.csv\"\n[erw.application]\nrate_t_ha = 50.0\n[erw.soil]\nsoil_ph_file = \"inputs/soil.nc\"\n[erw.river]\nbackground_file = \"../shared_bg.nc\"\n",
+        )
+        .unwrap();
+
+        cmd_clone_control(&src, &dest).unwrap();
+        assert!(dest.join("inputs/psd.csv").is_file());
+        assert!(dest.join("inputs/soil.nc").is_file());
+        let loaded =
+            CdrUiConfig::from_toml_str(&std::fs::read_to_string(dest.join("cdr.toml")).unwrap())
+                .unwrap();
+        assert_eq!(loaded.psd_csv.as_deref(), Some("inputs/psd.csv"));
+        assert_eq!(loaded.soil_ph_file.as_deref(), Some("inputs/soil.nc"));
+        let expected_bg = tmp
+            .join("shared_bg.nc")
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            loaded.background_file.as_deref(),
+            Some(expected_bg.as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cdr_summary_paired_control_reports_exact_net_erw_delta_and_rejects_nonzero_control() {
+        let _guard = crate::netcdf_test_guard();
+        let tmp = std::env::temp_dir().join(format!("colm_cdr_paired_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let write_case = |sub: &str, applied_cum: f64, diss: f64, soil_co2: f64, ocean_cdr: f64| {
+            let dir = tmp.join(sub);
+            let hist_dir = dir.join("out").join("demo").join("history");
+            std::fs::create_dir_all(&hist_dir).unwrap();
+            std::fs::write(
+                dir.join("case.nml"),
+                "&nl_colm\n  DEF_CASE_NAME = 'demo'\n  DEF_dir_output = 'out'\n/\n",
+            )
+            .unwrap();
+            let mut f = netcdf::create(hist_dir.join("demo_cdr_hist_2025-01.nc")).unwrap();
+            f.add_unlimited_dimension("time").unwrap();
+            f.add_dimension("patch", 1).unwrap();
+            f.add_variable::<i32>("time", &["time"])
+                .unwrap()
+                .put_values(&[1440_i32], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[86_400.0], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_APPLIED_ROCK_CUM", &["time", "patch"])
+                .unwrap()
+                .put_values(&[applied_cum], ..)
+                .unwrap();
+            for (name, val) in [
+                ("CDR_SOIL_PH_PW", 6.2),
+                ("CDR_SOIL_PH_LAB", 6.0),
+                ("CDR_ROCK_MASS", (applied_cum - diss * 86_400.0).max(0.0)),
+                ("CDR_DISS_RATE", diss),
+                ("CDR_NET_SOIL_CO2", soil_co2),
+                ("CDR_LEACH_TA", 2.0 * diss),
+                ("CDR_LEACH_DIC", soil_co2),
+                ("CDR_NOX_FLUX", 1.0e-8),
+                ("CDR_NH3_FRAC", 0.01),
+            ] {
+                f.add_variable::<f64>(name, &["time", "patch"])
+                    .unwrap()
+                    .put_values(&[val], ..)
+                    .unwrap();
+            }
+            for (name, val) in [
+                ("CDR_RIV_DEGAS_CO2", 0.5),
+                ("CDR_RIV_CACO3_PRECIP", 0.25),
+                ("CDR_OCEAN_EXPORT_TA", ocean_cdr * 1.2),
+                ("CDR_OCEAN_NET_CDR", ocean_cdr),
+            ] {
+                f.add_variable::<f64>(name, &["time"])
+                    .unwrap()
+                    .put_values(&[val], ..)
+                    .unwrap();
+            }
+            dir
+        };
+
+        let treat_dir = write_case("treat", 4.0, 1.0e-7, 2.0e-7, 100.0);
+        let ctrl_dir = write_case("ctrl", 0.0, 0.0, 5.0e-8, 30.0);
+        let bad_ctrl_dir = write_case("bad_ctrl", 1.0, 1.0e-8, 5.0e-8, 30.0);
+
+        let single = build_summary_with_control(&treat_dir, None).unwrap();
+        assert_eq!(single["paired_control"], serde_json::json!(false));
+        assert_eq!(
+            single["river_accounting_mode"],
+            serde_json::json!("gross_total")
+        );
+
+        let paired = build_summary_with_control(&treat_dir, Some(&ctrl_dir)).unwrap();
+        assert_eq!(paired["paired_control"], serde_json::json!(true));
+        assert_eq!(
+            paired["river_accounting_mode"],
+            serde_json::json!("net_erw_delta")
+        );
+
+        let mol_c_to_t_co2 = 44.01e-6;
+        let expected_gross = 100.0 * mol_c_to_t_co2 * 86_400.0;
+        let expected_ctrl = 30.0 * mol_c_to_t_co2 * 86_400.0;
+        let expected_net = expected_gross - expected_ctrl;
+        let net_ocean = paired["kpis"]["ocean_net_cdr_t_co2"].as_f64().unwrap();
+        assert!((net_ocean - expected_net).abs() < 1.0e-9);
+        assert!(
+            (paired["kpis"]["gross_ocean_alk_cdr_t_co2"]
+                .as_f64()
+                .unwrap()
+                - expected_gross)
+                .abs()
+                < 1.0e-9
+        );
+        assert!(
+            (paired["kpis"]["control_ocean_alk_cdr_t_co2"]
+                .as_f64()
+                .unwrap()
+                - expected_ctrl)
+                .abs()
+                < 1.0e-9
+        );
+
+        let err = build_summary_with_control(&treat_dir, Some(&bad_ctrl_dir)).unwrap_err();
+        assert!(err.to_string().contains("applied_rock_t_ha"));
+
+        let pert_cfg = CdrUiConfig {
+            enabled: true,
+            river_enabled: true,
+            background_mode: "perturbation_plus_background".to_owned(),
+            ..Default::default()
+        };
+        assert!(pert_cfg.to_core_config().is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cdr_clone_control_preserves_crop_metadata_and_copies_solute_param_files() {
+        let tmp = std::env::temp_dir().join(format!("colm_cdr_clone_crop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let src = tmp.join("erw_crop");
+        let dest = tmp.join("ctrl_crop");
+        std::fs::create_dir_all(src.join("process")).unwrap();
+        std::fs::write(src.join("process/no3.nml"), "&no3\n decay = 0.01\n/\n").unwrap();
+        std::fs::write(tmp.join("shared_cl.nml"), "&cl\n kd = 0.0\n/\n").unwrap();
+        std::fs::write(
+            src.join("case.nml"),
+            "&nl_colm\n  DEF_CASE_NAME = 'crop_erw'\n  DEF_SOLUTE_PARAM_FILES = 'NO3:process/no3.nml; null; Cl:../shared_cl.nml'\n/\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join(".colm-desktop.json"),
+            r#"{"crop":true,"engine":"rust","remote_directory":"/srv/old","run_host":"cluster"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("cdr.toml"),
+            "[cdr]\nenabled = true\n[erw.application]\nrate_t_ha = 40.0\n",
+        )
+        .unwrap();
+
+        cmd_clone_control(&src, &dest).unwrap();
+
+        assert!(dest.join("process/no3.nml").is_file());
+        let cloned_no3 = std::fs::read_to_string(dest.join("process/no3.nml")).unwrap();
+        assert!(cloned_no3.contains("decay = 0.01"));
+
+        let cloned_meta: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dest.join(".colm-desktop.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cloned_meta["crop"], serde_json::json!(true));
+        assert_eq!(cloned_meta["engine"], serde_json::json!("rust"));
+        assert!(cloned_meta.get("remote_directory").is_none());
+        assert!(cloned_meta.get("run_host").is_none());
+
+        let doc =
+            colm_namelist::parse(&std::fs::read_to_string(dest.join("case.nml")).unwrap()).unwrap();
+        let Some(colm_namelist::Value::Str(solute_files)) = doc.get("DEF_SOLUTE_PARAM_FILES")
+        else {
+            panic!("missing DEF_SOLUTE_PARAM_FILES");
+        };
+        let canonical_shared = tmp
+            .join("shared_cl.nml")
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        assert_eq!(
+            solute_files,
+            &format!("NO3:process/no3.nml,null,Cl:{canonical_shared}")
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cdr_summary_rejects_mismatched_control_periods_domains_and_overlapping_history() {
+        let _guard = crate::netcdf_test_guard();
+        let tmp =
+            std::env::temp_dir().join(format!("colm_cdr_pair_mismatch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let write_hist = |sub: &str,
+                          applied: f64,
+                          times: &[i32],
+                          intervals: &[f64],
+                          n_patch: usize,
+                          diss_valid: bool| {
+            let dir = tmp.join(sub);
+            let hist_dir = dir.join("out").join("demo").join("history");
+            std::fs::create_dir_all(&hist_dir).unwrap();
+            std::fs::write(
+                dir.join("case.nml"),
+                "&nl_colm\n  DEF_CASE_NAME = 'demo'\n  DEF_dir_output = 'out'\n/\n",
+            )
+            .unwrap();
+            let mut f = netcdf::create(hist_dir.join("demo_cdr_hist_2025-01.nc")).unwrap();
+            f.add_unlimited_dimension("time").unwrap();
+            f.add_dimension("patch", n_patch).unwrap();
+            f.add_variable::<i32>("time", &["time"])
+                .unwrap()
+                .put_values(times, ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
+                .unwrap()
+                .put_values(intervals, ..)
+                .unwrap();
+            let nt = times.len();
+            let total = nt * n_patch;
+            f.add_variable::<f64>("CDR_APPLIED_ROCK_CUM", &["time", "patch"])
+                .unwrap()
+                .put_values(&vec![applied; total], ..)
+                .unwrap();
+            let diss_val = if diss_valid {
+                1.0e-7
+            } else {
+                colm_core::MISSING
+            };
+            f.add_variable::<f64>("CDR_DISS_RATE", &["time", "patch"])
+                .unwrap()
+                .put_values(
+                    &vec![
+                        if applied > 0.0 && diss_valid {
+                            1.0e-7
+                        } else if diss_valid {
+                            0.0
+                        } else {
+                            diss_val
+                        };
+                        total
+                    ],
+                    ..,
+                )
+                .unwrap();
+            for (name, val) in [
+                ("CDR_SOIL_PH_PW", 6.2),
+                ("CDR_SOIL_PH_LAB", 6.0),
+                ("CDR_ROCK_MASS", applied),
+                ("CDR_NET_SOIL_CO2", 2.0e-7),
+                ("CDR_LEACH_TA", 0.0),
+                ("CDR_LEACH_DIC", 0.0),
+                ("CDR_NOX_FLUX", 0.0),
+                ("CDR_NH3_FRAC", 0.0),
+            ] {
+                f.add_variable::<f64>(name, &["time", "patch"])
+                    .unwrap()
+                    .put_values(&vec![val; total], ..)
+                    .unwrap();
+            }
+            dir
+        };
+
+        // Day 1 Treatment vs 2-day Control -> rejected
+        let treat_1d = write_hist("treat_1d", 4.0, &[1440], &[86_400.0], 1, true);
+        let ctrl_2d = write_hist(
+            "ctrl_2d",
+            0.0,
+            &[1440, 2880],
+            &[86_400.0, 86_400.0],
+            1,
+            true,
+        );
+        assert!(format!(
+            "{:#}",
+            build_summary_with_control(&treat_1d, Some(&ctrl_2d)).unwrap_err()
+        )
+        .contains("record count"));
+
+        // Shifted timestamps (Day 1 vs Day 2) -> rejected
+        let ctrl_shifted = write_hist("ctrl_shifted", 0.0, &[2880], &[86_400.0], 1, true);
+        assert!(format!(
+            "{:#}",
+            build_summary_with_control(&treat_1d, Some(&ctrl_shifted)).unwrap_err()
+        )
+        .contains("timestamp"));
+
+        // Different interval durations (86400 s vs 3600 s) -> rejected
+        let ctrl_1h = write_hist("ctrl_1h", 0.0, &[1440], &[3600.0], 1, true);
+        assert!(format!(
+            "{:#}",
+            build_summary_with_control(&treat_1d, Some(&ctrl_1h)).unwrap_err()
+        )
+        .contains("duration"));
+
+        // Different domain patch counts (1 vs 2) -> rejected
+        let ctrl_2p = write_hist("ctrl_2p", 0.0, &[1440], &[86_400.0], 2, true);
+        assert!(format!(
+            "{:#}",
+            build_summary_with_control(&treat_1d, Some(&ctrl_2p)).unwrap_err()
+        )
+        .contains("patch count"));
+
+        // Different valid-record mask (Treatment valid, Control _FillValue) -> rejected
+        let ctrl_invalid = write_hist("ctrl_invalid", 0.0, &[1440], &[86_400.0], 1, false);
+        assert!(format!(
+            "{:#}",
+            build_summary_with_control(&treat_1d, Some(&ctrl_invalid)).unwrap_err()
+        )
+        .contains("validity"));
+
+        // Overlapping history intervals inside one run ([0..1440] followed by [0..2880]) -> rejected
+        let overlap_dir = write_hist(
+            "overlap",
+            4.0,
+            &[1440, 2880],
+            &[86_400.0, 172_800.0],
+            1,
+            true,
+        );
+        assert!(
+            format!("{:#}", build_summary_json(&overlap_dir).unwrap_err())
+                .contains("overlapping time intervals")
+        );
+
+        // Duplicate timestamps -> rejected
+        let dup_dir = write_hist("dup", 4.0, &[1440, 1440], &[86_400.0, 86_400.0], 1, true);
+        assert!(format!("{:#}", build_summary_json(&dup_dir).unwrap_err()).contains("duplicate"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cdr_clone_control_preserves_custom_model_binding_and_case_data_overrides() {
+        let tmp =
+            std::env::temp_dir().join(format!("colm_cdr_clone_binding_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let reg_dir = tmp.join("registry");
+        let src = tmp.join("treat_case");
+        let dest = tmp.join("ctrl_case");
+        let run_dir = tmp.join("ctrl_run");
+        std::fs::create_dir_all(&src).unwrap();
+
+        let code = colm_model::CodeRef {
+            kind: colm_model::CodeKind::Official,
+            workspace: None,
+            commit: None,
+            source_sha256: "a".repeat(64),
+        };
+        let registry = colm_model::Registry::open(&reg_dir).unwrap();
+        let official = registry.install_official(code.clone()).unwrap();
+        // Create a custom frozen model version overriding `DEF_LAI_CHANGE` (model field).
+        let custom_draft = colm_model::ModelDraft {
+            code_editable: None,
+            id: "custom-erw-model".into(),
+            name: "Custom ERW Physics".into(),
+            note: "test".into(),
+            parent: official.version,
+            code: code.clone(),
+            overlay: colm_model::Overlay {
+                physics: BTreeMap::from([("DEF_TUNING_CSOILC".into(), "0.006".into())]),
+                legacy_case_overrides: BTreeMap::from([(
+                    "DEF_MT_AQUIFER_MIXING_WATER_MM".into(),
+                    "2500.0".into(),
+                )]),
+                ..Default::default()
+            },
+            applicability: colm_model::Applicability::default(),
+            generation: 0,
+            derived_from: None,
+            created_unix: 1,
+        };
+        registry.create_draft(custom_draft).unwrap();
+        let custom_rev = registry.freeze("custom-erw-model", &tmp).unwrap();
+
+        std::fs::write(
+            src.join("case.nml"),
+            "&nl_colm\n  DEF_CASE_NAME = 'treat_case'\n  DEF_simulation_time%timestep = 1800.\n/\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("cdr.toml"),
+            "[cdr]\nenabled = true\n[erw.application]\nrate_t_ha = 35.0\n",
+        )
+        .unwrap();
+
+        let src_binding = registry
+            .migrate_case_to(&src, code.clone(), Some(custom_rev.version.clone()))
+            .unwrap();
+        assert_eq!(src_binding.version, custom_rev.version);
+
+        // Mark legacy case override as explicitly Removed in case-data.json and verify it survives cloning.
+        let mut src_data: colm_model::CaseData =
+            serde_json::from_slice(&std::fs::read(src.join(colm_model::CASE_DATA_FILE)).unwrap())
+                .unwrap();
+        src_data.case_field_edits.insert(
+            "DEF_MT_AQUIFER_MIXING_WATER_MM".into(),
+            colm_model::CaseFieldEdit::Removed,
+        );
+        std::fs::write(
+            src.join(colm_model::CASE_DATA_FILE),
+            serde_json::to_vec_pretty(&src_data).unwrap(),
+        )
+        .unwrap();
+
+        cmd_clone_control(&src, &dest).unwrap();
+
+        let dest_binding: colm_model::CaseBinding =
+            serde_json::from_slice(&std::fs::read(dest.join(colm_model::BINDING_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(dest_binding.version, custom_rev.version);
+
+        let dest_data: colm_model::CaseData =
+            serde_json::from_slice(&std::fs::read(dest.join(colm_model::CASE_DATA_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(
+            dest_data.original_case_sha256,
+            dest_binding.original_case_sha256
+        );
+        assert_eq!(
+            dest_data
+                .case_field_edits
+                .get("DEF_MT_AQUIFER_MIXING_WATER_MM"),
+            Some(&colm_model::CaseFieldEdit::Removed)
+        );
+
+        // Migrate & materialize via colm_model::Registry using the cloned binding cleanly!
+        let verified_binding = registry.migrate_case(&dest, code).unwrap();
+        assert_eq!(verified_binding.version, custom_rev.version);
+        registry
+            .materialize_run(&verified_binding.version, &dest, &run_dir, "op-ctrl-clone")
+            .unwrap();
+        let mat_doc =
+            colm_namelist::parse(&std::fs::read_to_string(run_dir.join("case.nml")).unwrap())
+                .unwrap();
+        assert_eq!(
+            mat_doc.get("DEF_TUNING_CSOILC"),
+            Some(&colm_namelist::Value::Real {
+                text: "0.006".into()
+            }),
+            "cloned Control must inherit the exact frozen custom model override"
+        );
+        assert!(
+            mat_doc.get("DEF_MT_AQUIFER_MIXING_WATER_MM").is_none(),
+            "cloned Control must honor case-data.json Removed edit instead of reverting to legacy override"
+        );
+        let ctrl_cdr =
+            CdrUiConfig::from_toml_str(&std::fs::read_to_string(run_dir.join("cdr.toml")).unwrap())
+                .unwrap();
+        assert_eq!(ctrl_cdr.rate_t_ha, 0.0);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

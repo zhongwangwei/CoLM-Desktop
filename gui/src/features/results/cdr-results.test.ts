@@ -3,7 +3,9 @@ import test from 'node:test';
 import {
   buildPhPathSegments,
   cdrRiskFlags,
+  cdrRiverCardMeta,
   formatCdrLedgerMetrics,
+  reduceCdrPairingState,
   resolveCdrPanelView,
   selectPhLayerSeries,
 } from './CdrResultsPanel';
@@ -174,4 +176,51 @@ test('resolveCdrPanelView suppresses stale run data and surfaces summary read er
     '/tmp/run_b',
   );
   assert.equal(ready.kind, 'ready');
+});
+
+test('cdrRiverCardMeta distinguishes gross single-run export from paired ERW-Control net CDR', () => {
+  const gross = cdrRiverCardMeta(true, false, true);
+  assert.match(gross.oceanLabel, /Gross Ocean Alkalinity Export/);
+  assert.match(gross.oceanSub('0.050 t CO₂/t rock'), /Control/);
+
+  const net = cdrRiverCardMeta(true, true, true);
+  assert.match(net.oceanLabel, /Net Ocean ERW CDR \(ERW − Control\)/);
+  assert.match(net.soilLabel, /Δ vs Control/);
+  assert.match(net.oceanSub('0.050 t CO₂/t rock'), /Soil yield: 0\.050/);
+
+  const grossZh = cdrRiverCardMeta(true, false, false);
+  assert.match(grossZh.oceanLabel, /含天然背景/);
+  const netZh = cdrRiverCardMeta(true, true, false);
+  assert.match(netZh.oceanLabel, /处理组 − 对照组/);
+});
+
+test('reduceCdrPairingState preserves pairError across single-run fallback reload', () => {
+  const applied = reduceCdrPairingState(
+    { activeControlDir: '', pairError: '' },
+    { type: 'apply', controlDir: '/cases/ctrl' },
+  );
+  assert.deepEqual(applied, { activeControlDir: '/cases/ctrl', pairError: '' });
+
+  const failed = reduceCdrPairingState(applied, {
+    type: 'paired_error',
+    error: 'mismatched simulation periods',
+  });
+  assert.deepEqual(failed, {
+    activeControlDir: '',
+    pairError: 'mismatched simulation periods',
+  });
+
+  // Clearing explicitly or retrying or switching runDir resets pairError cleanly.
+  assert.deepEqual(reduceCdrPairingState(failed, { type: 'clear' }), {
+    activeControlDir: '',
+    pairError: '',
+  });
+  assert.deepEqual(
+    reduceCdrPairingState(failed, { type: 'apply', controlDir: '/cases/ctrl2' }),
+    { activeControlDir: '/cases/ctrl2', pairError: '' },
+  );
+  assert.deepEqual(reduceCdrPairingState(failed, { type: 'reset_run' }), {
+    activeControlDir: '',
+    pairError: '',
+  });
 });

@@ -588,13 +588,12 @@ pub struct BgcCdrDiagnostics {
 
 由于单一农田 ERW 试验或部分区域配置下，未开全流域自然风化背景时河道初始碱度为 0，`cdr.toml` 提供两种河道水化学模式：
 
-1. **`perturbation_plus_background`（区域农田 ERW 推荐，直接对齐 Beerling `EW_into_river.R`）**：
+1. **`full_solute`（默认，全流域/配对对照推荐模式）**：
+   - 直接以 `CDR_*` 六个溶质池作为河水总离子浓度；配合保持相同化学/BGC 配置的零施岩 `Control` 基线算例做 **ERW − Control** 差分，准确核算净碱度与永久入海移除，避免陆面→河道交接处静态基线相减与单边截零造成的净碱度扭曲。
+2. **`perturbation_plus_background`（叠加外部静态背景）**：
    - 每个河段持有一份静态或月气候态背景基准 $(\text{Alk}_{\text{bg},i},\, \text{DIC}_{\text{bg},i},\, \text{Ca}_{\text{bg},i},\, \text{Mg}_{\text{bg},i})$（单位 $\text{mol L}^{-1}$；若未提供外部河水化学图，默认用全球河水典型均值 $\text{Alk}_{\text{bg}}=1.2\times 10^{-3},\, \text{DIC}_{\text{bg}}=1.3\times 10^{-3},\, \text{Ca}_{\text{bg}}=4.5\times 10^{-4},\, \text{Mg}_{\text{bg}}=1.5\times 10^{-4}\text{ mol L}^{-1}$）；
-   - 计算平衡与 $\Omega_{\text{calcite}}$ 时，将 6 个平流过来的 `CDR_*` 增量浓度叠加上背景浓度：
-     $$\text{TA}_{\text{tot}} = \text{Alk}_{\text{bg}} + \Delta\text{TA}_{\text{ERW}}, \quad \text{DIC}_{\text{tot}} = \text{DIC}_{\text{bg}} + \Delta\text{DIC}_{\text{ERW}}, \quad [\text{Ca}^{2+}]_{\text{tot}} = \text{Ca}_{\text{bg}} + \Delta\text{Ca}_{\text{ERW}}$$
-   - 脱气与沉淀的净扣减量以可用的 `CDR_DIC` 与 `CDR_CA` 为上限钳位，确保背景水化学不出现负扣减，且增量池始终满足非负守恒。
-2. **`full_solute`（全流域耦合模式）**：
-   - 直接以 `CDR_*` 六个溶质池作为河水总离子浓度（适用于已在陆面初始化自然背景岩石风化的全球/全流域闭环试验）。
+   - 计算平衡与 $\Omega_{\text{calcite}}$ 时，保留 `CDR_*` 相对差分的带符号净碱度增量 $\Delta\text{TA}$ 叠加至背景浓度（不在单溶质层面单独截零）：
+     $$\text{TA}_{\text{tot}} = \text{Alk}_{\text{bg}} + \Delta\text{TA}, \quad \text{DIC}_{\text{tot}} = \max(0,\, \text{DIC}_{\text{bg}} + \Delta\text{DIC}), \quad [\text{Ca}^{2+}]_{\text{tot}} = \max(0,\, \text{Ca}_{\text{bg}} + \Delta\text{Ca})$$
 
 **河道水温 $T_{\text{riv},i}$**：优先使用可选外部水温场；默认由 `RiverNetwork::inpmat` 面积加权映射该单元流域上覆陆面气/表层土温并经有界线性回归转换（Mohseni 简化型）：
 $$T_{\text{riv},C,i} = \mathrm{clamp}(0.85\,T_{\text{air},C,i} + 1.5,\; 0.5,\; 35.0)$$
@@ -630,10 +629,11 @@ $$T_{\text{riv},C,i} = \mathrm{clamp}(0.85\,T_{\text{air},C,i} + 1.5,\; 0.5,\; 3
 
 ---
 
-### 7.5 河口入海 vs. 内陆洼地核算与漫滩回灌
+### 7.5 河口入海 vs. 内陆洼地核算、漫滩回灌与 `full_solute` 对照扣减口径
 
+- **默认 `full_solute` 全量输运与 GLORICH 冷启动赋初值**：在线陆-河全耦合运行时统一默认且仅允许 `background_mode = "full_solute"`（陆面通过 `MaterialSet` 传输全部非负溶质 `[Ca, Mg, NaK, Acid, DIC, Si]`；若启用 `erw.river` 并配置 `perturbation_plus_background`，会在 `parse_cdr_toml`、`cdr-config-set` 及 `colm-rs` 启动期直接报错拒绝，避免与全量径流溶质双重叠加背景碱度）。配置 `erw.river.background_file`（如 GLORICH 网格文件）时，在 `full_solute` 冷启动（`t = 0`）阶段按各单元流域河道蓄量将初始 `TA/DIC/Ca/Mg` 写入河道材料示踪剂池（续跑时保留已恢复的河道材料池）。单算例 `cdr_summary` 报告的是含天然背景的入海总碱度等效碳；配合 `--control <零施岩对照组>` 或 GUI 配对控件相减（Treatment − Control），输出真正的 ERW 入海净负排放增量。
 - **终端分流核算**（基于 `RiverNetwork::next[i]`）：
-  - `next[i] == RIVER_MOUTH`（`-9`）：出流溶质计入**入海通量** `ocean_export_{ta,dic,ca,mg}_mol`，并按 §4.3 的海洋碳捕集效率折算长期海洋固碳 $\text{CDR}_{\text{ocean}} = \eta(p\text{CO}_2, S_{\text{oc}}, T_{\text{oc}}) \cdot \text{TA}_{\text{export,ocean}}$。
+  - `next[i] == RIVER_MOUTH`（`-9`）：出流溶质计入**入海通量** `ocean_export_{ta,dic,ca,mg}_mol`，并按 §4.3 的海洋碳捕集效率折算入海碱度等效碳 $\text{CDR}_{\text{ocean}} = \eta(p\text{CO}_2, S_{\text{oc}}, T_{\text{oc}}) \cdot \text{TA}_{\text{export,ocean}}$。
   - `next[i] == INLAND_DEPRESSION`（`-10`）：单独计入**内陆闭流区终端汇** `inland_sink_*`，不与入海碱度混为一谈。
 - **漫滩回灌（[river/flood.rs](file:///Users/zhongwangwei/.gemini/antigravity/worktrees/CoLM-Desktop/carbon_cdr_branch/crates/colm-runtime/src/river/flood.rs)）**：6 个保守示踪剂与现有溶质同构，自动随漫滩水量信用 `flood_material_credit_patch` 返回陆面土壤表层并在下一物理步参与土壤反应与再淋溶，全链路零额外桥接代码。
 
@@ -738,7 +738,7 @@ p_fert_gain_max = 0.0               # 默认关闭经验磷肥增益
 
 [erw.river]
 enabled = true                      # 仅当算例启用 GridRiverLakeFlow 时生效
-background_mode = "perturbation_plus_background"
+background_mode = "full_solute"
 # river_bg_map = "inputs/river_bg_chem.nc"
 enable_degassing = true
 allow_river_ingassing = false
@@ -763,15 +763,16 @@ write_layered_diagnostics = true
 
 ### 8.3 独立续跑（Restart Sidecar）与历史输出（History）
 
-1. **Restart Sidecar**：在续跑目录写入独立 NetCDF 文件 `cdr_restart_<stamp>.nc`（`CDR_RESTART_SCHEMA_VERSION = 1`），保存每个 patch 的 `ErwPatchState`（10 层 `soil_ph_pw`、`soil_ph_lab`、`exch_{ca,mg,nak,al,h}`、`soil_sic`、`soil_amsi`、`psd_radius`、`psd_count`、累计撒施/溶解/土壤 CDR）和全局 `RiverCdrState`（`river_caco3_bed_mol`、累计脱气/沉淀/入海通量），完全不改上游 CoLM land/BGC/material/river restart 格式。
-2. **History 输出变量**：在现有历史输出文件或伴随 NetCDF 中新增以下诊断变量：
+1. **Restart Sidecar 与检查点一致性绑定**：在续跑目录写入独立 NetCDF 旁车 `<case>_cdr_restart_<stamp>_<block>.nc` 与 `<case>_cdr_restart_gridriver_<stamp>_lc<year>.nc`（`CDR_RESTART_SCHEMA_VERSION = 2`，通过临时文件 + `rename` 原子落盘），保存每个 patch 的 `ErwPatchState` 和 `RiverCdrState`，强制绑定有序矿物配比、`psd_radii_m`、`psd_fractions` 以及同一次检查点全流域（全部土壤块 + 河湖 + 历史半窗）共享全局属性 `cdr_checkpoint_id` 与 `cdr_hist_window_open`（仅在旁车原子写入完成后回写至主陆面/河湖重启文件，纯湖泊无土壤块不写旁车也不要求旁车）。恢复时：若材料描述符变更导致液相重新冷启动初始化，严禁混用磁盘已有 CDR 旁车；正常恢复则要求整套主重启、河湖重启、旁车及 `cdr_hist_window_open = 1` 对应的 `_cdr_hist_restart_` 的 `cdr_checkpoint_id` 及配方元数据完全一致，拒绝缺失、残缺或跨批次混用的检查点配对。未满历史窗口另以 `<case>_cdr_hist_restart_<stamp>.nc` 跨重启保存，续跑写入前按实际时间区间跨全目录扫描并清理临时或回滚遗留的重叠历史切片，摘要计算端同步拒绝重叠/重复区间及起止时段/区域维度不一致的 Treatment−Control 配对核算；新建变量时对历史已有记录行显式回填 `_FillValue`。
+2. **History 输出变量**：在现有历史输出文件或伴随 NetCDF 中新增以下诊断变量（含真实窗口累计秒数 `CDR_INTERVAL_SECONDS` 与累计施岩量 `CDR_APPLIED_ROCK_CUM`）：
 
 | 类别 | 变量名 | 单位 | 物理含义 |
 |---|---|---|---|
 | 陆面剖面 | `CDR_SOIL_PH_PW` | `-` | 10 层原位孔隙水动态 $\text{pH}_{pw}$（驱动动力学与 BGC） |
 | 陆面剖面 | `CDR_SOIL_PH_LAB` | `-` | 10 层 *in silico* 1:1 浸提实验室口径 $\text{pH}_s$（对齐观测土样） |
 | 陆面剖面 | `CDR_SOIL_PCO2` | `atm` | 10 层土壤孔隙气 $p\text{CO}_2$ |
-| 陆面剖面 | `CDR_ROCK_MASS` | `kg m-2` | 10 层未溶解岩石残余总质量 |
+| 陆面剖面 | `CDR_ROCK_MASS` | `kg m-2` | 窗口末瞬时未溶解岩石残余总质量（各层/整柱） |
+| 陆面储量 | `CDR_APPLIED_ROCK_CUM` | `kg m-2` | 窗口末累计施岩总量 |
 | 陆面通量 | `CDR_DISS_RATE` | `kg m-2 s-1` | 岩石溶解总速率 |
 | 陆面储量 | `CDR_SOIL_SIC` / `CDR_SOIL_AMSI` | `mol C m-2` / `mol Si m-2` | 土壤次生碳酸盐 $\text{CaCO}_3$ 与非晶硅累计储量 |
 | 陆面通量 | `CDR_NET_SOIL_CO2` | `mol C m-2 s-1` | 土壤净无机 $\text{CO}_2$ 吸收速率 |

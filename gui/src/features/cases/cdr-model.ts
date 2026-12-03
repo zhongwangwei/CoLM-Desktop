@@ -135,12 +135,16 @@ export interface CdrSummaryKpis {
   river_degas_t_co2: number;
   river_precip_t_co2: number;
   ocean_net_cdr_t_co2: number;
+  gross_ocean_alk_cdr_t_co2?: number;
+  control_ocean_alk_cdr_t_co2?: number;
   capture_ratio_tco2_per_trock: number;
   max_omega_calcite: number;
   mean_nox_flux: number;
   mean_nh3_frac: number;
   latest_ph_pw: number | null;
   latest_ph_lab: number | null;
+  delta_ph_pw?: number | null;
+  delta_ph_lab?: number | null;
 }
 
 export interface CdrSummarySeries {
@@ -157,6 +161,9 @@ export interface CdrSummarySeries {
 
 export interface CdrSummaryResponse {
   available: boolean;
+  paired_control?: boolean;
+  control_dir?: string | null;
+  river_accounting_mode?: string;
   files?: number;
   layered?: boolean;
   has_river?: boolean;
@@ -370,7 +377,7 @@ export function defaultCdrConfig(): CdrConfigState {
     soc_ca_half_sat_mol_l: 2.5e-3,
     p_fert_gain_max: 0.25,
     river_enabled: false,
-    background_mode: 'perturbation_plus_background',
+    background_mode: 'full_solute',
     default_bg_alk_mol_l: 1.8e-3,
     default_bg_dic_mol_l: 1.9e-3,
     default_bg_ca_mol_l: 6.5e-4,

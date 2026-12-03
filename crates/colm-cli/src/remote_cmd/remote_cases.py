@@ -53,6 +53,7 @@ if out == pathlib.Path('/'):
     raise ValueError('cannot use the server root as a case directory')
 marker = out / '.colm-desktop-creation.json'
 receipt = out / '.colm-desktop-publication.json'
+managed_manifest = out / '.colm-desktop-managed.json'
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
@@ -160,23 +161,65 @@ if action in ('publish', 'abort', 'sync'):
             value = path(check['path'])
             if not (value.is_dir() if check['directory'] else value.is_file()):
                 raise ValueError('required server input does not exist: ' + str(value))
+        if managed_manifest.is_symlink():
+            raise ValueError('refusing to follow symlinked managed manifest')
+        server_identity = out / '.colm-desktop-server.json'
+        if server_identity.is_symlink():
+            raise ValueError('refusing to follow symlinked server identity file')
+        if action == 'publish':
+            saved_marker = json.loads(marker.read_text())
+            allowed_existing = set(saved_marker.get('files', {}).keys())
+        else:
+            if managed_manifest.is_file():
+                data = json.loads(managed_manifest.read_text())
+                if not isinstance(data, dict) or not isinstance(data.get('files'), list):
+                    raise ValueError('invalid managed server files manifest')
+                allowed_existing = set(data['files'])
+            elif receipt.is_file() and not receipt.is_symlink():
+                allowed_existing = set(json.loads(receipt.read_text()).get('published', {}).keys())
+            else:
+                allowed_existing = {
+                    p.name
+                    for p in out.iterdir()
+                    if p.is_file()
+                    and not p.is_symlink()
+                    and (p.name.endswith('.nml') or p.name in ('cdr.toml', '.colm-desktop.json'))
+                }
         for name, text in files.items():
-            if pathlib.PurePosixPath(name).name != name or not (name.endswith('.nml') or name == '.colm-desktop.json') or not isinstance(text, str):
-                raise ValueError('only flat namelist text and crop metadata can be published')
+            if not isinstance(text, str) or pathlib.PurePosixPath(name).name != name:
+                raise ValueError('only flat namelist, cdr.toml, flat csv and crop metadata can be published')
+            is_flat_csv = name.endswith('.csv') and name != '.csv'
+            if not (name.endswith('.nml') or name in ('.colm-desktop.json', 'cdr.toml') or is_flat_csv):
+                raise ValueError('only flat namelist, cdr.toml, flat csv and crop metadata can be published')
             if name == '.colm-desktop.json':
                 metadata = json.loads(text)
                 if set(metadata) != {'crop'} or not isinstance(metadata['crop'], bool):
                     raise ValueError('invalid crop metadata')
             if (out / name).is_symlink():
                 raise ValueError('refusing to overwrite a symlink')
+            if (out / name).exists() and name not in allowed_existing:
+                raise ValueError('refusing to overwrite unmanaged existing server file: ' + str(out / name))
+        pending_writes = [(out / name, text, False) for name, text in files.items()]
+        managed_next = sorted(set(files.keys())) if action == 'publish' else sorted(allowed_existing | set(files.keys()))
+        pending_writes.append((managed_manifest, json.dumps({'schema': 1, 'files': managed_next}), True))
+        if action == 'publish':
+            saved = json.loads(marker.read_text())
+            stat = out.stat()
+            published = dict(saved, directory=[stat.st_dev, stat.st_ino],
+                             published={name: digest(text) for name, text in files.items()})
+            pending_writes.append((server_identity, json.dumps({'schema': 1, 'remote_directory': str(out)}), True))
+            pending_writes.append((receipt, json.dumps(published), True))
         staged = []
         applied = []
         preserve_backups = False
         try:
-            for name, text in files.items():
-                target = out / name
+            for target, text, do_fsync in pending_writes:
                 temporary = out / ('.publish-' + uuid.uuid4().hex)
-                temporary.write_text(text)
+                with temporary.open('x') as stream:
+                    stream.write(text)
+                    if do_fsync:
+                        stream.flush()
+                        os.fsync(stream.fileno())
                 backup = None
                 if target.exists():
                     backup = out / ('.backup-' + uuid.uuid4().hex)
@@ -205,17 +248,6 @@ if action in ('publish', 'abort', 'sync'):
                 if backup is not None and not preserve_backups:
                     forget(backup)
         if action == 'publish':
-            (out / '.colm-desktop-server.json').write_text(json.dumps({'schema': 1, 'remote_directory': str(out)}))
-            saved = json.loads(marker.read_text())
-            stat = out.stat()
-            published = dict(saved, directory=[stat.st_dev, stat.st_ino],
-                             published={name: digest(text) for name, text in files.items()})
-            temporary = out / ('.publication-' + uuid.uuid4().hex)
-            with temporary.open('x') as stream:
-                stream.write(json.dumps(published))
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, receipt)
             marker.unlink()
     print(json.dumps({'ok': True}))
     sys.exit(0)
@@ -249,8 +281,8 @@ def check_unowned_outputs(owned=False):
         if child.name == 'out' and owned and not child.is_symlink() and child.is_dir() and not any(child.iterdir()):
             continue
         if child.name.endswith('.nml') or child.name in (
-                'site.nc', 'mesh.nc', 'out', 'runs', 'spatial-input.manifest.json', '.colm-desktop-server.json', '.colm-desktop-publication.json'):
-            if not owned or child.is_symlink() or child.name in ('out', 'runs', '.colm-desktop-server.json', '.colm-desktop-publication.json'):
+                'cdr.toml', 'site.nc', 'mesh.nc', 'out', 'runs', 'spatial-input.manifest.json', '.colm-desktop-server.json', '.colm-desktop.json', '.colm-desktop-publication.json', '.colm-desktop-managed.json'):
+            if not owned or child.is_symlink() or child.name in ('out', 'runs', '.colm-desktop-server.json', '.colm-desktop-publication.json', '.colm-desktop-managed.json'):
                 raise ValueError('拒绝覆盖服务器上已有的算例配置、数据或结果 / refusing to overwrite existing case configuration, data or results: ' + str(child))
     # CLI 会自动识别城市站点；默认参数表的目录也必须由本次创建拥有。
     if r.get('kind') == 'site':
