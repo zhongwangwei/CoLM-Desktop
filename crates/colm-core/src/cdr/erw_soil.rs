@@ -142,6 +142,9 @@ pub struct ErwPatchState {
     pub baseline_soil_ph_pw: [f64; SOIL_LAYERS],
     /// Cold-start aqueous `[Ca2+ + Mg2+]` `[mol L-1]` per soil layer (baseline for MAOM stabilization).
     pub baseline_divalent_mol_l: [f64; SOIL_LAYERS],
+    /// Cold-start column-mean background aqueous solute concentrations `[mol L-1]` for
+    /// `[CDR_CA, CDR_MG, CDR_NAK, CDR_ACID, CDR_DIC, CDR_SI]`, used to isolate ERW perturbations.
+    pub baseline_aq_conc_mol_l: [f64; 6],
     /// Most recent BGC–CDR coupling diagnostics (Val Martin N-cycle + C-ROCK SOC scalars).
     pub last_bgc_diag: super::BgcCdrDiagnostics,
     /// Most recent ERW step dissolution/precipitation/carbonation fluxes.
@@ -1231,6 +1234,22 @@ impl ErwPatchState {
             layers.push(layer_state);
         }
 
+        let mut wliq_total = 0.0_f64;
+        let mut solute_total = [0.0_f64; 6];
+        for (j, aq) in aqueous.iter().enumerate() {
+            let wliq = forcing.layers[j].wliq_kg_m2.max(1.0e-6);
+            wliq_total += wliq;
+            let arr = aq.to_array();
+            for k in 0..6 {
+                solute_total[k] += arr[k].max(0.0);
+            }
+        }
+        let baseline_aq_conc_mol_l = if wliq_total > 1.0e-6 {
+            std::array::from_fn(|k| solute_total[k] / wliq_total)
+        } else {
+            [0.0; 6]
+        };
+
         Ok((
             Self {
                 layers,
@@ -1239,6 +1258,7 @@ impl ErwPatchState {
                 cdr_soil_cum_mol_m2: 0.0,
                 baseline_soil_ph_pw,
                 baseline_divalent_mol_l,
+                baseline_aq_conc_mol_l,
                 last_bgc_diag: super::BgcCdrDiagnostics::new(SOIL_LAYERS),
                 last_fluxes: ErwStepFluxes::default(),
             },
@@ -1310,6 +1330,16 @@ pub fn soil_step(
 ) -> Result<ErwStepFluxes> {
     ensure!(state.layers.len() == SOIL_LAYERS, "expected {SOIL_LAYERS} soil layers");
     ensure!(forcing.dt_s > 0.0, "dt_s must be positive");
+    let expected_bins = minerals.len().saturating_mul(psd_template.len());
+    for (j, layer) in state.layers.iter().enumerate() {
+        ensure!(
+            layer.bins.len() == expected_bins,
+            "ERW layer {j} has {} PSD bins, expected {} minerals x {} bins = {expected_bins}",
+            layer.bins.len(),
+            minerals.len(),
+            psd_template.len()
+        );
+    }
 
     let layer_dz: [f64; SOIL_LAYERS] = std::array::from_fn(|j| forcing.layers[j].dz_m);
     if forcing.rock_apply_kg_m2 > 0.0 {

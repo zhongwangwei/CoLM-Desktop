@@ -46550,3 +46550,29 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)`：0 警告；`727 passed; 0 failed; 1 ignored`（含 `cdr_psd_preview` `--case-dir` 透传与 `cdr_summary` 远程 `remote-read` 自动路由）。
 - `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`tsc --noEmit` 与 `eslint` 0 错误；`check-gui.mjs` 验证通过全部 276 项 Tauri 命令契约；`test-react.mjs` 22 个测试套件共 `1857 passed; 0 failed`（覆盖全部 19 种内置矿物配色、`DOY:t/ha` 日程校验与 `buildPhPathSegments` 缺口断线/单点圆点回归）；`vite build` 打包成功。
 - `colm-cli` 实机冒烟验证：相对路径 `cdr-psd-preview --csv local_psd.csv --case-dir <case>` 与相对路径 `cdr-clone-control --dest <rel>`（生成绝对 `DEF_dir_output`）实跑通过；`history-catalog` 与 `series --vars` 在主历史与 `_cdr_hist_` 双流并存时互通通过。
+
+### CDR 合并前审查 13 项修复（6 项 P1 + 7 项 P2）
+
+- **\[P1\] 同月续跑保留既有 `_cdr_hist_` 记录并持久化未满输出窗口**（[cdr_io.rs](crates/colm-runtime/src/cdr_io.rs)、[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)）：同月文件写入改为按 `time` 坐标查找并替换既有时间步或在末尾追加，新增 `<case>_cdr_restart_histwin_<stamp>.nc` 旁车完整保存/恢复未写出的 `CdrHistoryWindowSnapshot`；调整 `colm-rs` 将 `cdr_hist.push_step` 提前至周期性重启保存之前。
+- **\[P1\] 碳账本按每条记录真实时长 `CDR_INTERVAL_SECONDS` 积分**（[cdr_io.rs](crates/colm-runtime/src/cdr_io.rs)、[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：在每个 CDR 历史时间步写入实际累积秒数 `CDR_INTERVAL_SECONDS(time)`，摘要汇总不再按固定 86,400 s/记录猜测（缺失该变量的旧文件仍温和回退到相邻时间步推断）。
+- **\[P1\] CDR 重启旁车强制完整性与矿物/粒径元数据校验**（[cdr_io.rs](crates/colm-runtime/src/cdr_io.rs)、[cdr.rs](crates/colm-runtime/src/cdr.rs)、[erw_soil.rs](crates/colm-core/src/cdr/erw_soil.rs)、[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)）：`CDR_RESTART_SCHEMA_VERSION` 升至 `2`，写入有序矿物配比（`mineral_names` + `mineral_fractions`）及 PSD 分组粒径 `psd_radii_m`；当主重启或河湖重启已含 `CDR_*` 示踪剂池时，缺失对应 CDR 旁车或配置不一致会直接报错拒绝静默误算，土壤步进同时校验每层 `bins.len()`。
+- **\[P1\] 一键对照保留相同化学/BGC 基线并分离净 CDR 增量**（[erw_soil.rs](crates/colm-core/src/cdr/erw_soil.rs)、[spatial/runtime.rs](crates/colm-runtime/src/spatial/runtime.rs)、[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)、[us_ne3_control_cdr.toml](examples/Cdr/us_ne3_control_cdr.toml)）：`ErwPatchState` 记录冷启动初始孔隙水浓度 `baseline_aq_conc_mol_l`，`PerturbationPlusBackground` 径流接力仅传输施岩斑块高于初始基线的净增量（零施岩斑块输出 0）；`cdr-clone-control` 与 `us_ne3_control_cdr.toml` 改为保留 `enabled = true` 并清零所有施岩速率/日程/空间剂量图，使处理组减对照组成为可自洽相减的净 CDR 基线。
+- **\[P1\] 物化阶段允许合法相对路径 `cdr.toml` 字段**（[materialize.rs](crates/colm-model/src/materialize.rs)）：运行物化记录原始 `cdr.toml` 字节的输入摘要，重写目标目录内已改写为绝对路径的 `cdr.toml` 时不再触发虚假 `case configuration changed during materialization: cdr.toml`。
+- **\[P1\] 省略 `enabled` 时统一默认关闭**（[cdr.rs](crates/colm-runtime/src/cdr.rs)）：`CdrHeaderToml::default()` 显式设 `enabled = false`，与 CLI Fortran 拦截及 `fingerprint.rs` 保持一致。
+- **\[P2\] `_cdr` 结尾算例名不再混淆主历史与 CDR 历史流**（[main.rs](crates/colm-cli/src/main.rs)、[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：通过 `history_stream_name_with_case` 剥离已知算例名前缀后再匹配 `_cdr_hist_`，同步收紧 `cdr_cmd` 历史文件发现匹配 `<name>_cdr_hist_`。
+- **\[P2\] 同时设置预设与自定义矿物比例在配置解析/保存期统一拒绝**（[config.rs](crates/colm-core/src/cdr/config.rs)、[cdr.rs](crates/colm-runtime/src/cdr.rs)、[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：`resolve_minerals` 与 UI 配置读取统一拒绝同时指定 `preset` 与 `mineral_fractions`；未指定 `preset` 且未提供自定义比例时回退默认 `Basalt` 预设，消除“加载—原样保存”漂移。
+- **\[P2\] 区域施岩图/土壤图/河湖图严格校验经纬度网格边界**（[cdr_data.rs](crates/colm-runtime/src/cdr_data.rs)）：在 `sample_column`、`sample_2d`、`sample_pixel` 引入 `axis_contains` 边界守卫，超出局部区域网格范围返回 `None`（`SpatialApplicationMapReader` 返回零剂量）。
+- **\[P2\] 拒绝未接入反应核的 `enable_crop_organic_acid = true` 配置**（[config.rs](crates/colm-core/src/cdr/config.rs)）：在配置校验阶段明确报错拒绝开启，避免静态配置产生零效应误导。
+- **\[P2\] PSD 预览与运行时共享严格 CSV 解析器**（[config.rs](crates/colm-core/src/cdr/config.rs)、[cdr.rs](crates/colm-runtime/src/cdr.rs)、[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：提取共用 `parse_psd_csv_str`，使预览与正式运行对中间坏行报错一致。
+- **\[P2\] `CdrResultsPanel` 绑定算例目录与错误态显示**（[CdrResultsPanel.tsx](gui/src/features/results/CdrResultsPanel.tsx)）：切换运行目录立即失效旧运行态、不渲染跨算例过期账本，读取失败时显式展示错误信息（不再静默隐藏面板）。
+- **\[P2\] 强化 CDR 外部 NetCDF/瓦片目录内容指纹并更新文档**（[fingerprint.rs](crates/colm-cli/src/fingerprint.rs)、[design-cdr.md](docs/design-cdr.md)）：对 $\le 64\text{ MiB}$ 外部 `.nc`/`.csv`/`.toml` 文件计算完整 SHA-256 摘要，对瓦片目录内 $\le 64$ 个文件逐项哈希，保持大小与 mtime 修改文件中部仍能稳定触发阶段失效。
+
+**13 项修复后全量复验结果**：
+- `cargo clippy -p colm-core -p colm-model -p colm-runtime -p colm-cli --all-targets -- -D warnings`：0 错误、0 警告通过。
+- `cargo test -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-core` lib：`582 passed; 0 failed; 1 ignored`；`drift_co2` `1 passed`、`drift_landcover` `1 passed`。
+  - `colm-model` lib：`61 passed; 0 failed`（含 `materialized_run_rewrites_relative_soilgrids_dir_and_parent_psd_without_digest_mismatch`）。
+  - `colm-runtime` lib：`287 passed; 0 failed; 2 ignored`（含 `cdr_toml_omitting_enabled_defaults_to_disabled`、`cdr_restart_metadata_rejects_mineral_or_bin_mismatch`、`cdr_history_resumes_within_same_month_and_tracks_exact_interval_seconds`、`regional_application_map_returns_zero_outside_bounds`）；`colm-rs` bin：`6 passed; 0 failed`。
+  - `colm-cli`：`917 passed; 0 failed; 1 ignored`；`engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)`：0 警告；`727 passed; 0 failed; 1 ignored`。
+- `(cd gui && npm run typecheck && npm run lint && npm test && npm run build)`：`tsc --noEmit` 与 `eslint` 0 错误；`check-gui.mjs` 276 项命令契约全部通过；`test-react.mjs` 22 个测试套件共 `1858 passed; 0 failed`（含 `resolveCdrPanelView` 绑定运行目录与错误态回归）；`vite build` 打包成功。

@@ -8559,11 +8559,34 @@ fn read_history(files: &[PathBuf], var: &str) -> Result<Vec<f64>> {
         .expect("the requested variable is present in the result map"))
 }
 
-fn history_stream_name(path: &Path) -> &str {
+fn history_stream_name_with_case<'a>(path: &'a Path, known_case: Option<&str>) -> &'a str {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
+    let grandparent = path
+        .parent()
+        .and_then(|dir| dir.parent())
+        .and_then(|dir| dir.file_name())
+        .and_then(|name| name.to_str());
+    for case in known_case.into_iter().chain(grandparent) {
+        if let Some(rest) = file_name
+            .strip_prefix(case)
+            .and_then(|tail| tail.strip_prefix('_'))
+        {
+            if rest.starts_with("cdr_hist_") {
+                return "cdr";
+            }
+            if let Some(suffix) = rest.strip_prefix("hist_") {
+                let prefix = suffix.split('_').next().unwrap_or_default();
+                return if prefix.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                    "primary"
+                } else {
+                    prefix
+                };
+            }
+        }
+    }
     if file_name.contains("_cdr_hist_") {
         return "cdr";
     }
@@ -8579,13 +8602,37 @@ fn history_stream_name(path: &Path) -> &str {
     }
 }
 
+#[cfg(test)]
+fn history_stream_name(path: &Path) -> &str {
+    history_stream_name_with_case(path, None)
+}
+
+fn infer_flat_cdr_case_prefix(files: &[PathBuf]) -> Option<String> {
+    let mut pre_hist_stems = std::collections::BTreeSet::<&str>::new();
+    for path in files {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if let Some((stem, _)) = name.split_once("_hist_") {
+            pre_hist_stems.insert(stem);
+        }
+    }
+    // If both `<case>_hist_...` and `<case>_cdr_hist_...` exist, then `pre_hist_stems` contains
+    // both `<case>` and `<case>_cdr`. Picking `<case>` avoids misclassifying `<name>_cdr_hist_`!
+    pre_hist_stems
+        .iter()
+        .find_map(|stem| {
+            let base = stem.strip_suffix("_cdr")?;
+            pre_hist_stems.contains(base).then(|| base.to_owned())
+        })
+}
+
 fn history_streams(files: &[PathBuf]) -> Vec<Vec<PathBuf>> {
+    let flat_case = infer_flat_cdr_case_prefix(files);
     let mut streams = std::collections::BTreeMap::<&str, Vec<PathBuf>>::new();
     for path in files {
-        streams
-            .entry(history_stream_name(path))
-            .or_default()
-            .push(path.clone());
+        let name = history_stream_name_with_case(path, flat_case.as_deref());
+        streams.entry(name).or_default().push(path.clone());
     }
     let mut out = Vec::with_capacity(streams.len());
     if let Some(primary) = streams.remove("primary") {

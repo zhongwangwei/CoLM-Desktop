@@ -490,14 +490,22 @@ fn run() -> Result<()> {
     // `run_snow` 写终点续跑时要用终点日期判断历史窗口是否已经完整。
     let run_end = config.end;
     let mut cdr_history = match (&point_cdr_runtime, &outputs.history_directory) {
-        (Some(cdr_rt), Some(hist_dir)) => Some(colm_runtime::cdr_io::CdrHistoryAccumulator::new(
-            hist_dir.clone(),
-            outputs.history_stem.clone(),
-            &config,
-            cdr_rt.solute_indices,
-            cdr_rt.write_layered_diagnostics,
-            None,
-        )?),
+        (Some(cdr_rt), Some(hist_dir)) => {
+            let mut acc = colm_runtime::cdr_io::CdrHistoryAccumulator::new(
+                hist_dir.clone(),
+                outputs.history_stem.clone(),
+                &config,
+                cdr_rt.solute_indices,
+                cdr_rt.write_layered_diagnostics,
+                None,
+            )?;
+            let hist_win_path =
+                colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(&restarts.initial)?;
+            if let Some(snap) = colm_runtime::cdr_io::read_cdr_hist_window(&hist_win_path)? {
+                acc.restore_window(snap)?;
+            }
+            Some(acc)
+        }
         _ => None,
     };
     let mut runtime = PointRuntime::open(config)?;
@@ -2097,6 +2105,12 @@ fn run_spatial_segment(
                             cdr_state.air_temp_k = riv_data.air_temp_k;
                             cdr_state.atm_pco2_atm = riv_data.atm_pco2_atm;
                         }
+                    } else if loaded {
+                        bail!(
+                            "river restart {} already contains CDR material tracers, but required CDR river sidecar {} is missing",
+                            river_start.display(),
+                            cdr_river_sidecar.display()
+                        );
                     }
                 }
             }
@@ -2503,17 +2517,27 @@ fn run_spatial_segment(
         cdr_runtime.as_ref(),
         writes_history && spmd.is_none_or(|plan| plan.is_root()),
     ) {
-        (Some(cdr_rt), true) => Some(colm_runtime::cdr_io::CdrHistoryAccumulator::from_window_spec(
-            out.join("history"),
-            name.to_owned(),
-            &config.history_window(),
-            cdr_rt.solute_indices,
-            cdr_rt.write_layered_diagnostics,
-            runtime
-                .river()
-                .and_then(|r| r.cdr.as_ref())
-                .map(|c| &c.state),
-        )?),
+        (Some(cdr_rt), true) => {
+            let mut acc = colm_runtime::cdr_io::CdrHistoryAccumulator::from_window_spec(
+                out.join("history"),
+                name.to_owned(),
+                &config.history_window(),
+                cdr_rt.solute_indices,
+                cdr_rt.write_layered_diagnostics,
+                runtime
+                    .river()
+                    .and_then(|r| r.cdr.as_ref())
+                    .map(|c| &c.state),
+            )?;
+            if let Some(first_block) = block_files.first() {
+                let win_path =
+                    colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(&first_block.time)?;
+                if let Some(snap) = colm_runtime::cdr_io::read_cdr_hist_window(&win_path)? {
+                    acc.restore_window(snap)?;
+                }
+            }
+            Some(acc)
+        }
         _ => None,
     };
     let window_end = clock_style_end(config.end);
@@ -2558,6 +2582,16 @@ fn run_spatial_segment(
             } else {
                 None
             };
+            if let Some(cdr_hist) = spatial_cdr_history.as_mut() {
+                cdr_hist.push_step(
+                    step.clock.end_time,
+                    config.timestep_seconds,
+                    step.clock.is_spinup,
+                    &templates,
+                    states,
+                    river.and_then(|r| r.cdr.as_ref()).map(|c| &c.state),
+                )?;
+            }
             if let Some(snapshots) = &snapshots {
                 if step.clock.write_restart && normalized_day_end(step.clock.end_time) != end_time {
                     write_block_restarts(
@@ -2574,6 +2608,16 @@ fn run_spatial_segment(
                         material_cache,
                         empty_land_material,
                     )?;
+                    if let (Some(cdr_hist), Some(first_periodic)) =
+                        (spatial_cdr_history.as_ref(), periodic.first())
+                    {
+                        let p0 = first_periodic.path(step.clock.end_time);
+                        let win_path = colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(&p0)?;
+                        colm_runtime::cdr_io::write_cdr_hist_window(
+                            &win_path,
+                            cdr_hist.snapshot_window().as_ref(),
+                        )?;
+                    }
                     if let Some(river) = river {
                         if write_river_restart {
                             let label = date_label(normalized_day_end(step.clock.end_time));
@@ -2616,16 +2660,6 @@ fn run_spatial_segment(
                     }
                 }
             }
-            if let Some(cdr_hist) = spatial_cdr_history.as_mut() {
-                cdr_hist.push_step(
-                    step.clock.end_time,
-                    config.timestep_seconds,
-                    step.clock.is_spinup,
-                    &templates,
-                    states,
-                    river.and_then(|r| r.cdr.as_ref()).map(|c| &c.state),
-                )?;
-            }
             if step.clock.end_time == window_end {
                 last = snapshots;
             }
@@ -2666,6 +2700,13 @@ fn run_spatial_segment(
             .as_ref(),
         empty_land_material,
     )?;
+    if let (Some(cdr_hist), Some(first_written)) = (spatial_cdr_history.as_ref(), written.first()) {
+        let win_path = colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(first_written)?;
+        colm_runtime::cdr_io::write_cdr_hist_window(
+            &win_path,
+            cdr_hist.snapshot_window().as_ref(),
+        )?;
+    }
     if let Some(lateral) = runtime.catchment() {
         ensure!(
             segment.end == SegmentEnd::Run,
@@ -4856,10 +4897,12 @@ fn write_block_restarts(
             ));
         colm_runtime::river::restart::write_river_history(&base, summed)?;
     }
-    let write_block =
-        |((_, patches), files): (&(String, std::ops::Range<usize>), &RestartStateFiles),
-         periodic: &PeriodicRestarts|
-         -> Result<PathBuf> {
+    let cdr_meta = templates
+        .iter()
+        .find_map(|t| t.cdr.as_ref().map(|(rt, _)| rt.restart_metadata()));
+    let write_block = |((_, patches), files): (&(String, std::ops::Range<usize>), &RestartStateFiles),
+                       periodic: &PeriodicRestarts|
+     -> Result<PathBuf> {
             let path = periodic.path(end_time);
             write_evolved_restart(
                 &templates[patches.clone()],
@@ -4889,7 +4932,11 @@ fn write_block_restarts(
                 sidecar_materials(&templates[patches.clone()], &states[patches.clone()])?.as_ref(),
                 end_time,
             )?;
-            write_land_cdr_restart_if_active(&path, &states[patches.clone()])?;
+            write_land_cdr_restart_if_active(
+                &path,
+                &states[patches.clone()],
+                cdr_meta.as_ref(),
+            )?;
             Ok(path)
         };
     // 无限制并行写（每 rank 64 线程）实测比串行更慢；但每 rank 4 个写线程在
@@ -5396,6 +5443,9 @@ fn run_snow(
     let dt_s = templates
         .first()
         .map_or(1800.0, |template| template.physics.timestep_seconds);
+    let cdr_meta = templates
+        .iter()
+        .find_map(|t| t.cdr.as_ref().map(|(rt, _)| rt.restart_metadata()));
     let mut states: Vec<StandardLctSnowSoilState> = templates
         .iter()
         .map(StandardLctRestartTemplate::snow_state)
@@ -5422,6 +5472,16 @@ fn run_snow(
                 snapshot.diagnostics.carry_forward(&previous.diagnostics);
             }
         }
+        if let Some(cdr_hist) = cdr_history.as_deref_mut() {
+            cdr_hist.push_step(
+                step.clock.end_time,
+                dt_s,
+                step.clock.is_spinup,
+                templates,
+                states,
+                None,
+            )?;
+        }
         // `save_to_restart`（`CoLM.F90:664`）：每个 `DEF_WRST_FREQ` 周期末、以及预热期
         // 每年末写一次 `WRITE_TimeVariables`。窗口终点那一次由循环结束后的写出负责。
         if let Some(periodic) = periodic {
@@ -5436,21 +5496,18 @@ fn run_snow(
                         sidecar_materials(templates, states)?.as_ref(),
                         step.clock.end_time,
                     )?;
-                    write_land_cdr_restart_if_active(&path, states)?;
+                    write_land_cdr_restart_if_active(&path, states, cdr_meta.as_ref())?;
+                    if let Some(cdr_hist) = cdr_history.as_deref() {
+                        let win_path = colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(&path)?;
+                        colm_runtime::cdr_io::write_cdr_hist_window(
+                            &win_path,
+                            cdr_hist.snapshot_window().as_ref(),
+                        )?;
+                    }
                 }
             }
         }
         last = Some(snapshots);
-        if let Some(cdr_hist) = cdr_history.as_deref_mut() {
-            cdr_hist.push_step(
-                step.clock.end_time,
-                dt_s,
-                step.clock.is_spinup,
-                templates,
-                states,
-                None,
-            )?;
-        }
         Ok(())
     };
     let (steps, history_files) = match session {
@@ -5477,7 +5534,14 @@ fn run_snow(
         sidecar_materials(templates, &states)?.as_ref(),
         run_end,
     )?;
-    write_land_cdr_restart_if_active(restart_out, &states)?;
+    write_land_cdr_restart_if_active(restart_out, &states, cdr_meta.as_ref())?;
+    if let Some(cdr_hist) = cdr_history.as_deref() {
+        let win_path = colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(restart_out)?;
+        colm_runtime::cdr_io::write_cdr_hist_window(
+            &win_path,
+            cdr_hist.snapshot_window().as_ref(),
+        )?;
+    }
     Ok(RunSummary {
         steps,
         history_files,
@@ -5539,6 +5603,9 @@ fn attach_land_cdr(
             let sidecar = colm_runtime::cdr_io::cdr_restart_sidecar_path(path)?;
             if sidecar.is_file() {
                 let data = colm_runtime::cdr_io::read_cdr_restart(&sidecar)?;
+                if let Some(meta) = &data.meta {
+                    cdr_runtime.validate_restart_meta(meta)?;
+                }
                 if let Some(land) = &data.land {
                     ensure!(
                         land.len() == templates.len(),
@@ -5548,7 +5615,20 @@ fn attach_land_cdr(
                         templates.len()
                     );
                 }
+                if !seed_aqueous_pools && data.land.is_none() {
+                    bail!(
+                        "CDR sidecar {} has no land ERW state even though restart {} carries CDR aqueous tracers",
+                        sidecar.display(),
+                        path.display()
+                    );
+                }
                 data.land
+            } else if !seed_aqueous_pools {
+                bail!(
+                    "restart {} already contains CDR aqueous tracers, but required CDR sidecar {} is missing",
+                    path.display(),
+                    sidecar.display()
+                );
             } else {
                 None
             }
@@ -5556,6 +5636,10 @@ fn attach_land_cdr(
         None => None,
     };
 
+    let expected_bins = cdr_runtime
+        .minerals
+        .len()
+        .saturating_mul(cdr_runtime.psd_template.len());
     templates
         .into_iter()
         .enumerate()
@@ -5572,14 +5656,29 @@ fn attach_land_cdr(
                 .and_then(|patches| patches.get_mut(idx))
                 .and_then(Option::take)
             {
-                Some(restored) => restored,
-                None => colm_runtime::cdr::init_patch_cdr_and_seed_material(
-                    cdr_runtime,
-                    &template,
-                    &mut mat_state,
-                    atm_pco2_atm,
-                    seed_aqueous_pools,
-                )?,
+                Some(restored) => {
+                    for (j, layer) in restored.layers.iter().enumerate() {
+                        ensure!(
+                            layer.bins.len() == expected_bins,
+                            "CDR sidecar patch {idx} layer {j} has {} PSD bins, expected {expected_bins}",
+                            layer.bins.len()
+                        );
+                    }
+                    restored
+                }
+                None => {
+                    ensure!(
+                        seed_aqueous_pools,
+                        "CDR sidecar omitted soil patch {idx} even though restart holds evolved CDR tracers"
+                    );
+                    colm_runtime::cdr::init_patch_cdr_and_seed_material(
+                        cdr_runtime,
+                        &template,
+                        &mut mat_state,
+                        atm_pco2_atm,
+                        seed_aqueous_pools,
+                    )?
+                }
             };
             template.material = Some((mat_rt, mat_state));
             template.with_cdr(std::sync::Arc::clone(cdr_runtime), erw_state)
@@ -5590,6 +5689,7 @@ fn attach_land_cdr(
 fn write_land_cdr_restart_if_active(
     restart_path: &Path,
     states: &[StandardLctSnowSoilState],
+    meta: Option<&colm_runtime::cdr_io::CdrRestartMeta>,
 ) -> Result<()> {
     if !states.iter().any(|state| state.cdr.is_some()) {
         return Ok(());
@@ -5599,7 +5699,7 @@ fn write_land_cdr_restart_if_active(
         .map(|state| state.cdr.as_deref().cloned())
         .collect();
     let sidecar = colm_runtime::cdr_io::cdr_restart_sidecar_path(restart_path)?;
-    colm_runtime::cdr_io::write_cdr_restart(&sidecar, Some(&land), None)
+    colm_runtime::cdr_io::write_cdr_restart(&sidecar, Some(&land), None, meta)
 }
 
 fn write_river_cdr_restart_if_active(
@@ -5615,7 +5715,7 @@ fn write_river_cdr_restart_if_active(
         air_temp_k: cdr.air_temp_k.clone(),
         atm_pco2_atm: cdr.atm_pco2_atm,
     };
-    colm_runtime::cdr_io::write_cdr_restart(&sidecar, None, Some(&riv_restart))
+    colm_runtime::cdr_io::write_cdr_restart(&sidecar, None, Some(&riv_restart), None)
 }
 
 fn resolve_cdr_config(

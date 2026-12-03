@@ -13,11 +13,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, ensure, Context, Result};
 use colm_core::bgc_state::BgcState;
 use colm_core::cdr::{
-    build_default_psd, soil_step, solve_soil_pco2_profile, ApplicationMode, AqueousLayerPools,
-    BgcCdrConfig, BufferMode, CdrConfig, ErwApplicationConfig, ErwFeedstockConfig, ErwPatchState,
-    ErwSoilConfig, ErwStepFluxes, MineralSpec, RiverBackgroundMode, RiverCdrConfig,
-    SoilColumnForcing, SoilLayerForcing, SoilTextureClass, WettingMode, CDR_SOLUTE_NAMES,
-    SOIL_LAYERS,
+    build_default_psd, parse_psd_csv_str, soil_step, solve_soil_pco2_profile, ApplicationMode,
+    AqueousLayerPools, BgcCdrConfig, BufferMode, CdrConfig, ErwApplicationConfig,
+    ErwFeedstockConfig, ErwPatchState, ErwSoilConfig, ErwStepFluxes, MineralSpec,
+    RiverBackgroundMode, RiverCdrConfig, SoilColumnForcing, SoilLayerForcing, SoilTextureClass,
+    WettingMode, CDR_SOLUTE_NAMES, SOIL_LAYERS,
 };
 use colm_core::material::{soisno_slot, PatchMaterialState};
 use colm_core::{LandCoverScheme, SoilField, StandardLctSnowSoilState};
@@ -45,7 +45,7 @@ struct CdrHeaderToml {
 impl Default for CdrHeaderToml {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             pathways: vec!["erw".to_owned()],
         }
     }
@@ -78,7 +78,9 @@ impl Default for ErwFeedstockToml {
     fn default() -> Self {
         let d = ErwFeedstockConfig::default();
         Self {
-            preset: d.preset,
+            // Leave unset here so specifying only `mineral_fractions` does not collide with
+            // the default preset; `parse_cdr_toml` supplies the default preset only if both are empty.
+            preset: None,
             mineral_fractions: BTreeMap::new(),
             psd_csv: None,
             p80_um: d.p80_um,
@@ -368,12 +370,15 @@ pub fn parse_cdr_toml(source: &str, base_dir: Option<&Path>, path: PathBuf) -> R
         .mineral_fractions
         .into_iter()
         .collect();
-    let preset = parsed.erw.feedstock.preset.map(|raw| {
+    let mut preset = parsed.erw.feedstock.preset.map(|raw| {
         raw.trim()
             .strip_prefix("preset:")
             .unwrap_or(raw.trim())
             .to_owned()
     });
+    if preset.is_none() && mineral_fractions.is_empty() {
+        preset = ErwFeedstockConfig::default().preset;
+    }
     let (app_mode, continuous_application) =
         parse_application_mode(&parsed.erw.application.mode)?;
 
@@ -513,60 +518,7 @@ pub fn load_cdr_config(path: &Path) -> Result<LoadedCdrConfig> {
 pub fn parse_psd_csv(path: &Path) -> Result<Vec<(f64, f64)>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let mut is_radius_m = false;
-    let mut bins = Vec::new();
-    for (line_no, raw_line) in text.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let cols: Vec<&str> = line.split(',').map(str::trim).collect();
-        ensure!(
-            cols.len() >= 2,
-            "{}:{}: expected at least 2 CSV columns, got {}",
-            path.display(),
-            line_no + 1,
-            cols.len()
-        );
-        if let (Ok(first), Ok(frac)) = (cols[0].parse::<f64>(), cols[1].parse::<f64>()) {
-            ensure!(
-                first.is_finite() && first > 0.0,
-                "{}:{}: particle size must be positive finite, got {first}",
-                path.display(),
-                line_no + 1
-            );
-            ensure!(
-                frac.is_finite() && frac >= 0.0,
-                "{}:{}: mass fraction must be non-negative finite, got {frac}",
-                path.display(),
-                line_no + 1
-            );
-            let radius_m = if is_radius_m { first } else { 0.5e-6 * first };
-            if frac > 0.0 {
-                bins.push((radius_m, frac));
-            }
-        } else if line_no == 0 || bins.is_empty() {
-            let h0 = cols[0].to_ascii_lowercase();
-            is_radius_m = h0.contains("radius");
-        } else {
-            bail!(
-                "{}:{}: cannot parse numeric PSD row {raw_line:?}",
-                path.display(),
-                line_no + 1
-            );
-        }
-    }
-    ensure!(
-        !bins.is_empty(),
-        "{}: PSD CSV contained no positive-weight bins",
-        path.display()
-    );
-    let total: f64 = bins.iter().map(|(_, w)| *w).sum();
-    ensure!(total > 0.0, "{}: PSD CSV total mass fraction must be > 0", path.display());
-    for (_, w) in &mut bins {
-        *w /= total;
-    }
-    Ok(bins)
+    parse_psd_csv_str(&text, &path.display().to_string())
 }
 
 /// Shared runtime configuration for all soil patches using CDR/ERW.
@@ -622,6 +574,65 @@ impl CdrRuntime {
             app_map,
             river_background_file: loaded.river_background_file.clone(),
         })
+    }
+
+    /// Build ordered mineralogy & PSD signature persisted alongside CDR land restarts.
+    pub fn restart_metadata(&self) -> crate::cdr_io::CdrRestartMeta {
+        crate::cdr_io::CdrRestartMeta {
+            mineral_names: self
+                .minerals
+                .iter()
+                .map(|(spec, _)| spec.name.clone())
+                .collect(),
+            n_bins: self.psd_template.len(),
+            psd_radii_m: self.psd_template.iter().map(|&(r, _)| r).collect(),
+            psd_fractions: self.psd_template.iter().map(|&(_, f)| f).collect(),
+        }
+    }
+
+    /// Verify that a loaded CDR restart sidecar matches this run's feedstock mineralogy & PSD bins.
+    pub fn validate_restart_meta(&self, meta: &crate::cdr_io::CdrRestartMeta) -> Result<()> {
+        let expected = self.restart_metadata();
+        ensure!(
+            meta.mineral_names == expected.mineral_names,
+            "CDR restart feedstock mineralogy {:?} does not match current configuration {:?}",
+            meta.mineral_names,
+            expected.mineral_names
+        );
+        ensure!(
+            meta.n_bins == expected.n_bins,
+            "CDR restart PSD bin count {} does not match current configuration {}",
+            meta.n_bins,
+            expected.n_bins
+        );
+        ensure!(
+            meta.psd_radii_m.len() == expected.psd_radii_m.len()
+                && meta.psd_fractions.len() == expected.psd_fractions.len(),
+            "CDR restart PSD template length mismatch"
+        );
+        for (i, (&got_r, &exp_r)) in meta
+            .psd_radii_m
+            .iter()
+            .zip(&expected.psd_radii_m)
+            .enumerate()
+        {
+            ensure!(
+                (got_r - exp_r).abs() <= 1.0e-12 * exp_r.abs().max(1.0),
+                "CDR restart PSD bin {i} radius {got_r} m does not match current {exp_r} m"
+            );
+        }
+        for (i, (&got_f, &exp_f)) in meta
+            .psd_fractions
+            .iter()
+            .zip(&expected.psd_fractions)
+            .enumerate()
+        {
+            ensure!(
+                (got_f - exp_f).abs() <= 1.0e-12,
+                "CDR restart PSD bin {i} mass fraction {got_f} does not match current {exp_f}"
+            );
+        }
+        Ok(())
     }
 
     /// Rock feedstock dose (`kg m-2`) to apply on the current timestep.

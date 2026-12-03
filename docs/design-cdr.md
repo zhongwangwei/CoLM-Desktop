@@ -757,7 +757,7 @@ write_layered_diagnostics = true
 
 参照 [fingerprint.rs](file:///Users/zhongwangwei/.gemini/antigravity/worktrees/CoLM-Desktop/carbon_cdr_branch/crates/colm-cli/src/fingerprint.rs#L215-L242) 的 `hybrid.toml` 处理方式：
 1. **引擎拦截**：`colm-cli` 检测到算例目录存在 `cdr.toml` 且配置生效时，若用户指定 `--engine fortran`，立即报错退出（禁止静默忽略）；运行 Rust 引擎时传入 `--cdr <path/to/cdr.toml>`。
-2. **指纹作用域**：`cdr.toml` 本身文本及其引用的所有外部文件（`psd_csv`、`application_map`、`soil_ph_map`、`cec_map`、`river_bg_map`）的 SHA-256 合并写入 `colm` 阶段指纹 `inputs.insert("cdr (cdr.toml)", hash)`；`mksrfdata` 与 `mkinidata` 阶段指纹保持不变，修改岩石配方或撒施计划只需重跑 `colm` 主循环。
+2. **指纹作用域**：`cdr.toml` 本身文本（显式启用时）及其引用的外部输入（`psd_csv`、`application_map_file`、`soil_ph_file`、`cec_file`、`background_file`、`soilgrids_dir`）均纳入 `colm` 阶段指纹 `inputs.insert("cdr (cdr.toml)", hash)` 与文件清单：$\le 64\text{ MiB}$ 的单文件（及目录瓦片总数 $\le 64$ 时的内部瓦片）计算完整内容 SHA-256，超大栅格文件与大型目录树采用抽样内容与清单指纹；`mksrfdata` 与 `mkinidata` 阶段指纹保持不变，修改岩石配方或撒施计划只需重跑 `colm` 主循环。
 
 ---
 

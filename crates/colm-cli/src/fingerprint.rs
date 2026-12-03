@@ -259,7 +259,7 @@ pub fn compute(stage: &str, case_nml: &Path, kernel: &str) -> Result<Fingerprint
             }
         }
         // Carbon Dioxide Removal (`cdr.toml`)：仅在 `[cdr].enabled = true` 时纳入 `colm` 段指纹，
-        // 连同引用的外部文件（`psd_file`、`soil_ph_file`、`cec_file`、`background_file`）；
+        // 连同引用的外部文件（`psd_csv`、`soil_ph_file`、`cec_file`、`application_map_file`、`background_file`、`soilgrids_dir`）；
         // 关闭或缺少 `cdr.toml` 时完全不记（现有算例与前处理阶段指纹不变）。
         if let Some(cdr_path) = active_cdr_config(case_dir)? {
             let cdr_bytes = std::fs::read(&cdr_path)
@@ -271,24 +271,7 @@ pub fn compute(stage: &str, case_nml: &Path, kernel: &str) -> Result<Fingerprint
                 if excluded.contains(&ext_path) {
                     continue;
                 }
-                let is_large = ext_path.is_dir() || is_large_data(&ext_path);
-                let kind = if is_large {
-                    FileKind::LargeData
-                } else {
-                    FileKind::SmallConfig
-                };
-                record_file(&mut files, ext_path.clone(), kind);
-                let val = if is_large {
-                    std::fs::metadata(&ext_path).map_or_else(
-                        |error| format!("missing:{:?}", error.kind()),
-                        |meta| metadata_signature(&meta),
-                    )
-                } else {
-                    std::fs::read(&ext_path).map_or_else(
-                        |error| format!("error: {error}"),
-                        |bytes| colm_hybrid::sha256_hex(&bytes),
-                    )
-                };
+                let val = cdr_external_identity(&ext_path, &mut files);
                 inputs.insert(format!("cdr file ({key})"), val);
             }
         }
@@ -325,6 +308,64 @@ fn is_material_param_field(field: &str) -> bool {
     colm_namelist::material::PARAM_FILE_FIELDS
         .iter()
         .any(|name| field.eq_ignore_ascii_case(name))
+}
+
+const CDR_FULL_HASH_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
+const CDR_DIR_TILE_HASH_LIMIT: usize = 64;
+
+fn cdr_external_identity(path: &Path, files: &mut BTreeMap<String, String>) -> String {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let meta = match std::fs::metadata(&canonical) {
+        Ok(m) => m,
+        Err(error) => {
+            record_file(files, canonical, FileKind::SmallConfig);
+            return format!("missing:{:?}", error.kind());
+        }
+    };
+    if meta.is_dir() {
+        record_file(files, canonical.clone(), FileKind::LargeData);
+        if let Ok(read_dir) = std::fs::read_dir(&canonical) {
+            let mut children: Vec<PathBuf> = read_dir
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_file())
+                .collect();
+            children.sort();
+            if children.len() <= CDR_DIR_TILE_HASH_LIMIT {
+                let mut hasher = Sha256::new();
+                for child in &children {
+                    let rel = child
+                        .strip_prefix(&canonical)
+                        .unwrap_or(child)
+                        .to_string_lossy();
+                    hasher.update(rel.as_bytes());
+                    hasher.update(b"\0");
+                    let child_id = if std::fs::metadata(child)
+                        .is_ok_and(|m| m.len() <= CDR_FULL_HASH_LIMIT_BYTES)
+                    {
+                        sha256_file(child)
+                            .map(|h| format!("sha256:{h}"))
+                            .unwrap_or_else(|e| format!("err:{e}"))
+                    } else {
+                        input_identity(child).unwrap_or_else(|e| format!("err:{e}"))
+                    };
+                    hasher.update(child_id.as_bytes());
+                    hasher.update(b"\n");
+                }
+                return format!("cdr-dir-sha256:{:x}", hasher.finalize());
+            }
+        }
+        return directory_fingerprint(&canonical)
+            .map(|h| format!("dir-sha256:{h}"))
+            .unwrap_or_else(|error| format!("unreadable-dir:{:?}", error.kind()));
+    }
+    if meta.is_file() && meta.len() <= CDR_FULL_HASH_LIMIT_BYTES {
+        record_file(files, canonical.clone(), FileKind::SmallConfig);
+        return sha256_file(&canonical)
+            .map(|h| format!("sha256:{h}"))
+            .unwrap_or_else(|error| format!("error: {error}"));
+    }
+    record_file(files, canonical.clone(), FileKind::LargeData);
+    input_identity(&canonical).unwrap_or_else(|error| format!("error: {error}"))
 }
 
 fn active_cdr_config(case_dir: &Path) -> Result<Option<PathBuf>> {

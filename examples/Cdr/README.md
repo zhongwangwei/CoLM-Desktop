@@ -5,7 +5,7 @@ This directory contains a paired **Single-Point Cropland Field Experiment** (`Co
 ## 1. Paired Single-Point Field Experiment (`US-Ne3`)
 
 - **`us_ne3_erw_cdr.toml`**: Annual 50 t/ha/yr `Blue_Ridge_2_CaCO3` application (0–20 cm tillage on DOY 125) with measured PSD (`energy_farm_psd.csv`), `cropland_only = true`, initial soil pH = 6.1, and full BGC N-cycle + SOC/MAOM coupling.
-- **`us_ne3_control_cdr.toml`**: Identical case configuration with `[cdr] enabled = false` (or use **Clone as Control** in GUI / `colm-cli cdr-clone-control`).
+- **`us_ne3_control_cdr.toml`**: Identical chemistry, BGC coupling, and `_cdr_hist_` diagnostics with `rate_t_ha = 0.0` (zero rock applied) for exact `ERW − Control` subtraction (also produced by **Clone as Control** in GUI / `colm-cli cdr-clone-control`).
 
 ### CLI Quick Start
 1. Place `us_ne3_erw_cdr.toml` as `cdr.toml` (and `energy_farm_psd.csv`) inside your US-Ne3 case directory.

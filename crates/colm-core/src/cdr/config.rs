@@ -789,6 +789,69 @@ pub fn build_default_psd(p80_um: f64, n_bins: usize) -> Result<Vec<(f64, f64)>> 
     Ok(bins)
 }
 
+/// Parse 2-column PSD CSV text (`diameter_um,mass_fraction` or `radius_m,mass_fraction`)
+/// and normalize bin mass fractions to sum to `1.0`.
+pub fn parse_psd_csv_str(text: &str, source_label: &str) -> Result<Vec<(f64, f64)>> {
+    let mut is_radius_m = false;
+    let mut bins = Vec::new();
+    for (line_no, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split(',').map(str::trim).collect();
+        ensure!(
+            cols.len() >= 2,
+            "{}:{}: expected at least 2 CSV columns, got {}",
+            source_label,
+            line_no + 1,
+            cols.len()
+        );
+        if let (Ok(first), Ok(frac)) = (cols[0].parse::<f64>(), cols[1].parse::<f64>()) {
+            ensure!(
+                first.is_finite() && first > 0.0,
+                "{}:{}: particle size must be positive finite, got {first}",
+                source_label,
+                line_no + 1
+            );
+            ensure!(
+                frac.is_finite() && frac >= 0.0,
+                "{}:{}: mass fraction must be non-negative finite, got {frac}",
+                source_label,
+                line_no + 1
+            );
+            let radius_m = if is_radius_m { first } else { 0.5e-6 * first };
+            if frac > 0.0 {
+                bins.push((radius_m, frac));
+            }
+        } else if line_no == 0 || bins.is_empty() {
+            let h0 = cols[0].to_ascii_lowercase();
+            is_radius_m = h0.contains("radius");
+        } else {
+            bail!(
+                "{}:{}: cannot parse numeric PSD row {raw_line:?}",
+                source_label,
+                line_no + 1
+            );
+        }
+    }
+    ensure!(
+        !bins.is_empty(),
+        "{}: PSD CSV contained no positive-weight bins",
+        source_label
+    );
+    let total: f64 = bins.iter().map(|(_, w)| *w).sum();
+    ensure!(
+        total > 0.0,
+        "{}: PSD CSV total mass fraction must be > 0",
+        source_label
+    );
+    for (_, w) in &mut bins {
+        *w /= total;
+    }
+    Ok(bins)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ErwFeedstockConfig {
     pub preset: Option<String>,
@@ -980,6 +1043,20 @@ pub struct CdrConfig {
 impl CdrConfig {
     /// Resolve feedstock mineralogy to validated, normalized `(MineralSpec, fraction)` pairs.
     pub fn resolve_minerals(&self) -> Result<Vec<(MineralSpec, f64)>> {
+        let has_preset = self
+            .feedstock
+            .preset
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+        let has_custom = self
+            .feedstock
+            .mineral_fractions
+            .iter()
+            .any(|(_, f)| *f > 0.0);
+        ensure!(
+            !(has_preset && has_custom),
+            "erw.feedstock.preset and erw.feedstock.mineral_fractions are mutually exclusive; specify only one"
+        );
         if !self.feedstock.mineral_fractions.is_empty() {
             let borrowed: Vec<(&str, f64)> = self
                 .feedstock
@@ -998,6 +1075,10 @@ impl CdrConfig {
     /// Validate all numerical parameters and cross-field constraints.
     pub fn validate(&self) -> Result<()> {
         let _ = self.resolve_minerals()?;
+        ensure!(
+            !self.soil.enable_crop_organic_acid,
+            "erw.soil.enable_crop_organic_acid is not yet implemented in the soil reaction kernel; set it to false"
+        );
         let _ = build_default_psd(self.feedstock.p80_um, self.feedstock.n_bins)?;
         ensure!(
             self.feedstock.fractal_dim >= 0.0 && self.feedstock.fractal_dim < 1.0,
@@ -1167,8 +1248,23 @@ mod tests {
         assert!(cfg.validate().is_err());
 
         cfg.feedstock.fractal_dim = 0.33;
+        cfg.feedstock.mineral_fractions = vec![("Albite".to_string(), 1.0)];
+        assert!(cfg.validate().is_err(), "preset + mineral_fractions must conflict");
+
+        cfg.feedstock.preset = None;
+        assert!(cfg.validate().is_ok());
+
         cfg.feedstock.mineral_fractions = vec![("UnknownRock".to_string(), 1.0)];
         assert!(cfg.validate().is_err());
+
+        cfg.feedstock.preset = Some("Blue_Ridge_2_CaCO3".to_string());
+        cfg.feedstock.mineral_fractions.clear();
+        cfg.soil.enable_crop_organic_acid = true;
+        assert!(cfg.validate().is_err(), "unimplemented enable_crop_organic_acid must be rejected");
+        cfg.soil.enable_crop_organic_acid = false;
+
+        assert!(parse_psd_csv_str("diameter_um,mass_fraction\n10,0.2\n50,0.8\n", "ok.csv").is_ok());
+        assert!(parse_psd_csv_str("diameter_um,mass_fraction\n10,0.2\nbad,0.8\n", "bad.csv").is_err());
 
         let mut bad_min = find_mineral("Albite").unwrap();
         bad_min.n_base = 0.572;

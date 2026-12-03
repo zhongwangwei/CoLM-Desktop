@@ -1694,3 +1694,41 @@ fn cdr_history_files_isolate_into_cdr_stream_without_breaking_primary() {
     let cdr_series = super::read_series_window(&cdr_files, &["CDR_SOIL_PH_PW"], &unix, None, None).unwrap();
     assert_eq!(cdr_series.vars["CDR_SOIL_PH_PW"], vec![6.1, 6.2, 6.3, 6.4]);
 }
+
+#[test]
+fn case_names_ending_in_cdr_do_not_confuse_primary_and_cdr_history_streams() {
+    let root = tmp("cdr-suffix-case").join("demo_cdr").join("history");
+    std::fs::create_dir_all(&root).unwrap();
+    let minutes = vec![56_802_240.0, 56_803_680.0];
+
+    {
+        let mut file = netcdf::create(root.join("demo_cdr_hist_2024-01.nc")).unwrap();
+        file.add_dimension("time", minutes.len()).unwrap();
+        file.add_dimension("patch", 1).unwrap();
+        file.add_variable::<f64>("time", &["time"]).unwrap().put_values(&minutes, ..).unwrap();
+        file.add_variable::<f64>("f_fsena", &["time", "patch"]).unwrap().put_values(&[10.0, 20.0], ..).unwrap();
+    }
+    {
+        let mut file = netcdf::create(root.join("demo_cdr_cdr_hist_2024-01.nc")).unwrap();
+        file.add_dimension("time", minutes.len()).unwrap();
+        file.add_dimension("patch", 1).unwrap();
+        file.add_variable::<f64>("time", &["time"]).unwrap().put_values(&minutes, ..).unwrap();
+        file.add_variable::<f64>("CDR_NET_SOIL_CO2", &["time", "patch"]).unwrap().put_values(&[1e-6, 2e-6], ..).unwrap();
+    }
+
+    let files = super::history_files(root.parent().unwrap()).unwrap();
+    let streams = super::history_streams(&files);
+    assert_eq!(streams.len(), 2);
+    assert_eq!(super::history_stream_name(&files[0]), "cdr");
+    assert_eq!(super::history_stream_name(&files[1]), "primary");
+
+    let primary = super::primary_history_files(&files);
+    assert_eq!(primary.len(), 1);
+    assert!(primary[0].file_name().unwrap().to_str().unwrap() == "demo_cdr_hist_2024-01.nc");
+
+    let unix = colm_hist::time::unix_seconds(&minutes);
+    let s_main = super::read_series_window(&files, &["f_fsena"], &unix, None, None).unwrap();
+    assert_eq!(s_main.vars["f_fsena"], vec![10.0, 20.0]);
+    let s_cdr = super::read_series_window(&files, &["CDR_NET_SOIL_CO2"], &unix, None, None).unwrap();
+    assert_eq!(s_cdr.vars["CDR_NET_SOIL_CO2"], vec![1e-6, 2e-6]);
+}

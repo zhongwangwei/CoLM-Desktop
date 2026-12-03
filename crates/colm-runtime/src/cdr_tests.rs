@@ -1305,6 +1305,7 @@ fn p4_cdr_restart_sidecar_roundtrip_is_bitwise_identical() {
             cdr_soil_cum_mol_m2: 8.765432109876543,
             baseline_soil_ph_pw: [5.4; SOIL_LAYERS],
             baseline_divalent_mol_l: [1.2e-3; SOIL_LAYERS],
+            baseline_aq_conc_mol_l: [1.0e-4, 5.0e-5, 2.0e-5, 0.0, 2.5e-4, 1.0e-5],
             last_bgc_diag: diag,
             last_fluxes: ErwStepFluxes {
                 dissolution_kg_m2_s: 1.23e-8,
@@ -1343,12 +1344,19 @@ fn p4_cdr_restart_sidecar_roundtrip_is_bitwise_identical() {
         atm_pco2_atm: 418.2e-6,
     };
 
-    write_cdr_restart(&land_sidecar, Some(&land_expected), None).unwrap();
+    let meta = crate::cdr_io::CdrRestartMeta {
+        mineral_names: vec!["Labradorite".into(), "Olivine".into()],
+        n_bins: 2,
+        psd_radii_m: vec![1.0e-5, 4.5e-5],
+        psd_fractions: vec![0.25, 0.75],
+    };
+    write_cdr_restart(&land_sidecar, Some(&land_expected), None, Some(&meta)).unwrap();
     let land_read = read_cdr_restart(&land_sidecar).unwrap();
     assert_eq!(land_read.land.as_ref(), Some(&land_expected));
+    assert_eq!(land_read.meta.as_ref(), Some(&meta));
     assert!(land_read.river.is_none());
 
-    write_cdr_restart(&riv_sidecar, None, Some(&river_expected)).unwrap();
+    write_cdr_restart(&riv_sidecar, None, Some(&river_expected), None).unwrap();
     let riv_read = read_cdr_restart(&riv_sidecar).unwrap();
     assert!(riv_read.land.is_none());
     assert_eq!(riv_read.river.as_ref(), Some(&river_expected));
@@ -1423,6 +1431,7 @@ fn p4_cdr_history_companion_writes_all_spec_variables() {
         cdr_soil_cum_mol_m2: 1.0,
         baseline_soil_ph_pw: [5.5; SOIL_LAYERS],
         baseline_divalent_mol_l: [1.0e-3; SOIL_LAYERS],
+        baseline_aq_conc_mol_l: [0.0; 6],
         last_bgc_diag: BgcCdrDiagnostics {
             f_nox_vr: vec![2.0e-7; SOIL_LAYERS],
             nh3_volat_frac_vr: vec![0.04; SOIL_LAYERS],
@@ -2010,11 +2019,13 @@ fn p5_single_point_field_control_vs_erw_experiment() {
     let loaded_erw = load_cdr_config(&erw_toml_path).unwrap();
     let loaded_ctrl = load_cdr_config(&ctrl_toml_path).unwrap();
     assert!(loaded_erw.config.enabled);
-    assert!(!loaded_ctrl.config.enabled);
+    assert!(loaded_ctrl.config.enabled);
+    assert_eq!(loaded_ctrl.config.application.rate_t_ha, 0.0);
 
     let mut set_erw = MaterialSet::default();
     let idx = set_erw.append_cdr_solutes().unwrap();
     let rt_erw = CdrRuntime::from_loaded(&loaded_erw, idx).unwrap();
+    let rt_ctrl = CdrRuntime::from_loaded(&loaded_ctrl, idx).unwrap();
 
     let mut sim_erw = CoupledColumnSim::new(rt_erw.config.clone(), 1200.0, 40.0);
     sim_erw.psd = rt_erw.psd_template.clone();
@@ -2022,8 +2033,8 @@ fn p5_single_point_field_control_vs_erw_experiment() {
     pure_cfg.feedstock.preset = Some("Blue_Ridge_2".to_owned());
     let mut sim_pure = CoupledColumnSim::new(pure_cfg, 1200.0, 40.0);
     sim_pure.psd = rt_erw.psd_template.clone();
-    let mut sim_ctrl = CoupledColumnSim::new(rt_erw.config.clone(), 1200.0, 40.0);
-    sim_ctrl.psd = rt_erw.psd_template.clone();
+    let mut sim_ctrl = CoupledColumnSim::new(rt_ctrl.config.clone(), 1200.0, 40.0);
+    sim_ctrl.psd = rt_ctrl.psd_template.clone();
 
     let f_nit_yr_avg = (10.0 / 0.2892) / (365.0 * 86_400.0);
     for year in [2021_i32, 2022_i32, 2023_i32] {
@@ -2040,9 +2051,14 @@ fn p5_single_point_field_control_vs_erw_experiment() {
                 1800.0,
                 sim_erw.erw.applied_rock_cum_kg_m2,
             );
+            let ctrl_apply = rt_ctrl.rock_application_kg_m2(
+                [year, doy, 1800],
+                1800.0,
+                sim_ctrl.erw.applied_rock_cum_kg_m2,
+            );
             let _ = sim_erw.step(86_400.0, temp_k, 2.74, f_nit, rock_apply);
             let _ = sim_pure.step(86_400.0, temp_k, 2.74, f_nit, rock_apply);
-            let _ = sim_ctrl.step(86_400.0, temp_k, 2.74, f_nit, 0.0);
+            let _ = sim_ctrl.step(86_400.0, temp_k, 2.74, f_nit, ctrl_apply);
         }
     }
 
@@ -2090,5 +2106,192 @@ background_file = "~/.colm-desktop/cdr-data/glorich_river_bg_0p5deg.nc"
         assert_eq!(loaded.soil_ph_file.as_ref(), Some(&expected_soil));
         assert_eq!(loaded.river_background_file.as_ref(), Some(&expected_riv));
     }
+}
+
+#[test]
+fn cdr_toml_omitting_enabled_defaults_to_disabled() {
+    let no_enabled = "[cdr]\npathways = [\"erw\"]\n";
+    let loaded = parse_cdr_toml(no_enabled, None, PathBuf::from("cdr.toml")).unwrap();
+    assert!(!loaded.config.enabled);
+}
+
+#[test]
+fn cdr_restart_metadata_rejects_mineral_or_bin_mismatch() {
+    let mut set = MaterialSet::default();
+    let idx = set.append_cdr_solutes().unwrap();
+    let toml_a = r#"
+[cdr]
+enabled = true
+[erw.feedstock]
+mineral_fractions = { Labradorite = 0.5, Olivine = 0.5 }
+n_bins = 6
+"#;
+    let toml_b = r#"
+[cdr]
+enabled = true
+[erw.feedstock]
+mineral_fractions = { Wollastonite = 0.5, Calcite = 0.5 }
+n_bins = 6
+"#;
+    let toml_c = r#"
+[cdr]
+enabled = true
+[erw.feedstock]
+mineral_fractions = { Labradorite = 0.5, Olivine = 0.5 }
+n_bins = 8
+"#;
+    let rt_a = CdrRuntime::from_loaded(&parse_cdr_toml(toml_a, None, PathBuf::from("a.toml")).unwrap(), idx).unwrap();
+    let rt_b = CdrRuntime::from_loaded(&parse_cdr_toml(toml_b, None, PathBuf::from("b.toml")).unwrap(), idx).unwrap();
+    let rt_c = CdrRuntime::from_loaded(&parse_cdr_toml(toml_c, None, PathBuf::from("c.toml")).unwrap(), idx).unwrap();
+
+    let meta_a = rt_a.restart_metadata();
+    assert!(rt_a.validate_restart_meta(&meta_a).is_ok());
+    assert!(rt_b.validate_restart_meta(&meta_a).is_err(), "swapped 2-mineral feedstock must fail validation");
+    assert!(rt_c.validate_restart_meta(&meta_a).is_err(), "changed bin count must fail validation");
+}
+
+#[test]
+fn cdr_history_resumes_within_same_month_and_tracks_exact_interval_seconds() {
+    use crate::cdr_io::{
+        cdr_history_path, read_cdr_hist_window, write_cdr_hist_window, CdrHistoryAccumulator,
+        CdrPatchHistorySnapshot,
+    };
+    use colm_core::cdr::{BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState, SOIL_LAYERS};
+    use colm_core::CalendarTime;
+    use colm_hist::schedule::ScheduledRecord;
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_cdr_same_month_resume_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let out_dir = tmp_dir.join("hist");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let win_sidecar = tmp_dir.join("case_cdr_hist_restart_2025-01-01-03600.nc");
+
+    let mut erw = ErwPatchState {
+        layers: (0..SOIL_LAYERS)
+            .map(|_| ErwLayerState {
+                soil_ph_pw: 6.2,
+                soil_ph_lab: 6.0,
+                pco2_atm: 0.004,
+                cec_molc_m2: 10.0,
+                appelo_alpha: 3.4,
+                exch_ca_molc_m2: 5.0,
+                exch_mg_molc_m2: 1.5,
+                exch_nak_molc_m2: 0.5,
+                exch_al_molc_m2: 0.1,
+                exch_h_molc_m2: 2.9,
+                soil_sic_mol_m2: 0.0,
+                soil_amsi_mol_m2: 0.0,
+                beerling_ta_offset_mol_l: 0.0,
+                bins: vec![PsdBinState::default()],
+            })
+            .collect(),
+        applied_rock_cum_kg_m2: 4.0,
+        dissolved_rock_cum_kg_m2: 0.1,
+        cdr_soil_cum_mol_m2: 0.2,
+        baseline_soil_ph_pw: [6.0; SOIL_LAYERS],
+        baseline_divalent_mol_l: [1.0e-3; SOIL_LAYERS],
+        baseline_aq_conc_mol_l: [0.0; 6],
+        last_bgc_diag: BgcCdrDiagnostics::new(SOIL_LAYERS),
+        last_fluxes: ErwStepFluxes {
+            dissolution_kg_m2_s: 1.0e-7,
+            cdr_soil_mol_m2_s: 2.0e-7,
+            ..ErwStepFluxes::default()
+        },
+    };
+    let dz = [0.1; SOIL_LAYERS];
+
+    // Segment 1: flushes hourly record 0 (label 1000) and accumulates first half (1800 s) of hourly record 1 (label 1060).
+    let rec0 = ScheduledRecord {
+        record: 0,
+        suffix: "2025-01".to_owned(),
+        write_at_tick: colm_hist::schedule::tick_seconds(2025, 1, 1800).unwrap(),
+        label_minutes: 1000,
+        natural_boundary: true,
+    };
+    let rec1 = ScheduledRecord {
+        record: 0, // restarted segment always indexes records starting from 0!
+        suffix: "2025-01".to_owned(),
+        write_at_tick: colm_hist::schedule::tick_seconds(2025, 1, 5400).unwrap(),
+        label_minutes: 1060,
+        natural_boundary: true,
+    };
+    let mut acc1 = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![rec0, ScheduledRecord { record: 1, ..rec1.clone() }],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    let snap_a = [CdrPatchHistorySnapshot { soil_dz_m: dz, erw: Some(&erw), material_step: None }];
+    assert!(acc1
+        .push_snapshots(CalendarTime { year: 2025, julian_day: 1, seconds: 1800 }, 1800.0, false, &snap_a, None)
+        .unwrap()
+        .is_some());
+    erw.last_fluxes.dissolution_kg_m2_s = 3.0e-7;
+    let snap_b = [CdrPatchHistorySnapshot { soil_dz_m: dz, erw: Some(&erw), material_step: None }];
+    assert!(acc1
+        .push_snapshots(CalendarTime { year: 2025, julian_day: 1, seconds: 3600 }, 1800.0, false, &snap_b, None)
+        .unwrap()
+        .is_none());
+    write_cdr_hist_window(&win_sidecar, acc1.snapshot_window().as_ref()).unwrap();
+
+    // Segment 2: resumes mid-window inside the same month and writes record 1.
+    let mut acc2 = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![rec1],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    let restored_win = read_cdr_hist_window(&win_sidecar).unwrap().expect("expected open window");
+    acc2.restore_window(restored_win).unwrap();
+    erw.last_fluxes.dissolution_kg_m2_s = 5.0e-7;
+    let snap_c = [CdrPatchHistorySnapshot { soil_dz_m: dz, erw: Some(&erw), material_step: None }];
+    let path = acc2
+        .push_snapshots(CalendarTime { year: 2025, julian_day: 1, seconds: 5400 }, 1800.0, false, &snap_c, None)
+        .unwrap()
+        .expect("expected second hourly record in same month file");
+
+    assert_eq!(path, cdr_history_path(&out_dir, "demo", "2025-01"));
+    let nc = netcdf::open(&path).unwrap();
+    let times = nc.variable("time").unwrap().get_values::<i32, _>(..).unwrap();
+    assert_eq!(times, vec![1000, 1060], "both hourly records must remain in same-month file");
+    let intervals = nc
+        .variable("CDR_INTERVAL_SECONDS")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert_eq!(intervals, vec![1800.0, 3600.0]);
+    let diss = nc.variable("CDR_DISS_RATE").unwrap().get_values::<f64, _>(..).unwrap();
+    assert!((diss[0] - 1.0e-7).abs() < 1.0e-15);
+    assert!((diss[1] - 4.0e-7).abs() < 1.0e-15, "mid-window mean across restart must equal (3e-7+5e-7)/2");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn regional_application_map_returns_zero_outside_bounds() {
+    use crate::cdr_data::SpatialApplicationMapReader;
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_app_bounds_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let map_path = tmp_dir.join("regional_app.nc");
+    {
+        let mut f = netcdf::create(&map_path).unwrap();
+        f.add_dimension("lat", 2).unwrap();
+        f.add_dimension("lon", 2).unwrap();
+        f.add_variable::<f64>("lat", &["lat"]).unwrap().put_values(&[40.0, 41.0], ..).unwrap();
+        f.add_variable::<f64>("lon", &["lon"]).unwrap().put_values(&[-90.0, -89.0], ..).unwrap();
+        f.add_variable::<f64>("rate_t_ha", &["lat", "lon"]).unwrap().put_values(&[50.0, 50.0, 50.0, 50.0], ..).unwrap();
+    }
+    let reader = SpatialApplicationMapReader::open(&map_path).unwrap();
+    assert_eq!(reader.sample_rate_t_ha(-89.5, 40.5), 50.0);
+    assert_eq!(reader.sample_rate_t_ha(-100.0, 40.5), 0.0, "west of regional grid must be 0");
+    assert_eq!(reader.sample_rate_t_ha(-89.5, 10.0), 0.0, "south of regional grid must be 0");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 

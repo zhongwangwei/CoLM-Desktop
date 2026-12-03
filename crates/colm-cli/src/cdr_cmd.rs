@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
 use colm_core::cdr::{
-    build_default_psd, builtin_minerals, resolve_basalt_preset, ApplicationMode, BgcCdrConfig,
-    BufferMode, CdrConfig, ErwApplicationConfig, ErwFeedstockConfig, ErwSoilConfig,
+    build_default_psd, builtin_minerals, parse_psd_csv_str, resolve_basalt_preset, ApplicationMode,
+    BgcCdrConfig, BufferMode, CdrConfig, ErwApplicationConfig, ErwFeedstockConfig, ErwSoilConfig,
     RiverBackgroundMode, RiverCdrConfig, SoilTextureClass, WettingMode,
 };
 use serde::{Deserialize, Serialize};
@@ -253,15 +253,12 @@ impl CdrUiConfig {
             .as_ref()
             .map(|p| p.trim().strip_prefix("preset:").unwrap_or(p.trim()).to_owned())
             .filter(|s| !s.is_empty());
-        let mineral_fractions = if preset.is_some() {
-            Vec::new()
-        } else {
-            self.mineral_fractions
-                .iter()
-                .filter(|(_, v)| **v > 0.0)
-                .map(|(k, v)| (k.clone(), *v))
-                .collect()
-        };
+        let mineral_fractions: Vec<(String, f64)> = self
+            .mineral_fractions
+            .iter()
+            .filter(|(_, v)| **v > 0.0)
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
         let cfg = CdrConfig {
             enabled: self.enabled,
             feedstock: ErwFeedstockConfig {
@@ -510,7 +507,7 @@ impl CdrUiConfig {
                 toml::Value::String(format!("preset:{}", preset.strip_prefix("preset:").unwrap_or(preset))),
             );
         }
-        if !self.mineral_fractions.is_empty() && self.preset.as_deref().is_none_or(|s| s.is_empty()) {
+        if !self.mineral_fractions.is_empty() {
             let mut mins = toml::map::Map::new();
             for (k, v) in &self.mineral_fractions {
                 mins.insert(k.clone(), toml::Value::Float(*v));
@@ -834,31 +831,7 @@ fn cmd_psd_preview(
         };
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("cannot read PSD CSV {}", path.display()))?;
-        let mut is_radius_m = false;
-        let mut parsed = Vec::new();
-        for (line_no, raw_line) in text.lines().enumerate() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let cols: Vec<&str> = line.split(',').map(str::trim).collect();
-            ensure!(cols.len() >= 2, "{}:{}: expected >=2 CSV columns", path.display(), line_no + 1);
-            if let (Ok(first), Ok(frac)) = (cols[0].parse::<f64>(), cols[1].parse::<f64>()) {
-                ensure!(first.is_finite() && first > 0.0 && frac.is_finite() && frac >= 0.0);
-                let radius_m = if is_radius_m { first } else { 0.5e-6 * first };
-                if frac > 0.0 {
-                    parsed.push((radius_m, frac));
-                }
-            } else if line_no == 0 || parsed.is_empty() {
-                is_radius_m = cols[0].to_ascii_lowercase().contains("radius");
-            }
-        }
-        ensure!(!parsed.is_empty(), "{}: PSD CSV has no positive bins", path.display());
-        let sum: f64 = parsed.iter().map(|(_, f)| *f).sum();
-        for (_, f) in &mut parsed {
-            *f /= sum;
-        }
-        parsed
+        parse_psd_csv_str(&text, &path.display().to_string())?
     } else {
         build_default_psd(p80_um, n_bins)?
     };
@@ -958,14 +931,22 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
         }
     }
 
-    // Write Control cdr.toml keeping all reference keys if present, with enabled = false.
+    // Write Control cdr.toml keeping identical feedstock/soil/BGC/river chemistry & diagnostics
+    // while zeroing all rock application sources for exact subtractable ERW - Control baselines.
     let cdr_src = src.join("cdr.toml");
     let mut ctrl_cfg = if cdr_src.is_file() {
         CdrUiConfig::from_toml_str(&std::fs::read_to_string(&cdr_src)?)?
     } else {
         CdrUiConfig::default()
     };
-    ctrl_cfg.enabled = false;
+    ctrl_cfg.enabled = true;
+    ctrl_cfg.rate_t_ha = 0.0;
+    ctrl_cfg.schedule.clear();
+    if ctrl_cfg.application_mode.eq_ignore_ascii_case("schedule") {
+        ctrl_cfg.application_mode = "annual".to_owned();
+    }
+    ctrl_cfg.application_map_file = None;
+    let _ = ctrl_cfg.to_core_config()?;
     std::fs::write(dest.join("cdr.toml"), ctrl_cfg.to_toml_string()?)?;
 
     println!(
@@ -1053,12 +1034,13 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
         return Ok(serde_json::json!({ "available": false }));
     }
 
+    let cdr_prefix = format!("{name}_cdr_hist_");
     let mut cdr_files: Vec<PathBuf> = std::fs::read_dir(&hist_dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains("_cdr_hist_") && n.ends_with(".nc"))
+                .is_some_and(|n| n.starts_with(&cdr_prefix) && n.ends_with(".nc"))
         })
         .collect();
     cdr_files.sort();
@@ -1067,6 +1049,7 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
     }
 
     let mut time_minutes = Vec::<f64>::new();
+    let mut interval_seconds = Vec::<f64>::new();
     let mut ph_pw_mean = Vec::<f64>::new();
     let mut ph_lab_mean = Vec::<f64>::new();
     let mut rock_mass_t_ha = Vec::<f64>::new();
@@ -1096,6 +1079,16 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
             continue;
         }
         time_minutes.extend(t_vals);
+        if file.variable("CDR_INTERVAL_SECONDS").is_some() {
+            let ivals = read_file_1d(&file, fp, "CDR_INTERVAL_SECONDS")?;
+            if ivals.len() == nt {
+                interval_seconds.extend(ivals);
+            } else {
+                interval_seconds.resize(interval_seconds.len() + nt, f64::NAN);
+            }
+        } else {
+            interval_seconds.resize(interval_seconds.len() + nt, f64::NAN);
+        }
 
         let ph_var = file.variable("CDR_SOIL_PH_PW").context("missing CDR_SOIL_PH_PW")?;
         let dims = ph_var.dimensions();
@@ -1258,18 +1251,22 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
     }
 
     let time_unix = colm_hist::time::unix_seconds(&time_minutes);
-    // Estimate step duration [s] for time-integration of flux series.
+    // Use exact recorded `CDR_INTERVAL_SECONDS` when available; only fall back to
+    // timestamp differences (or 86400 s for single-record legacy files) when absent.
     let mut step_dt = vec![0.0_f64; time_unix.len()];
-    if time_unix.len() >= 2 {
-        for i in 0..time_unix.len() {
+    for i in 0..time_unix.len() {
+        let recorded = interval_seconds.get(i).copied().unwrap_or(f64::NAN);
+        if recorded.is_finite() && recorded > 0.0 {
+            step_dt[i] = recorded;
+        } else if time_unix.len() >= 2 {
             step_dt[i] = if i == 0 {
                 (time_unix[1] - time_unix[0]).max(1) as f64
             } else {
                 (time_unix[i] - time_unix[i - 1]).max(1) as f64
             };
+        } else {
+            step_dt[i] = 86_400.0;
         }
-    } else {
-        step_dt[0] = 86_400.0;
     }
 
     // Integrate rates: dissolution_kg_m2_s * 10 = t ha-1 s-1; mol C m-2 s-1 * 44.01e-3 * 10 = t CO2 ha-1 s-1.
@@ -1452,7 +1449,18 @@ mod tests {
     }
 
     #[test]
-    fn cdr_clone_control_disables_cdr_and_updates_case_name() {
+    fn cdr_psd_preview_rejects_malformed_midfile_rows_like_runtime() {
+        let dir = std::env::temp_dir().join(format!("colm_cli_psd_bad_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad_csv = dir.join("bad_psd.csv");
+        std::fs::write(&bad_csv, "diameter_um,mass_fraction\n10,0.4\nnot_a_number,0.6\n").unwrap();
+        assert!(cmd_psd_preview(Some(&bad_csv), None, 100.0, 8).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdr_clone_control_creates_zero_rock_enabled_baseline_with_canonical_output() {
         let dir = std::env::temp_dir().join(format!("colm_cli_clone_ctrl_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let src = dir.join("erw_case");
@@ -1465,6 +1473,10 @@ mod tests {
         .unwrap();
         let cfg = CdrUiConfig {
             enabled: true,
+            rate_t_ha: 50.0,
+            application_mode: "schedule".to_owned(),
+            schedule: vec![(120, 25.0), (240, 25.0)],
+            application_map_file: Some("/tmp/erw_map.nc".to_owned()),
             ..Default::default()
         };
         std::fs::write(src.join("cdr.toml"), cfg.to_toml_string().unwrap()).unwrap();
@@ -1501,7 +1513,11 @@ mod tests {
         assert_eq!(PathBuf::from(&out_val), expected_out);
 
         let dst_cdr = CdrUiConfig::from_toml_str(&std::fs::read_to_string(dst.join("cdr.toml")).unwrap()).unwrap();
-        assert!(!dst_cdr.enabled);
+        assert!(dst_cdr.enabled, "paired Control keeps chemistry/BGC active");
+        assert_eq!(dst_cdr.rate_t_ha, 0.0);
+        assert!(dst_cdr.schedule.is_empty());
+        assert!(dst_cdr.application_map_file.is_none());
+        assert_eq!(dst_cdr.application_mode, "annual");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1581,13 +1597,21 @@ mod tests {
     }
 
     #[test]
-    fn cdr_ui_config_roundtrips_schedule_and_clears_stale_custom_fractions_on_preset() {
+    fn cdr_ui_config_rejects_simultaneous_preset_and_custom_fractions_and_roundtrips_schedule() {
         let mut stale = BTreeMap::new();
         stale.insert("NonexistentMineral".to_owned(), 1.0);
-        let cfg = CdrUiConfig {
+        let conflict = CdrUiConfig {
             enabled: true,
             preset: Some("Blue_Ridge_2_CaCO3".to_owned()),
             mineral_fractions: stale,
+            ..Default::default()
+        };
+        assert!(conflict.to_core_config().is_err(), "preset + custom fractions must fail validation");
+
+        let cfg = CdrUiConfig {
+            enabled: true,
+            preset: Some("Blue_Ridge_2_CaCO3".to_owned()),
+            mineral_fractions: BTreeMap::new(),
             application_mode: "schedule".to_owned(),
             schedule: vec![(115, 25.0), (280, 25.0)],
             ..Default::default()
@@ -1600,6 +1624,58 @@ mod tests {
         let back = CdrUiConfig::from_toml_str(&toml_text).unwrap();
         assert_eq!(back.application_mode, "schedule");
         assert_eq!(back.schedule, vec![(115, 25.0), (280, 25.0)]);
+    }
+
+    #[test]
+    fn cdr_summary_uses_exact_interval_seconds_for_single_subdaily_record_and_handles_cdr_suffix() {
+        let _guard = crate::netcdf_test_guard();
+        let dir = std::env::temp_dir().join(format!("colm_cli_cdr_dt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hist_dir = dir.join("out").join("demo_cdr").join("history");
+        std::fs::create_dir_all(&hist_dir).unwrap();
+        std::fs::write(
+            dir.join("case.nml"),
+            "&nl_colm\n  DEF_CASE_NAME = 'demo_cdr'\n  DEF_dir_output = 'out'\n/\n",
+        )
+        .unwrap();
+
+        // Main history file ending in `_cdr_hist_` due to case name `demo_cdr` must be ignored by `cdr-summary`.
+        {
+            let mut main = netcdf::create(hist_dir.join("demo_cdr_hist_2025-01.nc")).unwrap();
+            main.add_dimension("time", 1).unwrap();
+            main.add_dimension("patch", 1).unwrap();
+            main.add_variable::<f64>("time", &["time"]).unwrap().put_values(&[56_802_240.0], ..).unwrap();
+            main.add_variable::<f64>("f_fsena", &["time", "patch"]).unwrap().put_values(&[10.0], ..).unwrap();
+        }
+        // Single 30-min (1800 s) CDR history record: 1e-7 kg m-2 s-1 * 10 * 1800 s = 0.0018 t/ha.
+        {
+            let mut cdr = netcdf::create(hist_dir.join("demo_cdr_cdr_hist_2025-01.nc")).unwrap();
+            cdr.add_dimension("time", 1).unwrap();
+            cdr.add_dimension("patch", 1).unwrap();
+            cdr.add_variable::<f64>("time", &["time"]).unwrap().put_values(&[56_802_240.0], ..).unwrap();
+            cdr.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"]).unwrap().put_values(&[1800.0], ..).unwrap();
+            for (name, val) in [
+                ("CDR_SOIL_PH_PW", 6.2),
+                ("CDR_SOIL_PH_LAB", 6.0),
+                ("CDR_ROCK_MASS", 0.5),
+                ("CDR_DISS_RATE", 1.0e-7),
+                ("CDR_NET_SOIL_CO2", 2.0e-7),
+                ("CDR_LEACH_TA", 5.0e-8),
+                ("CDR_LEACH_DIC", 4.0e-8),
+                ("CDR_NOX_FLUX", 1.0e-7),
+                ("CDR_NH3_FRAC", 0.02),
+            ] {
+                cdr.add_variable::<f64>(name, &["time", "patch"]).unwrap().put_values(&[val], ..).unwrap();
+            }
+        }
+
+        let summary = build_summary_json(&dir).unwrap();
+        let dissolved = summary["kpis"]["dissolved_rock_t_ha"].as_f64().unwrap();
+        assert!(
+            (dissolved - 0.0018).abs() < 1.0e-12,
+            "expected 0.0018 t/ha from 1800 s interval, got {dissolved}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -603,15 +603,43 @@ impl SpatialRuntime {
                             }
                             // `grid_riverlake_flow(idate(1), …)`：`TICKTIME` 之后的年份，即本步末。
                             // `trc_rnof_step(itrc, ipatch)`：本步每个 patch 的径流材料 [R*mm]。
+                            let cdr_perturbation_solutes = river
+                                .cdr
+                                .as_ref()
+                                .filter(|c| {
+                                    c.config.background_mode
+                                        == colm_core::cdr::RiverBackgroundMode::PerturbationPlusBackground
+                                })
+                                .map(|c| c.solute_indices);
                             let material_runoff = river.materials.as_ref().map(|materials| {
                                 (0..materials.set.len())
                                     .map(|itrc| {
+                                        let cdr_k = cdr_perturbation_solutes.and_then(|indices| {
+                                            indices.iter().position(|&idx| idx == itrc)
+                                        });
                                         next_states
                                             .iter()
-                                            .map(|state| {
-                                                state.material.as_deref().map_or(0.0, |track| {
-                                                    track.state.step[itrc].rnof_step
-                                                })
+                                            .enumerate()
+                                            .map(|(p, state)| {
+                                                let raw = state.material.as_deref().map_or(
+                                                    0.0,
+                                                    |track| track.state.step[itrc].rnof_step,
+                                                );
+                                                match (cdr_k, state.cdr.as_deref()) {
+                                                    (Some(k), Some(erw)) => {
+                                                        if erw.applied_rock_cum_kg_m2 <= 0.0 {
+                                                            0.0
+                                                        } else {
+                                                            let runoff_l_m2 = local_runoff[p]
+                                                                .max(0.0)
+                                                                * time_step_seconds;
+                                                            (raw - erw.baseline_aq_conc_mol_l[k]
+                                                                * runoff_l_m2)
+                                                                .max(0.0)
+                                                        }
+                                                    }
+                                                    _ => raw,
+                                                }
                                             })
                                             .collect::<Vec<_>>()
                                     })

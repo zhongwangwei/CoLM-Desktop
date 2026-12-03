@@ -115,9 +115,16 @@ impl GriddedField {
     }
 
     /// Nearest-neighbor sample across all depth slices at `(lon_deg, lat_deg)`.
+    /// Returns `None` outside the grid's spatial bounds.
     fn sample_column(&self, lon_deg: f64, lat_deg: f64) -> Option<Vec<((f64, f64), f64)>> {
-        let j = nearest_index(&self.lat, lat_deg)?;
+        if !axis_contains(&self.lat, lat_deg, false) {
+            return None;
+        }
         let wrapped_lon = wrap_lon_to_axis(&self.lon, lon_deg);
+        if !axis_contains(&self.lon, wrapped_lon, true) {
+            return None;
+        }
+        let j = nearest_index(&self.lat, lat_deg)?;
         let i = nearest_index(&self.lon, wrapped_lon)?;
         let nlat = self.lat.len();
         let nlon = self.lon.len();
@@ -134,8 +141,14 @@ impl GriddedField {
     }
 
     fn sample_2d(&self, lon_deg: f64, lat_deg: f64) -> Option<f64> {
-        let j = nearest_index(&self.lat, lat_deg)?;
+        if !axis_contains(&self.lat, lat_deg, false) {
+            return None;
+        }
         let wrapped_lon = wrap_lon_to_axis(&self.lon, lon_deg);
+        if !axis_contains(&self.lon, wrapped_lon, true) {
+            return None;
+        }
+        let j = nearest_index(&self.lat, lat_deg)?;
         let i = nearest_index(&self.lon, wrapped_lon)?;
         let v = self.values[j * self.lon.len() + i];
         v.is_finite().then_some(v)
@@ -176,10 +189,16 @@ impl SoilGridsTile {
     }
 
     fn sample_pixel(&self, lon_deg: f64, lat_deg: f64) -> Result<Option<f64>> {
+        if !axis_contains(&self.lat, lat_deg, false) {
+            return Ok(None);
+        }
+        let wrapped_lon = wrap_lon_to_axis(&self.lon, lon_deg);
+        if !axis_contains(&self.lon, wrapped_lon, true) {
+            return Ok(None);
+        }
         let Some(j) = nearest_index(&self.lat, lat_deg) else {
             return Ok(None);
         };
-        let wrapped_lon = wrap_lon_to_axis(&self.lon, lon_deg);
         let Some(i) = nearest_index(&self.lon, wrapped_lon) else {
             return Ok(None);
         };
@@ -539,6 +558,24 @@ fn wrap_lon_to_axis(axis: &[f64], lon_deg: f64) -> f64 {
         }
         x
     }
+}
+
+fn axis_contains(axis: &[f64], target: f64, periodic_360: bool) -> bool {
+    if axis.is_empty() || !target.is_finite() {
+        return false;
+    }
+    let min = axis.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = axis.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let half_step = if axis.len() >= 2 {
+        ((max - min).abs() / (axis.len() - 1) as f64) * 0.5
+    } else {
+        0.5
+    };
+    if periodic_360 && (max - min) + 2.0 * half_step >= 359.0 {
+        return true;
+    }
+    let eps = 1.0e-9;
+    target >= min - half_step - eps && target <= max + half_step + eps
 }
 
 fn nearest_index(axis: &[f64], target: f64) -> Option<usize> {

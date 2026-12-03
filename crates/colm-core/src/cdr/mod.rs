@@ -53,8 +53,8 @@ pub use carbonate::{
     AlSpeciation, CarbonateInput, CarbonateState,
 };
 pub use config::{
-    build_default_psd, builtin_minerals, find_mineral, resolve_basalt_preset, AffinityLaw,
-    ApplicationMode, BgcCdrConfig, BufferMode, CdrConfig, ErwApplicationConfig,
+    build_default_psd, builtin_minerals, find_mineral, parse_psd_csv_str, resolve_basalt_preset,
+    AffinityLaw, ApplicationMode, BgcCdrConfig, BufferMode, CdrConfig, ErwApplicationConfig,
     ErwFeedstockConfig, ErwSoilConfig, MineralSpec, RiverBackgroundMode, RiverCdrConfig,
     SoilTextureClass, WettingMode, DEFAULT_PSD_BINS, MAX_ERW_MINERALS,
 };

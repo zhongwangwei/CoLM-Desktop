@@ -129,6 +129,30 @@ export function buildPhPathSegments(
   return { path: pathParts.join(' '), singlePoints };
 }
 
+export type CdrLoadState = {
+  runDir: string;
+  response: CdrSummaryResponse | null;
+  error: string;
+};
+
+export type CdrPanelView =
+  | { kind: 'hidden' }
+  | { kind: 'error'; message: string }
+  | { kind: 'ready'; summary: CdrSummaryResponse };
+
+export function resolveCdrPanelView(state: CdrLoadState, activeRunDir: string): CdrPanelView {
+  if (!activeRunDir || state.runDir !== activeRunDir) {
+    return { kind: 'hidden' };
+  }
+  if (state.error) {
+    return { kind: 'error', message: state.error };
+  }
+  if (!state.response?.available || !state.response.kpis || !state.response.series) {
+    return { kind: 'hidden' };
+  }
+  return { kind: 'ready', summary: state.response };
+}
+
 type Props = {
   runDir: string;
   caseDir: string;
@@ -145,7 +169,11 @@ export default function CdrResultsPanel({
   onCompare,
 }: Props) {
   const tr = (zh: string, english: string) => (en ? english : zh);
-  const [summary, setSummary] = useState<CdrSummaryResponse | null>(null);
+  const [loadState, setLoadState] = useState<CdrLoadState>({
+    runDir: '',
+    response: null,
+    error: '',
+  });
   const [layerIndex, setLayerIndex] = useState<number>(-1);
   const [cloneNotice, setCloneNotice] = useState('');
   const [cloneError, setCloneError] = useState('');
@@ -155,36 +183,60 @@ export default function CdrResultsPanel({
     setCloneError('');
     setLayerIndex(-1);
     if (!runDir) {
-      setSummary(null);
+      setLoadState({ runDir: '', response: null, error: '' });
       return;
     }
+    setLoadState({ runDir, response: null, error: '' });
     let live = true;
     invokeJson<CdrSummaryResponse>('cdr_summary', { caseDir: runDir })
       .then((res) => {
-        if (live) setSummary(res);
+        if (live) setLoadState({ runDir, response: res, error: '' });
       })
-      .catch(() => {
-        if (live) setSummary(null);
+      .catch((err) => {
+        if (live) setLoadState({ runDir, response: null, error: String(err) });
       });
     return () => {
       live = false;
     };
   }, [runDir]);
 
-  const phSeries = useMemo(() => {
-    if (!summary?.series) return { pw: [] as (number | null)[], lab: [] as (number | null)[] };
-    return selectPhLayerSeries(summary.series, layerIndex);
-  }, [summary, layerIndex]);
+  const view = resolveCdrPanelView(loadState, runDir);
 
-  if (!summary?.available || !summary.kpis || !summary.series) {
+  const phSeries = useMemo(() => {
+    if (view.kind !== 'ready' || !view.summary.series) {
+      return { pw: [] as (number | null)[], lab: [] as (number | null)[] };
+    }
+    return selectPhLayerSeries(view.summary.series, layerIndex);
+  }, [view, layerIndex]);
+
+  if (view.kind === 'hidden') {
     return null;
   }
 
+  if (view.kind === 'error') {
+    return (
+      <Card
+        title={tr(
+          '增强岩石风化与负排放碳账本（CDR / ERW）',
+          'Enhanced Rock Weathering & CDR Ledger',
+        )}
+      >
+        <Notice tone="error">
+          {tr(
+            `读取 CDR 碳账本汇总失败：${view.message}`,
+            `Failed to read CDR carbon ledger summary: ${view.message}`,
+          )}
+        </Notice>
+      </Card>
+    );
+  }
+
+  const summary = view.summary;
+  const kpis = summary.kpis!;
   const hasRiver = !!summary.has_river;
-  const kpis = summary.kpis;
   const ledger = formatCdrLedgerMetrics(kpis, hasRiver, en);
   const risk = cdrRiskFlags(kpis, hasRiver);
-  const nLayers = summary.layered ? summary.series.ph_pw_layers?.length ?? 0 : 0;
+  const nLayers = summary.layered ? summary.series!.ph_pw_layers?.length ?? 0 : 0;
 
   return (
     <Card
@@ -330,7 +382,7 @@ export default function CdrResultsPanel({
           )}
         </div>
         <PairedPhChartSvg
-          time={summary.series.time}
+          time={summary.series!.time}
           pw={phSeries.pw}
           lab={phSeries.lab}
           en={en}

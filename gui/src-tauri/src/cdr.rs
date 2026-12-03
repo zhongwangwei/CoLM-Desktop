@@ -46,7 +46,7 @@ pub async fn cdr_psd_preview(
     capture_async(args).await
 }
 
-/// Clone a CDR-enabled case into `dest_dir` as a paired Control (`[cdr] enabled = false`).
+/// Clone a CDR-enabled case into `dest_dir` as a paired zero-rock Control baseline (`rate_t_ha = 0.0`).
 #[tauri::command]
 pub async fn cdr_clone_control(case_dir: String, dest_dir: String) -> Result<String, String> {
     capture_async(vec![

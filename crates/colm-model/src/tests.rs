@@ -2713,3 +2713,35 @@ fn materialized_run_preserves_cdr_toml_and_relative_psd_csv() {
     assert!(run.inputs.contains_key("cdr.toml"));
     assert!(run.inputs.contains_key("energy_farm_psd.csv"));
 }
+
+#[test]
+fn materialized_run_rewrites_relative_soilgrids_dir_and_parent_psd_without_digest_mismatch() {
+    let tmp = Temp::new();
+    let reg = tmp.registry();
+    let case = tmp.case();
+    let soilgrids = case.join("soilgrids");
+    fs::create_dir_all(&soilgrids).unwrap();
+    fs::write(soilgrids.join("phh2o_05cm_mean_250m.nc"), b"dummy").unwrap();
+    let parent_psd = tmp.0.join("shared_psd.csv");
+    fs::write(&parent_psd, "diameter_um,mass_fraction\n50,1.0\n").unwrap();
+    let rel_psd = "../shared_psd.csv";
+    fs::write(
+        case.join("cdr.toml"),
+        format!(
+            "[cdr]\nenabled = true\npathways = [\"erw\"]\n[erw.feedstock]\npsd_csv = {:?}\n[erw.soil]\nsoilgrids_dir = \"soilgrids\"\n",
+            rel_psd
+        ),
+    )
+    .unwrap();
+
+    let binding = reg.migrate_case(&case, code()).unwrap();
+    let run = reg
+        .materialize_run(&binding.version, &case, &tmp.0.join("run_rel"), "run")
+        .unwrap();
+    let dst_toml: toml::Value =
+        toml::from_str(&fs::read_to_string(run.run_case.join("cdr.toml")).unwrap()).unwrap();
+    let rewritten_dir = dst_toml["erw"]["soil"]["soilgrids_dir"].as_str().unwrap();
+    let rewritten_psd = dst_toml["erw"]["feedstock"]["psd_csv"].as_str().unwrap();
+    assert_eq!(PathBuf::from(rewritten_dir), soilgrids.canonicalize().unwrap());
+    assert_eq!(PathBuf::from(rewritten_psd), parent_psd.canonicalize().unwrap());
+}

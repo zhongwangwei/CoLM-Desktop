@@ -4,6 +4,7 @@ import {
   buildPhPathSegments,
   cdrRiskFlags,
   formatCdrLedgerMetrics,
+  resolveCdrPanelView,
   selectPhLayerSeries,
 } from './CdrResultsPanel';
 import { CDR_VARIABLE_LABELS, chartVariables, variableOption, variableTitle } from './variable-labels';
@@ -124,4 +125,53 @@ test('buildPhPathSegments breaks SVG path at null gaps and emits circle markers 
   );
   assert.equal(gapped.path, 'M0.0,10.0 L10.0,9.0 M50.0,5.0 L60.0,4.0');
   assert.deepEqual(gapped.singlePoints, [{ x: 30, y: 6 }]);
+});
+
+test('resolveCdrPanelView suppresses stale run data and surfaces summary read errors', () => {
+  const sampleKpis: CdrSummaryKpis = {
+    applied_rock_t_ha: 40,
+    dissolved_rock_t_ha: 5,
+    dissolved_pct: 12.5,
+    net_soil_co2_t_ha: 1.8,
+    leach_ta_kmol_ha: 2.0,
+    leach_dic_t_co2_ha: 1.1,
+    river_degas_t_co2: 0,
+    river_precip_t_co2: 0,
+    ocean_net_cdr_t_co2: 0,
+    capture_ratio_tco2_per_trock: 0.045,
+    max_omega_calcite: 0,
+    mean_nox_flux: 0,
+    mean_nh3_frac: 0,
+    latest_ph_pw: 6.2,
+    latest_ph_lab: 6.0,
+  };
+  const sampleSeries: CdrSummarySeries = {
+    time: [100],
+    ph_pw: [6.2],
+    ph_lab: [6.0],
+    rock_mass_t_ha: [35],
+    net_soil_co2_rate: [1e-7],
+    nox_flux: [0],
+    nh3_frac: [0],
+  };
+  assert.deepEqual(
+    resolveCdrPanelView(
+      { runDir: '/tmp/run_a', response: { available: true, kpis: sampleKpis, series: sampleSeries }, error: '' },
+      '/tmp/run_b',
+    ),
+    { kind: 'hidden' },
+  );
+  assert.deepEqual(
+    resolveCdrPanelView({ runDir: '/tmp/run_b', response: { available: false }, error: '' }, '/tmp/run_b'),
+    { kind: 'hidden' },
+  );
+  assert.deepEqual(
+    resolveCdrPanelView({ runDir: '/tmp/run_b', response: null, error: 'corrupt netcdf' }, '/tmp/run_b'),
+    { kind: 'error', message: 'corrupt netcdf' },
+  );
+  const ready = resolveCdrPanelView(
+    { runDir: '/tmp/run_b', response: { available: true, kpis: sampleKpis, series: sampleSeries }, error: '' },
+    '/tmp/run_b',
+  );
+  assert.equal(ready.kind, 'ready');
 });

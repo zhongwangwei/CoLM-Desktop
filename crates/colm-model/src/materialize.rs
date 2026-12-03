@@ -1148,10 +1148,11 @@ pub fn copy_cdr_toml_and_assets(
             .context("cannot format cdr.toml")?
             .into_bytes()
     } else {
-        raw_bytes
+        raw_bytes.clone()
     };
     if let Some(map) = inputs {
-        map.insert("cdr.toml".into(), digest(&out_bytes));
+        // Record source `raw_bytes` digest because post-loop verification hashes `source.join("cdr.toml")`.
+        map.insert("cdr.toml".into(), digest(&raw_bytes));
     }
     fs::write(destination.join("cdr.toml"), out_bytes)?;
     Ok(())
