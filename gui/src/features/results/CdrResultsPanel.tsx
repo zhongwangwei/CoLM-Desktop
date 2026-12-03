@@ -228,6 +228,19 @@ export type CdrPairingAction =
   | { type: 'paired_success' }
   | { type: 'paired_error'; error: string };
 
+export function controlCloneParams(
+  runDir: string,
+  caseDir: string,
+): { sourceDir: string; destDir: string } | null {
+  const sourceDir = (runDir || caseDir).trim();
+  const baseDir = (caseDir || runDir).trim();
+  if (!sourceDir || !baseDir) return null;
+  return {
+    sourceDir,
+    destDir: controlCloneDestDir(baseDir),
+  };
+}
+
 export function reduceCdrPairingState(
   state: CdrPairingState,
   action: CdrPairingAction,
@@ -592,15 +605,16 @@ export default function CdrResultsPanel({
           action="cdr-results-clone-control"
           kind="commit"
           label={tr('一键复制无施岩对照算例 (Control)', 'Clone Zero-Rock Control Case')}
-          disabled={disabled || !caseDir}
+          disabled={disabled || !controlCloneParams(runDir, caseDir)}
           run={async () => {
-            if (!caseDir) return;
+            const params = controlCloneParams(runDir, caseDir);
+            if (!params) return;
             setCloneNotice('');
             setCloneError('');
             try {
               const res = await invokeJson<CdrCloneControlResponse>('cdr_clone_control', {
-                caseDir,
-                destDir: controlCloneDestDir(caseDir),
+                caseDir: params.sourceDir,
+                destDir: params.destDir,
               });
               setCloneNotice(
                 tr(

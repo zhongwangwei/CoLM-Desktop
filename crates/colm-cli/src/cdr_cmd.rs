@@ -1327,9 +1327,28 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
     }
 
     // Preserve GUI desktop metadata (e.g., crop toggle & engine) without carrying over server-host
-    // bindings so cloned Control cases keep identical physical/crop configurations.
-    let meta_src = src.join(".colm-desktop.json");
-    if meta_src.is_file() {
+    // bindings so cloned Control cases keep identical physical/crop configurations. When cloning
+    // from a materialized `runs/<op>` snapshot, fall back to `source_case/.colm-desktop.json`.
+    let meta_src = {
+        let local_meta = src.join(".colm-desktop.json");
+        if local_meta.is_file() {
+            Some(local_meta)
+        } else {
+            let run_manifest = src.join(colm_model::RUN_MANIFEST);
+            if run_manifest.is_file() {
+                let run: colm_model::MaterializedRun = serde_json::from_slice(
+                    &std::fs::read(&run_manifest)
+                        .with_context(|| format!("cannot read {}", run_manifest.display()))?,
+                )
+                .with_context(|| format!("invalid JSON in {}", run_manifest.display()))?;
+                let src_meta = run.source_case.join(".colm-desktop.json");
+                src_meta.is_file().then_some(src_meta)
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(meta_src) = meta_src {
         let raw_meta = std::fs::read_to_string(&meta_src)
             .with_context(|| format!("cannot read {}", meta_src.display()))?;
         let mut meta_val: serde_json::Value = serde_json::from_str(&raw_meta)
@@ -1632,16 +1651,22 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
 }
 
 struct MetricValidityMasks {
-    diss_rate: Vec<bool>,
-    net_soil_co2: Vec<bool>,
-    leach_ta: Vec<bool>,
-    leach_dic: Vec<bool>,
-    ph_pw: Vec<bool>,
-    ph_lab: Vec<bool>,
-    riv_degas: Vec<bool>,
-    riv_precip: Vec<bool>,
-    ocean_ta: Vec<bool>,
-    ocean_cdr: Vec<bool>,
+    diss_rate: Vec<Vec<bool>>,
+    net_soil_co2: Vec<Vec<bool>>,
+    leach_ta: Vec<Vec<bool>>,
+    leach_dic: Vec<Vec<bool>>,
+    applied_rock_cum: Vec<Vec<bool>>,
+    rock_mass: Vec<Vec<bool>>,
+    ph_pw: Vec<Vec<bool>>,
+    ph_lab: Vec<Vec<bool>>,
+    nox_flux: Vec<Vec<bool>>,
+    nh3_frac: Vec<Vec<bool>>,
+    riv_degas: Vec<Vec<bool>>,
+    riv_precip: Vec<Vec<bool>>,
+    ocean_ta: Vec<Vec<bool>>,
+    ocean_cdr: Vec<Vec<bool>>,
+    riv_ph: Vec<Vec<bool>>,
+    riv_omega_cal: Vec<Vec<bool>>,
 }
 
 struct SingleSummaryResult {
@@ -1822,12 +1847,18 @@ fn empty_single_summary() -> SingleSummaryResult {
             net_soil_co2: Vec::new(),
             leach_ta: Vec::new(),
             leach_dic: Vec::new(),
+            applied_rock_cum: Vec::new(),
+            rock_mass: Vec::new(),
             ph_pw: Vec::new(),
             ph_lab: Vec::new(),
+            nox_flux: Vec::new(),
+            nh3_frac: Vec::new(),
             riv_degas: Vec::new(),
             riv_precip: Vec::new(),
             ocean_ta: Vec::new(),
             ocean_cdr: Vec::new(),
+            riv_ph: Vec::new(),
+            riv_omega_cal: Vec::new(),
         },
     }
 }
@@ -1928,61 +1959,91 @@ fn validate_paired_case_compatibility(
                 );
             }
         }
-        for (metric_name, t_ok, c_ok) in [
+        for (metric_name, t_mask, c_mask) in [
             (
                 "CDR_DISS_RATE",
-                treat.validity.diss_rate[i],
-                ctrl.validity.diss_rate[i],
+                &treat.validity.diss_rate[i],
+                &ctrl.validity.diss_rate[i],
             ),
             (
                 "CDR_NET_SOIL_CO2",
-                treat.validity.net_soil_co2[i],
-                ctrl.validity.net_soil_co2[i],
+                &treat.validity.net_soil_co2[i],
+                &ctrl.validity.net_soil_co2[i],
             ),
             (
                 "CDR_LEACH_TA",
-                treat.validity.leach_ta[i],
-                ctrl.validity.leach_ta[i],
+                &treat.validity.leach_ta[i],
+                &ctrl.validity.leach_ta[i],
             ),
             (
                 "CDR_LEACH_DIC",
-                treat.validity.leach_dic[i],
-                ctrl.validity.leach_dic[i],
+                &treat.validity.leach_dic[i],
+                &ctrl.validity.leach_dic[i],
+            ),
+            (
+                "CDR_APPLIED_ROCK_CUM",
+                &treat.validity.applied_rock_cum[i],
+                &ctrl.validity.applied_rock_cum[i],
+            ),
+            (
+                "CDR_ROCK_MASS",
+                &treat.validity.rock_mass[i],
+                &ctrl.validity.rock_mass[i],
             ),
             (
                 "CDR_SOIL_PH_PW",
-                treat.validity.ph_pw[i],
-                ctrl.validity.ph_pw[i],
+                &treat.validity.ph_pw[i],
+                &ctrl.validity.ph_pw[i],
             ),
             (
                 "CDR_SOIL_PH_LAB",
-                treat.validity.ph_lab[i],
-                ctrl.validity.ph_lab[i],
+                &treat.validity.ph_lab[i],
+                &ctrl.validity.ph_lab[i],
+            ),
+            (
+                "CDR_NOX_FLUX",
+                &treat.validity.nox_flux[i],
+                &ctrl.validity.nox_flux[i],
+            ),
+            (
+                "CDR_NH3_FRAC",
+                &treat.validity.nh3_frac[i],
+                &ctrl.validity.nh3_frac[i],
             ),
             (
                 "CDR_RIV_DEGAS_CO2",
-                treat.validity.riv_degas[i],
-                ctrl.validity.riv_degas[i],
+                &treat.validity.riv_degas[i],
+                &ctrl.validity.riv_degas[i],
             ),
             (
                 "CDR_RIV_CACO3_PRECIP",
-                treat.validity.riv_precip[i],
-                ctrl.validity.riv_precip[i],
+                &treat.validity.riv_precip[i],
+                &ctrl.validity.riv_precip[i],
             ),
             (
                 "CDR_OCEAN_EXPORT_TA",
-                treat.validity.ocean_ta[i],
-                ctrl.validity.ocean_ta[i],
+                &treat.validity.ocean_ta[i],
+                &ctrl.validity.ocean_ta[i],
             ),
             (
                 "CDR_OCEAN_NET_CDR",
-                treat.validity.ocean_cdr[i],
-                ctrl.validity.ocean_cdr[i],
+                &treat.validity.ocean_cdr[i],
+                &ctrl.validity.ocean_cdr[i],
+            ),
+            (
+                "CDR_RIV_PH",
+                &treat.validity.riv_ph[i],
+                &ctrl.validity.riv_ph[i],
+            ),
+            (
+                "CDR_RIV_OMEGA_CAL",
+                &treat.validity.riv_omega_cal[i],
+                &ctrl.validity.riv_omega_cal[i],
             ),
         ] {
             ensure!(
-                t_ok == c_ok,
-                "Treatment validity for {metric_name} ({t_ok}) at record {i} does not match Control ({c_ok}); refusing asymmetric fill differencing"
+                t_mask == c_mask,
+                "Treatment cell validity mask for {metric_name} at record {i} does not match Control; refusing asymmetric or mismatched-grid fill differencing"
             );
         }
     }
@@ -2096,6 +2157,8 @@ fn validate_paired_case_configs(treat_dir: &Path, ctrl_dir: &Path) -> Result<()>
         }
     }
 
+    compare_case_data_overrides(treat_dir, ctrl_dir)?;
+
     // Compare cdr.toml scientific configuration (excluding application rates/schedules/feedstock).
     let t_cdr_path = treat_dir.join("cdr.toml");
     let c_cdr_path = ctrl_dir.join("cdr.toml");
@@ -2114,21 +2177,110 @@ fn validate_paired_case_configs(treat_dir: &Path, ctrl_dir: &Path) -> Result<()>
     Ok(())
 }
 
+fn compare_case_data_overrides(treat_dir: &Path, ctrl_dir: &Path) -> Result<()> {
+    let read_data = |dir: &Path| -> Result<Option<colm_model::CaseData>> {
+        let p = dir.join(colm_model::CASE_DATA_FILE);
+        if !p.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_slice(&std::fs::read(&p)?)?))
+    };
+    let (Some(td), Some(cd)) = (read_data(treat_dir)?, read_data(ctrl_dir)?) else {
+        return Ok(());
+    };
+    ensure!(
+        td.process_file_bindings.len() == cd.process_file_bindings.len(),
+        "Treatment process_file_bindings count does not match Control"
+    );
+    for (k, tv) in &td.process_file_bindings {
+        let cv = cd.process_file_bindings.get(k).with_context(|| {
+            format!("process_file_bindings key {k} is in Treatment but missing in Control")
+        })?;
+        ensure!(
+            canonical_path_or_digest(treat_dir, tv)? == canonical_path_or_digest(ctrl_dir, cv)?,
+            "Treatment process_file_binding {k} does not match Control"
+        );
+    }
+    ensure!(
+        td.case_field_edits == cd.case_field_edits,
+        "Treatment case_field_edits ({:?}) do not match Control ({:?})",
+        td.case_field_edits,
+        cd.case_field_edits
+    );
+    Ok(())
+}
+
+fn is_path_like_namelist_key(key_lower: &str) -> bool {
+    key_lower == "def_solute_param_files"
+        || key_lower.contains("file")
+        || key_lower.contains("dir")
+        || key_lower.contains("path")
+        || key_lower.ends_with("_data")
+        || key_lower == "site_fsitedata"
+}
+
+fn dir_contents_digest(root: &Path) -> Result<String> {
+    use sha2::Digest;
+
+    let mut stack = vec![root.to_path_buf()];
+    let mut entries: Vec<(String, PathBuf, bool)> = Vec::new();
+    while let Some(cur) = stack.pop() {
+        for entry in std::fs::read_dir(&cur)
+            .with_context(|| format!("cannot list directory {}", cur.display()))?
+        {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if meta.file_type().is_symlink() {
+                entries.push((rel, path, true));
+            } else if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                entries.push((rel, path, false));
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut hasher = sha2::Sha256::new();
+    for (rel, path, is_symlink) in entries {
+        hasher.update(rel.as_bytes());
+        if is_symlink {
+            hasher.update(b":symlink:");
+            let target = std::fs::read_link(&path)?;
+            hasher.update(target.to_string_lossy().as_bytes());
+        } else {
+            let bytes = std::fs::read(&path)?;
+            hasher.update(b":file:");
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+        }
+    }
+    Ok(format!("sha256-dir:{:x}", hasher.finalize()))
+}
+
 fn canonical_path_or_digest(dir: &Path, raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
         return Ok(String::new());
     }
     let expanded = expand_tilde_path(Path::new(trimmed));
-    let p = if expanded.is_relative() {
+    let is_rel = expanded.is_relative();
+    let p = if is_rel {
         dir.join(&expanded)
     } else {
         expanded
     };
+    let canon_dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     if p.is_file() {
         use sha2::Digest;
         if let Ok(canon) = p.canonicalize() {
-            if canon.starts_with(dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())) {
+            if is_rel || canon.starts_with(&canon_dir) {
                 let bytes = std::fs::read(&canon)?;
                 return Ok(format!("sha256:{:x}", sha2::Sha256::digest(&bytes)));
             }
@@ -2136,8 +2288,14 @@ fn canonical_path_or_digest(dir: &Path, raw: &str) -> Result<String> {
         }
     } else if p.is_dir() {
         if let Ok(canon) = p.canonicalize() {
+            if is_rel || canon.starts_with(&canon_dir) {
+                return dir_contents_digest(&canon);
+            }
             return Ok(canon.to_string_lossy().into_owned());
         }
+    }
+    if is_rel {
+        return Ok(format!("missing-rel:{}:{}", canon_dir.display(), trimmed));
     }
     Ok(trimmed.to_owned())
 }
@@ -2200,9 +2358,6 @@ fn namelist_values_match(
     c_val: &colm_namelist::Value,
     c_dir: &Path,
 ) -> Result<bool> {
-    if t_val == c_val {
-        return Ok(true);
-    }
     if key_lower == "def_solute_param_files" {
         if let (colm_namelist::Value::Str(ts), colm_namelist::Value::Str(cs)) = (t_val, c_val) {
             let norm = |s: &str, dir: &Path| -> Result<String> {
@@ -2212,6 +2367,7 @@ fn namelist_values_match(
             };
             return Ok(norm(ts, t_dir)? == norm(cs, c_dir)?);
         }
+        return Ok(t_val == c_val);
     }
     match (t_val, c_val) {
         (colm_namelist::Value::Real { text: a }, colm_namelist::Value::Real { text: b }) => {
@@ -2227,19 +2383,14 @@ fn namelist_values_match(
             Ok(a.trim() == b.trim())
         }
         (colm_namelist::Value::Str(a), colm_namelist::Value::Str(b)) => {
-            let path_like = key_lower.contains("file")
-                || key_lower.contains("dir")
-                || key_lower.contains("path")
-                || key_lower.ends_with("_data")
-                || key_lower == "site_fsitedata";
-            if path_like {
+            if is_path_like_namelist_key(key_lower) {
                 return Ok(
                     canonical_path_or_digest(t_dir, a)? == canonical_path_or_digest(c_dir, b)?
                 );
             }
             Ok(a.trim() == b.trim())
         }
-        _ => Ok(false),
+        _ => Ok(t_val == c_val),
     }
 }
 
@@ -2500,10 +2651,22 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
                 .is_some_and(|n| n.starts_with(&cdr_prefix) && n.ends_with(".nc"))
         })
         .collect();
-    cdr_files.sort();
     if cdr_files.is_empty() {
         return Ok(empty_single_summary());
     }
+    let mut keyed_files: Vec<(f64, i64, PathBuf)> = cdr_files
+        .into_iter()
+        .map(|p| {
+            let (start_s, unix_s) = cdr_history_file_sort_key(&p)?;
+            Ok((start_s, unix_s, p))
+        })
+        .collect::<Result<_>>()?;
+    keyed_files.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    cdr_files = keyed_files.into_iter().map(|(_, _, p)| p).collect();
 
     let mut time_minutes = Vec::<f64>::new();
     let mut interval_seconds = Vec::<f64>::new();
@@ -2534,6 +2697,19 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
     let mut layered = false;
     let mut expected_patches: Option<usize> = None;
     let mut expected_river_cells: Option<usize> = None;
+
+    let mut mask_diss_rate: Vec<Vec<bool>> = Vec::new();
+    let mut mask_net_soil_co2: Vec<Vec<bool>> = Vec::new();
+    let mut mask_leach_ta: Vec<Vec<bool>> = Vec::new();
+    let mut mask_leach_dic: Vec<Vec<bool>> = Vec::new();
+    let mut mask_applied_rock_cum: Vec<Vec<bool>> = Vec::new();
+    let mut mask_rock_mass: Vec<Vec<bool>> = Vec::new();
+    let mut mask_ph_pw: Vec<Vec<bool>> = Vec::new();
+    let mut mask_ph_lab: Vec<Vec<bool>> = Vec::new();
+    let mut mask_nox_flux: Vec<Vec<bool>> = Vec::new();
+    let mut mask_nh3_frac: Vec<Vec<bool>> = Vec::new();
+    let mut mask_riv_ph: Vec<Vec<bool>> = Vec::new();
+    let mut mask_riv_omega_cal: Vec<Vec<bool>> = Vec::new();
 
     for fp in &cdr_files {
         let file = netcdf::open(fp).with_context(|| format!("cannot open {}", fp.display()))?;
@@ -2633,7 +2809,7 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
             })
             .flatten();
 
-        type PatchMeanOut = (Vec<f64>, Option<Vec<Vec<f64>>>);
+        type PatchMeanOut = (Vec<f64>, Vec<Vec<bool>>, Option<Vec<Vec<f64>>>);
         let read_patch_mean =
             |var_name: &str, sum_layers: bool, weights: Option<&[f64]>| -> Result<PatchMeanOut> {
                 let var = file
@@ -2643,15 +2819,19 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
                 let raw = var.get_values::<f64, _>(..)?;
                 let nl = if vdims == 3 { n_layer } else { 1 };
                 let mut series = Vec::with_capacity(nt);
+                let mut cell_masks = Vec::with_capacity(nt);
                 let mut layer_series = (nl > 1).then(|| vec![Vec::with_capacity(nt); nl]);
 
                 for t in 0..nt {
                     let mut acc = 0.0;
                     let mut cnt = 0usize;
+                    let mut t_mask = Vec::with_capacity(n_patch * nl);
                     for p in 0..n_patch {
                         if nl == 1 {
                             let v = raw[t * n_patch + p];
-                            if is_valid(v) {
+                            let ok = is_valid(v);
+                            t_mask.push(ok);
+                            if ok {
                                 acc += v;
                                 cnt += 1;
                             }
@@ -2660,7 +2840,9 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
                             let mut p_ok = false;
                             for l in 0..nl {
                                 let v = raw[(t * n_patch + p) * nl + l];
-                                if is_valid(v) {
+                                let ok = is_valid(v);
+                                t_mask.push(ok);
+                                if ok {
                                     let w =
                                         weights.and_then(|arr| arr.get(l).copied()).unwrap_or(1.0);
                                     p_sum += v * w;
@@ -2672,13 +2854,21 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
                                 cnt += 1;
                             }
                         } else {
-                            let v0 = raw[(t * n_patch + p) * nl];
+                            let mut v0 = f64::NAN;
+                            for l in 0..nl {
+                                let v = raw[(t * n_patch + p) * nl + l];
+                                t_mask.push(is_valid(v));
+                                if l == 0 {
+                                    v0 = v;
+                                }
+                            }
                             if is_valid(v0) {
                                 acc += v0;
                                 cnt += 1;
                             }
                         }
                     }
+                    cell_masks.push(t_mask);
                     series.push(if cnt > 0 { acc / cnt as f64 } else { f64::NAN });
                     if let Some(ls) = layer_series.as_mut() {
                         for l in 0..nl {
@@ -2699,7 +2889,7 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
                         }
                     }
                 }
-                Ok((series, layer_series))
+                Ok((series, cell_masks, layer_series))
             };
 
         let nox_is_volumetric = file
@@ -2709,14 +2899,14 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
                 |attr| matches!(attr, netcdf::AttributeValue::Str(ref u) if u.contains("m-3")),
             );
 
-        let (pw, pw_l) = read_patch_mean("CDR_SOIL_PH_PW", false, None)?;
-        let (lab, lab_l) = read_patch_mean("CDR_SOIL_PH_LAB", false, None)?;
-        let (rock, _) = read_patch_mean("CDR_ROCK_MASS", true, None)?;
-        let (diss, _) = read_patch_mean("CDR_DISS_RATE", false, None)?;
-        let (nco2, _) = read_patch_mean("CDR_NET_SOIL_CO2", false, None)?;
-        let (lta, _) = read_patch_mean("CDR_LEACH_TA", false, None)?;
-        let (ldic, _) = read_patch_mean("CDR_LEACH_DIC", false, None)?;
-        let (nox, _) = read_patch_mean(
+        let (pw, m_pw, pw_l) = read_patch_mean("CDR_SOIL_PH_PW", false, None)?;
+        let (lab, m_lab, lab_l) = read_patch_mean("CDR_SOIL_PH_LAB", false, None)?;
+        let (rock, m_rock, _) = read_patch_mean("CDR_ROCK_MASS", true, None)?;
+        let (diss, m_diss, _) = read_patch_mean("CDR_DISS_RATE", false, None)?;
+        let (nco2, m_nco2, _) = read_patch_mean("CDR_NET_SOIL_CO2", false, None)?;
+        let (lta, m_lta, _) = read_patch_mean("CDR_LEACH_TA", false, None)?;
+        let (ldic, m_ldic, _) = read_patch_mean("CDR_LEACH_DIC", false, None)?;
+        let (nox, m_nox, _) = read_patch_mean(
             "CDR_NOX_FLUX",
             true,
             if nox_is_volumetric {
@@ -2725,13 +2915,15 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
                 None
             },
         )?;
-        let (nh3, _) = read_patch_mean("CDR_NH3_FRAC", false, None)?;
+        let (nh3, m_nh3, _) = read_patch_mean("CDR_NH3_FRAC", false, None)?;
 
         if file.variable("CDR_APPLIED_ROCK_CUM").is_some() {
-            let (applied, _) = read_patch_mean("CDR_APPLIED_ROCK_CUM", false, None)?;
+            let (applied, m_applied, _) = read_patch_mean("CDR_APPLIED_ROCK_CUM", false, None)?;
             applied_rock_cum_t_ha.extend(applied.into_iter().map(|v| v * 10.0));
+            mask_applied_rock_cum.extend(m_applied);
         } else {
             applied_rock_cum_t_ha.resize(applied_rock_cum_t_ha.len() + nt, f64::NAN);
+            mask_applied_rock_cum.resize(mask_applied_rock_cum.len() + nt, Vec::new());
         }
 
         ph_pw_mean.extend(pw);
@@ -2743,6 +2935,15 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
         leach_dic_rate.extend(ldic);
         nox_flux.extend(nox);
         nh3_frac.extend(nh3);
+        mask_ph_pw.extend(m_pw);
+        mask_ph_lab.extend(m_lab);
+        mask_rock_mass.extend(m_rock);
+        mask_diss_rate.extend(m_diss);
+        mask_net_soil_co2.extend(m_nco2);
+        mask_leach_ta.extend(m_lta);
+        mask_leach_dic.extend(m_ldic);
+        mask_nox_flux.extend(m_nox);
+        mask_nh3_frac.extend(m_nh3);
 
         if let Some(ls) = pw_l {
             for (j, vals) in ls.into_iter().enumerate().take(10) {
@@ -2779,6 +2980,18 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
             riv_precip_rate.extend(read_file_1d(&file, fp, "CDR_RIV_CACO3_PRECIP")?);
             ocean_ta_rate.extend(read_file_1d(&file, fp, "CDR_OCEAN_EXPORT_TA")?);
             ocean_cdr_rate.extend(read_file_1d(&file, fp, "CDR_OCEAN_NET_CDR")?);
+            mask_riv_ph.extend(read_river_cell_masks(
+                &file,
+                "CDR_RIV_PH",
+                nt,
+                file_riv_cells,
+            )?);
+            mask_riv_omega_cal.extend(read_river_cell_masks(
+                &file,
+                "CDR_RIV_OMEGA_CAL",
+                nt,
+                file_riv_cells,
+            )?);
             if let Some(omega_v) = file.variable("CDR_RIV_OMEGA_CAL") {
                 for val in omega_v.get_values::<f64, _>(..)? {
                     if is_valid(val) {
@@ -2795,6 +3008,8 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
             ] {
                 series.resize(series.len() + nt, f64::NAN);
             }
+            mask_riv_ph.resize(mask_riv_ph.len() + nt, Vec::new());
+            mask_riv_omega_cal.resize(mask_riv_omega_cal.len() + nt, Vec::new());
         }
     }
 
@@ -2867,24 +3082,30 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
     }
 
     let validity = MetricValidityMasks {
-        diss_rate: diss_rate.iter().map(|v| v.is_finite()).collect(),
-        net_soil_co2: net_soil_co2_rate.iter().map(|v| v.is_finite()).collect(),
-        leach_ta: leach_ta_rate.iter().map(|v| v.is_finite()).collect(),
-        leach_dic: leach_dic_rate.iter().map(|v| v.is_finite()).collect(),
-        ph_pw: ph_pw_mean.iter().map(|v| v.is_finite()).collect(),
-        ph_lab: ph_lab_mean.iter().map(|v| v.is_finite()).collect(),
+        diss_rate: mask_diss_rate,
+        net_soil_co2: mask_net_soil_co2,
+        leach_ta: mask_leach_ta,
+        leach_dic: mask_leach_dic,
+        applied_rock_cum: mask_applied_rock_cum,
+        rock_mass: mask_rock_mass,
+        ph_pw: mask_ph_pw,
+        ph_lab: mask_ph_lab,
+        nox_flux: mask_nox_flux,
+        nh3_frac: mask_nh3_frac,
         riv_degas: (0..time_unix.len())
-            .map(|i| has_river && riv_degas_rate[i].is_finite())
+            .map(|i| vec![has_river && riv_degas_rate[i].is_finite()])
             .collect(),
         riv_precip: (0..time_unix.len())
-            .map(|i| has_river && riv_precip_rate[i].is_finite())
+            .map(|i| vec![has_river && riv_precip_rate[i].is_finite()])
             .collect(),
         ocean_ta: (0..time_unix.len())
-            .map(|i| has_river && ocean_ta_rate[i].is_finite())
+            .map(|i| vec![has_river && ocean_ta_rate[i].is_finite()])
             .collect(),
         ocean_cdr: (0..time_unix.len())
-            .map(|i| has_river && ocean_cdr_rate[i].is_finite())
+            .map(|i| vec![has_river && ocean_cdr_rate[i].is_finite()])
             .collect(),
+        riv_ph: mask_riv_ph,
+        riv_omega_cal: mask_riv_omega_cal,
     };
 
     // Integrate rates: dissolution_kg_m2_s * 10 = t ha-1 s-1; mol C m-2 s-1 * 44.01e-3 * 10 = t CO2 ha-1 s-1.
@@ -3034,6 +3255,59 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
 
 fn is_valid(v: f64) -> bool {
     v.is_finite() && (v - colm_core::MISSING).abs() > 1.0e20 && v.abs() < 1.0e30
+}
+
+fn cdr_history_file_sort_key(fp: &Path) -> Result<(f64, i64)> {
+    let file = netcdf::open(fp).with_context(|| format!("cannot open {}", fp.display()))?;
+    let t_var = file.variable("time").context("CDR history missing time")?;
+    let t_vals = t_var.get_values::<f64, _>(..)?;
+    if t_vals.is_empty() {
+        return Ok((f64::INFINITY, i64::MAX));
+    }
+    let unix_times = colm_hist::time::unix_seconds(&t_vals);
+    let first_unix = unix_times[0];
+    if file.variable("CDR_WINDOW_START_SECONDS").is_some() {
+        let starts = read_file_1d(&file, fp, "CDR_WINDOW_START_SECONDS")?;
+        if let Some(&s0) = starts.first() {
+            if is_valid(s0) {
+                return Ok((s0, first_unix));
+            }
+        }
+    }
+    if file.variable("CDR_INTERVAL_SECONDS").is_some() {
+        let dts = read_file_1d(&file, fp, "CDR_INTERVAL_SECONDS")?;
+        if let Some(&dt0) = dts.first() {
+            if is_valid(dt0) && dt0 > 0.0 {
+                return Ok((first_unix as f64 - dt0, first_unix));
+            }
+        }
+    }
+    Ok((first_unix as f64, first_unix))
+}
+
+fn read_river_cell_masks(
+    file: &netcdf::File,
+    var_name: &str,
+    nt: usize,
+    n_riv_cells: usize,
+) -> Result<Vec<Vec<bool>>> {
+    if n_riv_cells == 0 {
+        return Ok(vec![Vec::new(); nt]);
+    }
+    let Some(var) = file.variable(var_name) else {
+        return Ok(vec![Vec::new(); nt]);
+    };
+    let raw = var.get_values::<f64, _>(..)?;
+    let mut masks = Vec::with_capacity(nt);
+    for t in 0..nt {
+        let mut row = Vec::with_capacity(n_riv_cells);
+        for c in 0..n_riv_cells {
+            let v = raw.get(t * n_riv_cells + c).copied().unwrap_or(f64::NAN);
+            row.push(is_valid(v));
+        }
+        masks.push(row);
+    }
+    Ok(masks)
 }
 
 fn nc_attr_f64(var: &netcdf::Variable, name: &str) -> Option<f64> {
@@ -4130,6 +4404,266 @@ mod tests {
         let err_asym =
             build_summary_with_control(&treat_no_degas, Some(&ctrl_no_ocean)).unwrap_err();
         assert!(format!("{err_asym:#}").contains("validity"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cdr_summary_rejects_mismatched_valid_patch_masks_and_identical_relative_paths_with_different_contents(
+    ) {
+        let tmp = std::env::temp_dir().join(format!("colm_cdr_grid_rel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let write_two_patch_case = |sub: &str,
+                                    solute_body: &str,
+                                    soilgrid_tile_body: &str,
+                                    applied: f64,
+                                    diss_pair: [f64; 2]| {
+            let dir = tmp.join(sub);
+            let hist_dir = dir.join("out").join("demo").join("history");
+            let inputs_dir = dir.join("inputs");
+            let sg_dir = inputs_dir.join("sg");
+            std::fs::create_dir_all(&hist_dir).unwrap();
+            std::fs::create_dir_all(&sg_dir).unwrap();
+            std::fs::write(inputs_dir.join("solute.nml"), solute_body).unwrap();
+            std::fs::write(sg_dir.join("tile_01.txt"), soilgrid_tile_body).unwrap();
+            std::fs::write(
+                dir.join("case.nml"),
+                "&nl_colm\n  DEF_CASE_NAME = 'demo'\n  DEF_dir_output = 'out'\n  DEF_solute_param_files = 'inputs/solute.nml'\n/\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("cdr.toml"),
+                format!(
+                    "[cdr]\nenabled = true\n[erw.soil]\nsource = \"soilgrids\"\nsoilgrids_dir = \"inputs/sg\"\n[erw.application]\nrate_t_ha = {}\n",
+                    applied * 10.0
+                ),
+            )
+            .unwrap();
+
+            let mut f = netcdf::create(hist_dir.join("demo_cdr_hist_2025-01.nc")).unwrap();
+            f.add_unlimited_dimension("time").unwrap();
+            f.add_dimension("patch", 2).unwrap();
+            f.add_variable::<f64>("CDR_PATCH_LON", &["patch"])
+                .unwrap()
+                .put_values(&[-88.2, -88.1], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_PATCH_LAT", &["patch"])
+                .unwrap()
+                .put_values(&[40.0, 40.1], ..)
+                .unwrap();
+            f.add_variable::<i32>("time", &["time"])
+                .unwrap()
+                .put_values(&[1440], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[86_400.0], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_APPLIED_ROCK_CUM", &["time", "patch"])
+                .unwrap()
+                .put_values(&[applied, applied], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_DISS_RATE", &["time", "patch"])
+                .unwrap()
+                .put_values(&diss_pair, ..)
+                .unwrap();
+            for name in [
+                "CDR_SOIL_PH_PW",
+                "CDR_SOIL_PH_LAB",
+                "CDR_ROCK_MASS",
+                "CDR_NET_SOIL_CO2",
+                "CDR_LEACH_TA",
+                "CDR_LEACH_DIC",
+                "CDR_NOX_FLUX",
+                "CDR_NH3_FRAC",
+            ] {
+                f.add_variable::<f64>(name, &["time", "patch"])
+                    .unwrap()
+                    .put_values(&[1.0, 1.0], ..)
+                    .unwrap();
+            }
+            dir
+        };
+
+        // Baseline valid 2-patch pair.
+        let treat_ok = write_two_patch_case("treat_ok", "ph_min = 4.0", "clay=25", 4.0, [0.1, 0.2]);
+        let ctrl_ok = write_two_patch_case("ctrl_ok", "ph_min = 4.0", "clay=25", 0.0, [0.0, 0.0]);
+        assert!(build_summary_with_control(&treat_ok, Some(&ctrl_ok)).is_ok());
+
+        // 1. Different valid grid subsets (patch 1 fill in Treatment vs both valid in Control) -> rejected!
+        let treat_half = write_two_patch_case(
+            "treat_half",
+            "ph_min = 4.0",
+            "clay=25",
+            4.0,
+            [0.1, colm_core::MISSING],
+        );
+        let err_grid = build_summary_with_control(&treat_half, Some(&ctrl_ok)).unwrap_err();
+        assert!(format!("{err_grid:#}").contains("validity mask"));
+
+        // 2. Same relative `DEF_solute_param_files` string `'inputs/solute.nml'` but different file contents -> rejected!
+        let ctrl_diff_sol =
+            write_two_patch_case("ctrl_diff_sol", "ph_min = 6.5", "clay=25", 0.0, [0.0, 0.0]);
+        let err_sol = build_summary_with_control(&treat_ok, Some(&ctrl_diff_sol)).unwrap_err();
+        assert!(format!("{err_sol:#}").contains("DEF_solute_param_files"));
+
+        // 3. Same relative `soilgrids_dir` string `"inputs/sg"` but different directory contents -> rejected!
+        let ctrl_diff_sg =
+            write_two_patch_case("ctrl_diff_sg", "ph_min = 4.0", "clay=90", 0.0, [0.0, 0.0]);
+        let err_sg = build_summary_with_control(&treat_ok, Some(&ctrl_diff_sg)).unwrap_err();
+        assert!(format!("{err_sg:#}").contains("soilgrids_dir"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cdr_summary_orders_switched_grouping_filenames_chronologically_without_false_overlap() {
+        let tmp = std::env::temp_dir().join(format!("colm_cdr_chrono_sort_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let hist_dir = tmp.join("out").join("demo").join("history");
+        std::fs::create_dir_all(&hist_dir).unwrap();
+        std::fs::write(
+            tmp.join("case.nml"),
+            "&nl_colm\n  DEF_CASE_NAME = 'demo'\n  DEF_dir_output = 'out'\n/\n",
+        )
+        .unwrap();
+
+        // Notice lexicographically `demo_cdr_hist_2020-02.nc` sorts BEFORE `demo_cdr_hist_2020.nc`
+        // (`'-'` ASCII 45 < `'.'` ASCII 46), even though `2020.nc` holds day 1 and `2020-02.nc` holds day 2.
+        let write_file = |fname: &str, min_label: i32, start_s: f64, end_s: f64, diss: f64| {
+            let mut f = netcdf::create(hist_dir.join(fname)).unwrap();
+            f.add_unlimited_dimension("time").unwrap();
+            f.add_dimension("patch", 1).unwrap();
+            f.add_variable::<i32>("time", &["time"])
+                .unwrap()
+                .put_values(&[min_label], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[86_400.0], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_WINDOW_START_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[start_s], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_WINDOW_END_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[end_s], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_APPLIED_ROCK_CUM", &["time", "patch"])
+                .unwrap()
+                .put_values(&[1.0], ..)
+                .unwrap();
+            for (name, val) in [
+                ("CDR_SOIL_PH_PW", 6.2),
+                ("CDR_SOIL_PH_LAB", 6.0),
+                ("CDR_ROCK_MASS", 0.9),
+                ("CDR_DISS_RATE", diss),
+                ("CDR_NET_SOIL_CO2", 0.0),
+                ("CDR_LEACH_TA", 0.0),
+                ("CDR_LEACH_DIC", 0.0),
+                ("CDR_NOX_FLUX", 0.0),
+                ("CDR_NH3_FRAC", 0.0),
+            ] {
+                f.add_variable::<f64>(name, &["time", "patch"])
+                    .unwrap()
+                    .put_values(&[val], ..)
+                    .unwrap();
+            }
+        };
+
+        write_file("demo_cdr_hist_2020.nc", 1440, 0.0, 86_400.0, 1.0e-7);
+        write_file(
+            "demo_cdr_hist_2020-02.nc",
+            2880,
+            86_400.0,
+            172_800.0,
+            1.0e-7,
+        );
+
+        let summary = build_summary_json(&tmp).unwrap();
+        assert_eq!(summary["available"], true);
+        assert_eq!(summary["files"], 2);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cdr_clone_control_from_run_snapshot_preserves_frozen_crop_and_model_after_source_edits() {
+        let tmp = std::env::temp_dir().join(format!("colm_cdr_clone_snap_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let src = tmp.join("site_a");
+        let run_dir = src.join("runs").join("op-snap-1");
+        std::fs::create_dir_all(&run_dir).unwrap();
+
+        // Source case was later edited to crop=true & newer rate, whereas the viewed run snapshot
+        // `runs/op-snap-1` had crop=false & SITE_lon_location = -88.2.
+        std::fs::write(
+            src.join(".colm-desktop.json"),
+            r#"{"crop":false,"engine":"rust"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            run_dir.join("case.nml"),
+            "&nl_colm\n  DEF_CASE_NAME = 'site_a'\n  DEF_dir_output = 'out'\n  SITE_lon_location = -88.2\n/\n",
+        )
+        .unwrap();
+        std::fs::write(
+            run_dir.join("cdr.toml"),
+            "[cdr]\nenabled = true\n[erw.soil]\ndefault_soil_ph = 5.8\n[erw.application]\nrate_t_ha = 50.0\n",
+        )
+        .unwrap();
+        let run_manifest = colm_model::MaterializedRun {
+            schema: colm_model::SCHEMA,
+            operation_id: "op-snap-1".into(),
+            source_case: src.clone(),
+            run_case: run_dir.clone(),
+            version: colm_model::VersionRef {
+                id: "official".into(),
+                revision: 1,
+            },
+            code: colm_model::CodeRef {
+                kind: colm_model::CodeKind::Official,
+                workspace: None,
+                commit: None,
+                source_sha256: "0".repeat(64),
+            },
+            case_sha256: "1".repeat(64),
+            effective_nml_sha256: "2".repeat(64),
+            overlay_sha256: "3".repeat(64),
+            revision_fingerprint: "fp-snap-1".into(),
+            artifact_paths: Vec::new(),
+            inputs: BTreeMap::new(),
+        };
+        std::fs::write(
+            run_dir.join(colm_model::RUN_MANIFEST),
+            serde_json::to_vec_pretty(&run_manifest).unwrap(),
+        )
+        .unwrap();
+
+        let dest = tmp.join("site_a_control");
+        cmd_clone_control(&run_dir, &dest).unwrap();
+
+        let meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dest.join(".colm-desktop.json")).unwrap())
+                .unwrap();
+        assert_eq!(meta["crop"], false);
+        assert!(dest.join(colm_model::BINDING_FILE).is_file());
+        let binding: colm_model::CaseBinding =
+            serde_json::from_slice(&std::fs::read(dest.join(colm_model::BINDING_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(
+            binding.version,
+            colm_model::VersionRef {
+                id: "official".into(),
+                revision: 1,
+            }
+        );
+        let ctrl_cdr =
+            CdrUiConfig::from_toml_str(&std::fs::read_to_string(dest.join("cdr.toml")).unwrap())
+                .unwrap();
+        assert!((ctrl_cdr.default_soil_ph - 5.8).abs() < 1.0e-12);
+        assert_eq!(ctrl_cdr.rate_t_ha, 0.0);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

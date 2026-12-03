@@ -1337,15 +1337,55 @@ where
         return Err(format!("对照算例路径不是目录：{}", path.display()));
     }
 
-    // 1. Explicit materialized run directory (<ctrl>/runs/<op>).
-    if path.join("model-run.json").is_file() {
-        if fetch_marker(&path).is_some() {
+    // 1. Explicit materialized run directory (<ctrl>/runs/<op>): verify completed ledger status.
+    let manifest_path = path.join(colm_model::RUN_MANIFEST);
+    if manifest_path.is_file() {
+        let manifest_bytes = std::fs::read(&manifest_path)
+            .map_err(|e| format!("读取对照运行清单 {} 失败：{e}", manifest_path.display()))?;
+        let run: colm_model::MaterializedRun = serde_json::from_slice(&manifest_bytes)
+            .map_err(|e| format!("对照运行清单 {} 格式无效：{e}", manifest_path.display()))?;
+        let lookup_source = run
+            .source_case
+            .canonicalize()
+            .unwrap_or_else(|_| run.source_case.clone());
+        let rows = lookup_rows(&lookup_source)?;
+        let matching = rows.iter().find(|row| {
+            let id_match = row["operation_id"].as_str() == Some(run.operation_id.as_str());
+            let dir_match = row["run_case"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|rc| {
+                    PathBuf::from(rc)
+                        .canonicalize()
+                        .unwrap_or_else(|_| PathBuf::from(rc))
+                })
+                .is_some_and(|rc| rc == path);
+            id_match || dir_match
+        });
+        let Some(row) = matching else {
+            return Err(format!(
+                "对照运行 {} 在历史台账中无已完成的运行记录，不能用于配对计算",
+                path.display()
+            ));
+        };
+        if row["needs_reconciliation"].as_bool() == Some(true) {
+            return Err("对照运行状态尚待核对（可能未正常完成），请核对后再配对计算".into());
+        }
+        let status = row["status"].as_str().unwrap_or("unknown");
+        if !matches!(status, "succeeded" | "completed") {
+            return Err(format!(
+                "对照运行当前状态为 {status}（尚未成功完成），不能作为对照基准"
+            ));
+        }
+        if fetch_marker(&path).is_some()
+            || row["local_results"]["status"].as_str() == Some("partial")
+        {
             return Err("对照算例仅存在部分取回结果，请先将其完整结果取回本机后再配对计算".into());
         }
         if has_cdr_history(&path) {
             return Ok(path.to_string_lossy().into_owned());
         }
-        if path.join(".colm-remote.json").is_file() {
+        if row["server"].is_string() || path.join(".colm-remote.json").is_file() {
             return Err("对照算例结果仍在服务器上，请先将完整结果取回本机后再配对计算".into());
         }
         return Err(format!(
@@ -1357,11 +1397,13 @@ where
     // 2. Source case directory: consult ledger rows (newest completed run first).
     let mut saw_partial = false;
     let mut saw_remote_unfetched = false;
+    let mut saw_incomplete = false;
     let rows = lookup_rows(&path)?;
     for row in &rows {
         if row["needs_reconciliation"].as_bool() == Some(true)
             || !matches!(row["status"].as_str(), Some("succeeded" | "completed"))
         {
+            saw_incomplete = true;
             continue;
         }
         let Some(run_case_str) = row["run_case"].as_str().filter(|s| !s.is_empty()) else {
@@ -1383,43 +1425,11 @@ where
         }
     }
 
-    // 3. Fallback scan under <source>/runs/* (sorted newest manifest mtime first).
-    let runs_dir = path.join("runs");
-    if runs_dir.is_dir() {
-        let mut run_candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&runs_dir) {
-            for entry in entries.flatten() {
-                let candidate = entry.path();
-                let manifest = candidate.join("model-run.json");
-                if candidate.is_dir() && manifest.is_file() {
-                    let modified = std::fs::metadata(&manifest)
-                        .and_then(|m| m.modified())
-                        .unwrap_or(std::time::UNIX_EPOCH);
-                    run_candidates.push((modified, candidate));
-                }
-            }
-        }
-        run_candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-        for (_, candidate) in run_candidates {
-            if fetch_marker(&candidate).is_some() {
-                saw_partial = true;
-                continue;
-            }
-            if has_cdr_history(&candidate) {
-                let canonical = candidate.canonicalize().unwrap_or(candidate);
-                return Ok(canonical.to_string_lossy().into_owned());
-            }
-            if candidate.join(".colm-remote.json").is_file() {
-                saw_remote_unfetched = true;
-            }
-        }
-    }
-
-    // 4. Direct CLI / legacy output directory.
+    // 3. Direct CLI / legacy output directory (only when no `runs/` snapshots or incomplete ledger entries exist).
     if fetch_marker(&path).is_some() {
         return Err("对照算例仅存在部分取回结果，请先将其完整结果取回本机后再配对计算".into());
     }
-    if !saw_partial && has_cdr_history(&path) {
+    if rows.is_empty() && !path.join("runs").is_dir() && !saw_partial && has_cdr_history(&path) {
         return Ok(path.to_string_lossy().into_owned());
     }
 
@@ -1427,6 +1437,11 @@ where
         Err("对照算例仅存在部分取回结果，请先将其完整结果取回本机后再配对计算".into())
     } else if saw_remote_unfetched || path.join(".colm-remote.json").is_file() {
         Err("对照算例结果仍在服务器上，请先将完整结果取回本机后再配对计算".into())
+    } else if saw_incomplete {
+        Err(format!(
+            "对照算例 {} 仅有运行中、失败或待核对的运行，尚未有成功完成的本地 CDR 对照结果",
+            path.display()
+        ))
     } else {
         Err(format!(
             "未在对照算例 {} 找到已完成的本地 CDR 运行结果（包括 runs/<operation>）",
@@ -1928,21 +1943,50 @@ mod tests {
         let run_dir = src.join("runs").join("op-local-1");
         let hist_dir = run_dir.join("out").join("ctrl_case").join("history");
         std::fs::create_dir_all(&hist_dir).unwrap();
-        std::fs::write(run_dir.join("model-run.json"), "{}").unwrap();
+        let manifest = colm_model::MaterializedRun {
+            schema: colm_model::SCHEMA,
+            operation_id: "op-local-1".into(),
+            source_case: src.clone(),
+            run_case: run_dir.clone(),
+            version: colm_model::VersionRef {
+                id: "official".into(),
+                revision: 1,
+            },
+            code: colm_model::CodeRef {
+                kind: colm_model::CodeKind::Official,
+                workspace: None,
+                commit: None,
+                source_sha256: "0".repeat(64),
+            },
+            case_sha256: "1".repeat(64),
+            effective_nml_sha256: "2".repeat(64),
+            overlay_sha256: "3".repeat(64),
+            revision_fingerprint: "fp-ctrl-1".into(),
+            artifact_paths: Vec::new(),
+            inputs: std::collections::BTreeMap::new(),
+        };
+        std::fs::write(
+            run_dir.join(colm_model::RUN_MANIFEST),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
         std::fs::write(
             hist_dir.join("ctrl_case_cdr_hist_2020-01.nc"),
             b"placeholder",
         )
         .unwrap();
 
-        // 1. Source dir resolves to runs/<op> via ledger rows.
+        let succeeded_row = json!({
+            "operation_id": "op-local-1",
+            "status": "succeeded",
+            "needs_reconciliation": false,
+            "run_case": run_dir.to_string_lossy().to_string(),
+            "local_results": {"status": "complete"}
+        });
+
+        // 1. Source dir resolves to runs/<op> via succeeded ledger row.
         let resolved_ledger = super::local_control_result_dir_with(src.to_str().unwrap(), |_| {
-            Ok(vec![json!({
-                "status": "succeeded",
-                "needs_reconciliation": false,
-                "run_case": run_dir.to_string_lossy().to_string(),
-                "local_results": {"status": "complete"}
-            })])
+            Ok(vec![succeeded_row.clone()])
         })
         .unwrap();
         assert_eq!(
@@ -1950,29 +1994,65 @@ mod tests {
             run_dir.canonicalize().unwrap().to_string_lossy()
         );
 
-        // 2. Source dir resolves to runs/<op> via runs/ fallback even when ledger has no rows.
-        let resolved_fallback =
-            super::local_control_result_dir_with(src.to_str().unwrap(), |_| Ok(Vec::new()))
-                .unwrap();
-        assert_eq!(
-            resolved_fallback,
-            run_dir.canonicalize().unwrap().to_string_lossy()
-        );
-
-        // 3. Explicit <ctrl>/runs/<op> passthrough works cleanly.
+        // 2. Explicit <ctrl>/runs/<op> resolves when ledger confirms succeeded status.
         let resolved_direct =
-            super::local_control_result_dir_with(run_dir.to_str().unwrap(), |_| Ok(Vec::new()))
-                .unwrap();
+            super::local_control_result_dir_with(run_dir.to_str().unwrap(), |_| {
+                Ok(vec![succeeded_row.clone()])
+            })
+            .unwrap();
         assert_eq!(
             resolved_direct,
             run_dir.canonicalize().unwrap().to_string_lossy()
         );
 
-        // 4. Partial fetch marker rejects both run_dir and source_dir.
-        std::fs::write(run_dir.join(super::FETCH_MARK), r#"{"vars":"f_co2"}"#).unwrap();
-        let partial_err =
+        // 3. Running or failed runs (even with CDR .nc files already on disk) are REJECTED on both
+        //    source dir and explicit <ctrl>/runs/<op>, and orphan runs without ledger records are rejected!
+        for bad_status in ["running", "failed"] {
+            let bad_row = json!({
+                "operation_id": "op-local-1",
+                "status": bad_status,
+                "needs_reconciliation": false,
+                "run_case": run_dir.to_string_lossy().to_string(),
+                "local_results": {"status": "complete"}
+            });
+            let src_err = super::local_control_result_dir_with(src.to_str().unwrap(), |_| {
+                Ok(vec![bad_row.clone()])
+            })
+            .unwrap_err();
+            assert!(
+                src_err.contains("运行中、失败") || src_err.contains("未成功"),
+                "expected incomplete run rejection on source dir ({bad_status}), got: {src_err}"
+            );
+            let run_err = super::local_control_result_dir_with(run_dir.to_str().unwrap(), |_| {
+                Ok(vec![bad_row])
+            })
+            .unwrap_err();
+            assert!(
+                run_err.contains(bad_status),
+                "expected explicit run rejection for {bad_status}, got: {run_err}"
+            );
+        }
+        let orphan_err =
+            super::local_control_result_dir_with(run_dir.to_str().unwrap(), |_| Ok(Vec::new()))
+                .unwrap_err();
+        assert!(
+            orphan_err.contains("无已完成的运行记录"),
+            "got: {orphan_err}"
+        );
+        let unverified_src_err =
             super::local_control_result_dir_with(src.to_str().unwrap(), |_| Ok(Vec::new()))
                 .unwrap_err();
+        assert!(
+            unverified_src_err.contains("未在对照算例"),
+            "got: {unverified_src_err}"
+        );
+
+        // 4. Partial fetch marker rejects both run_dir and source_dir.
+        std::fs::write(run_dir.join(super::FETCH_MARK), r#"{"vars":"f_co2"}"#).unwrap();
+        let partial_err = super::local_control_result_dir_with(src.to_str().unwrap(), |_| {
+            Ok(vec![succeeded_row.clone()])
+        })
+        .unwrap_err();
         assert!(partial_err.contains("部分取回"), "got: {partial_err}");
 
         // 5. Remote unfetched run dir without local CDR history is rejected clearly.
@@ -1986,9 +2066,17 @@ mod tests {
             br#"{"host":"hpc","remote_case":"/srv/ctrl/runs/op-remote-1"}"#,
         )
         .unwrap();
-        let remote_err =
-            super::local_control_result_dir_with(remote_src.to_str().unwrap(), |_| Ok(Vec::new()))
-                .unwrap_err();
+        let remote_err = super::local_control_result_dir_with(remote_src.to_str().unwrap(), |_| {
+            Ok(vec![json!({
+                "operation_id": "op-remote-1",
+                "status": "succeeded",
+                "needs_reconciliation": false,
+                "run_case": remote_run.to_string_lossy().to_string(),
+                "server": "hpc",
+                "local_results": {"status": "missing"}
+            })])
+        })
+        .unwrap_err();
         assert!(remote_err.contains("服务器"), "got: {remote_err}");
 
         // 6. Direct legacy CLI output directory without runs/ resolves to itself.

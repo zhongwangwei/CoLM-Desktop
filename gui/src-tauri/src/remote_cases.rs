@@ -981,6 +981,32 @@ pub(crate) struct SyncCommitted {
     pub(crate) cleanup_warning: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyncFailure {
+    /// Confirmed never committed on the server (local preflight error, remote validation error,
+    /// or clean server-side rollback): safe to roll back local edits.
+    Uncommitted(String),
+    /// Remote outcome is unconfirmed (e.g. lost SSH receipt, network disconnect/timeout, or
+    /// rollback failure): local edits must NOT be blindly rolled back.
+    Uncertain(String),
+}
+
+impl SyncFailure {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::Uncommitted(msg) | Self::Uncertain(msg) => msg,
+        }
+    }
+}
+
+pub(crate) fn classify_remote_sync_error(err: String) -> SyncFailure {
+    if err.contains("COLM_REMOTE_SYNC_UNCOMMITTED") {
+        SyncFailure::Uncommitted(err)
+    } else {
+        SyncFailure::Uncertain(err)
+    }
+}
+
 fn case_sync_mutex(dir: &str) -> Arc<tauri::async_runtime::Mutex<()>> {
     static CASE_SYNC_LOCKS: OnceLock<
         std::sync::Mutex<HashMap<PathBuf, Arc<tauri::async_runtime::Mutex<()>>>>,
@@ -1006,10 +1032,10 @@ where
     fut.await
 }
 
-fn finalize_sync_outcome(
-    remote_result: Result<(), String>,
+fn finalize_sync_outcome<E>(
+    remote_result: Result<(), E>,
     cleanup_result: Result<(), String>,
-) -> Result<SyncCommitted, String> {
+) -> Result<SyncCommitted, E> {
     remote_result?;
     Ok(SyncCommitted {
         cleanup_warning: cleanup_result.err(),
@@ -1019,28 +1045,34 @@ fn finalize_sync_outcome(
 pub(crate) async fn sync_case_unlocked(
     app: &tauri::AppHandle,
     dir: &str,
-) -> Result<SyncCommitted, String> {
-    let Some((host, remote)) = crate::remote::server_case_owner(dir)? else {
+) -> Result<SyncCommitted, SyncFailure> {
+    let Some((host, remote)) =
+        crate::remote::server_case_owner(dir).map_err(SyncFailure::Uncommitted)?
+    else {
         return Ok(SyncCommitted {
             cleanup_warning: None,
         });
     };
-    let server = crate::remote::server_for(app.clone(), &host)?;
-    let preview = crate::model::model_case_context_unleased(dir.to_owned(), None).await?;
+    let server = crate::remote::server_for(app.clone(), &host).map_err(SyncFailure::Uncommitted)?;
+    let preview = crate::model::model_case_context_unleased(dir.to_owned(), None)
+        .await
+        .map_err(SyncFailure::Uncommitted)?;
     let preview_dir = PathBuf::from(&preview.entry.dir);
     let _preview_cleanup = PreviewCleanup(preview_dir.clone());
     let source_dir = PathBuf::from(dir);
     let result = async {
         let dir = preview_dir.as_path();
         let doc = colm_namelist::parse(
-            &std::fs::read_to_string(dir.join("case.nml")).map_err(|e| e.to_string())?,
+            &std::fs::read_to_string(dir.join("case.nml"))
+                .map_err(|e| SyncFailure::Uncommitted(e.to_string()))?,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| SyncFailure::Uncommitted(e.to_string()))?;
         let checks = merge_server_checks(
-            crate::config::server_runtime_paths(&doc, &source_dir, None)?,
-            cdr_server_checks(dir, &remote)?,
+            crate::config::server_runtime_paths(&doc, &source_dir, None)
+                .map_err(SyncFailure::Uncommitted)?,
+            cdr_server_checks(dir, &remote).map_err(SyncFailure::Uncommitted)?,
         );
-        let files = publish_files(dir, &remote)?;
+        let files = publish_files(dir, &remote).map_err(SyncFailure::Uncommitted)?;
         command(
             app,
             &server,
@@ -1048,7 +1080,8 @@ pub(crate) async fn sync_case_unlocked(
             &json!({"out":remote,"files":files,"checks":checks}),
             None,
         )
-        .await?;
+        .await
+        .map_err(classify_remote_sync_error)?;
         Ok(())
     }
     .await;
@@ -1058,7 +1091,9 @@ pub(crate) async fn sync_case_unlocked(
 }
 
 pub(crate) async fn sync_case(app: &tauri::AppHandle, dir: &str) -> Result<(), String> {
-    let committed = with_case_sync_lock(dir, sync_case_unlocked(app, dir)).await?;
+    let committed = with_case_sync_lock(dir, sync_case_unlocked(app, dir))
+        .await
+        .map_err(SyncFailure::into_message)?;
     if let Some(warning) = committed.cleanup_warning {
         eprintln!("warning: {warning}");
     }
@@ -1364,18 +1399,20 @@ river = { "background_file" = "/server/cdr/inline_glorich.csv" }
 
     #[test]
     fn finalize_sync_outcome_keeps_remote_commit_when_local_preview_cleanup_fails() {
-        let committed =
-            super::finalize_sync_outcome(Ok(()), Err("cleanup permission denied".into()))
-                .expect("committed remote sync must remain Ok when local preview cleanup fails");
+        let committed = super::finalize_sync_outcome(
+            Ok::<(), String>(()),
+            Err("cleanup permission denied".into()),
+        )
+        .expect("committed remote sync must remain Ok when local preview cleanup fails");
         assert_eq!(
             committed.cleanup_warning.as_deref(),
             Some("cleanup permission denied")
         );
 
-        let clean = super::finalize_sync_outcome(Ok(()), Ok(())).unwrap();
+        let clean = super::finalize_sync_outcome(Ok::<(), String>(()), Ok(())).unwrap();
         assert!(clean.cleanup_warning.is_none());
 
-        let failed = super::finalize_sync_outcome(Err("ssh timeout".into()), Ok(()));
+        let failed = super::finalize_sync_outcome(Err("ssh timeout".to_owned()), Ok(()));
         assert!(matches!(failed, Err(ref msg) if msg == "ssh timeout"));
     }
 
@@ -1424,5 +1461,21 @@ river = { "background_file" = "/server/cdr/inline_glorich.csv" }
             "concurrent case saves must not interleave inside lock_case_sync: {recorded:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn classify_remote_sync_error_distinguishes_uncommitted_from_lost_receipt() {
+        assert_eq!(
+            super::classify_remote_sync_error(
+                "COLM_REMOTE_SYNC_UNCOMMITTED: missing server input".into()
+            ),
+            super::SyncFailure::Uncommitted(
+                "COLM_REMOTE_SYNC_UNCOMMITTED: missing server input".into()
+            )
+        );
+        assert_eq!(
+            super::classify_remote_sync_error("ssh connection reset before exit receipt".into()),
+            super::SyncFailure::Uncertain("ssh connection reset before exit receipt".into())
+        );
     }
 }

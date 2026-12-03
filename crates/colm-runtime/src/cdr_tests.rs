@@ -3648,3 +3648,192 @@ fn cdr_history_switching_daily_to_monthly_preserves_completed_daily_record_and_a
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn cdr_history_soil_only_overwrite_and_append_clears_stale_river_fluxes_with_fill() {
+    use crate::cdr_io::{cdr_history_path, CdrHistoryAccumulator, CdrPatchHistorySnapshot};
+    use colm_core::cdr::{
+        BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState, RiverCdrState,
+    };
+    use colm_core::CalendarTime;
+    use colm_hist::schedule::{tick_seconds, ScheduledRecord};
+
+    let dir = std::env::temp_dir().join(format!("colm_cdr_hist_noriv_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let t1_tick = tick_seconds(2020, 2, 0).unwrap();
+    let t2_tick = tick_seconds(2020, 3, 0).unwrap();
+    let t3_tick = tick_seconds(2020, 4, 0).unwrap();
+    let t1 = CalendarTime {
+        year: 2020,
+        julian_day: 2,
+        seconds: 0,
+    };
+    let t2 = CalendarTime {
+        year: 2020,
+        julian_day: 3,
+        seconds: 0,
+    };
+    let t3 = CalendarTime {
+        year: 2020,
+        julian_day: 4,
+        seconds: 0,
+    };
+    let records = vec![
+        ScheduledRecord {
+            record: 0,
+            suffix: "2020-01".to_owned(),
+            write_at_tick: t1_tick,
+            label_minutes: t1_tick / 60 - 720,
+            natural_boundary: true,
+        },
+        ScheduledRecord {
+            record: 1,
+            suffix: "2020-01".to_owned(),
+            write_at_tick: t2_tick,
+            label_minutes: t2_tick / 60 - 720,
+            natural_boundary: true,
+        },
+        ScheduledRecord {
+            record: 2,
+            suffix: "2020-01".to_owned(),
+            write_at_tick: t3_tick,
+            label_minutes: t3_tick / 60 - 720,
+            natural_boundary: true,
+        },
+    ];
+    let dz = [0.1; SOIL_LAYERS];
+    let erw = ErwPatchState {
+        layers: (0..SOIL_LAYERS)
+            .map(|_| ErwLayerState {
+                soil_ph_pw: 6.2,
+                soil_ph_lab: 6.0,
+                pco2_atm: 0.004,
+                cec_molc_m2: 10.0,
+                appelo_alpha: 3.4,
+                exch_ca_molc_m2: 5.0,
+                exch_mg_molc_m2: 1.5,
+                exch_nak_molc_m2: 0.5,
+                exch_al_molc_m2: 0.1,
+                exch_h_molc_m2: 2.9,
+                soil_sic_mol_m2: 0.0,
+                soil_amsi_mol_m2: 0.0,
+                beerling_ta_offset_mol_l: 0.0,
+                bins: vec![PsdBinState::default()],
+            })
+            .collect(),
+        applied_rock_cum_kg_m2: 5.0,
+        dissolved_rock_cum_kg_m2: 0.2,
+        cdr_soil_cum_mol_m2: 0.3,
+        baseline_soil_ph_pw: [6.0; SOIL_LAYERS],
+        baseline_divalent_mol_l: [1.0e-3; SOIL_LAYERS],
+        baseline_aq_conc_mol_l: [0.0; 6],
+        last_bgc_diag: BgcCdrDiagnostics::new(SOIL_LAYERS),
+        last_fluxes: ErwStepFluxes {
+            dissolution_kg_m2_s: 1.0e-7,
+            cdr_soil_mol_m2_s: 2.0e-7,
+            ..ErwStepFluxes::default()
+        },
+    };
+    let snap = [CdrPatchHistorySnapshot {
+        soil_dz_m: dz,
+        erw: Some(&erw),
+        material_step: None,
+    }];
+    let riv0 = RiverCdrState::new(2);
+    let mut riv1 = RiverCdrState::new(2);
+    riv1.degas_cum_mol_c = 10.0;
+    riv1.precip_cum_mol_c = 5.0;
+    riv1.ocean_export_ta_cum_molc = 80.0;
+    riv1.ocean_cdr_cum_mol_c = 60.0;
+    riv1.last_ph = vec![7.8, 7.9];
+    riv1.last_omega_calcite = vec![1.5, 1.6];
+    let mut riv2 = riv1.clone();
+    riv2.degas_cum_mol_c = 25.0;
+    riv2.precip_cum_mol_c = 12.0;
+    riv2.ocean_export_ta_cum_molc = 160.0;
+    riv2.ocean_cdr_cum_mol_c = 120.0;
+    riv2.last_ph = vec![8.0, 8.1];
+    riv2.last_omega_calcite = vec![1.7, 1.8];
+
+    // 1. Initial coupled land+river run writes slot 0 and slot 1 with non-zero river fluxes.
+    let mut acc_riv = CdrHistoryAccumulator::new_with_records(
+        dir.clone(),
+        "demo".to_owned(),
+        records.clone(),
+        [0, 1, 2, 3, 4, 5],
+        false,
+        Some(&riv0),
+    );
+    acc_riv
+        .push_snapshots(t1, 86_400.0, false, &snap, Some(&riv1))
+        .unwrap()
+        .unwrap();
+    acc_riv
+        .push_snapshots(t2, 86_400.0, false, &snap, Some(&riv2))
+        .unwrap()
+        .unwrap();
+
+    // 2. Soil-only resume (river = None) overwrites slot 1 (via overwrite_slot=Some(1)) and appends slot 2.
+    let mut acc_soil = CdrHistoryAccumulator::new_with_records(
+        dir.clone(),
+        "demo".to_owned(),
+        records[1..].to_vec(),
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    acc_soil
+        .push_snapshots(t2, 86_400.0, false, &snap, None)
+        .unwrap()
+        .unwrap();
+    acc_soil
+        .push_snapshots(t3, 86_400.0, false, &snap, None)
+        .unwrap()
+        .unwrap();
+
+    let nc = netcdf::open(cdr_history_path(&dir, "demo", "2020-01")).unwrap();
+    for var_name in [
+        "CDR_RIV_DEGAS_CO2",
+        "CDR_RIV_CACO3_PRECIP",
+        "CDR_OCEAN_EXPORT_TA",
+        "CDR_OCEAN_NET_CDR",
+    ] {
+        let vals = nc
+            .variable(var_name)
+            .unwrap()
+            .get_values::<f64, _>(..)
+            .unwrap();
+        assert_eq!(vals.len(), 3);
+        assert!(
+            vals[0] != colm_core::MISSING && vals[0] > 0.0,
+            "{var_name}[0] must keep day 1 river flux"
+        );
+        assert_eq!(
+            vals[1],
+            colm_core::MISSING,
+            "{var_name}[1] must be filled with MISSING after soil-only overwrite"
+        );
+        assert_eq!(
+            vals[2],
+            colm_core::MISSING,
+            "{var_name}[2] must be filled with MISSING on soil-only append"
+        );
+    }
+    for var_name in ["CDR_RIV_PH", "CDR_RIV_OMEGA_CAL"] {
+        let vals = nc
+            .variable(var_name)
+            .unwrap()
+            .get_values::<f64, _>(..)
+            .unwrap();
+        assert_eq!(vals.len(), 6);
+        assert!(vals[0..2].iter().all(|&v| v != colm_core::MISSING));
+        assert!(
+            vals[2..6].iter().all(|&v| v == colm_core::MISSING),
+            "{var_name} slots 1 & 2 must be filled with MISSING, got {vals:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

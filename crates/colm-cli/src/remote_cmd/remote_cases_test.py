@@ -690,4 +690,34 @@ if args[0] == 'new' and '--mode' in args and get('--mode') == 'urban':
         self.assertTrue((pub_out/'p.csv').is_file())
         self.assertTrue((pub_out/'.colm-desktop-publication.json').is_file())
 
+    def test_sync_marks_uncommitted_errors_only_when_server_is_confirmed_unchanged(self):
+        out = self.root/'projects'/'sync-marker'
+        created = self.run_action('create', {'out': str(out), 'kind': 'site', 'site': '/data/site.nc'})
+        files = dict(created['files'])
+        files['cdr.toml'] = '[cdr]\nenabled = false\n'
+        self.run_action('publish', {'out': str(out), 'token': created['token'], 'files': files})
+
+        # 1. Pre-apply validation failure emits COLM_REMOTE_SYNC_UNCOMMITTED.
+        bad_payload = json.dumps({'cli': str(self.cli), 'action': 'sync', 'request': {'out': str(out), 'files': files, 'checks': [{'path': '/missing/input.nc', 'directory': False}]}})
+        bad_sync = subprocess.run([sys.executable, str(SCRIPT), bad_payload], capture_output=True, text=True)
+        self.assertNotEqual(bad_sync.returncode, 0)
+        self.assertIn('COLM_REMOTE_SYNC_UNCOMMITTED', bad_sync.stderr)
+
+        # 2. Clean rollback after manifest replace error also emits COLM_REMOTE_SYNC_UNCOMMITTED.
+        next_files = dict(files)
+        next_files['cdr.toml'] = '[cdr]\nenabled = true\n'
+        rb_sync = self.run_action_with_injected_replace_failure(
+            'sync',
+            {'out': str(out), 'token': created['token'], 'files': next_files},
+            '.colm-desktop-managed.json',
+        )
+        self.assertNotEqual(rb_sync.returncode, 0)
+        self.assertIn('COLM_REMOTE_SYNC_UNCOMMITTED', rb_sync.stderr)
+
+        # 3. Normal committed sync never emits COLM_REMOTE_SYNC_UNCOMMITTED.
+        ok_payload = json.dumps({'cli': str(self.cli), 'action': 'sync', 'request': {'out': str(out), 'token': created['token'], 'files': next_files}})
+        ok_sync = subprocess.run([sys.executable, str(SCRIPT), ok_payload], capture_output=True, text=True)
+        self.assertEqual(ok_sync.returncode, 0)
+        self.assertNotIn('COLM_REMOTE_SYNC_UNCOMMITTED', ok_sync.stderr)
+
 if __name__ == '__main__': unittest.main()

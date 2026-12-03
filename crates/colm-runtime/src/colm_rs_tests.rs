@@ -837,3 +837,77 @@ fn cdr_staged_checkpoint_verifies_completeness_publishes_sidecars_first_and_clea
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn cdr_publish_staged_checkpoint_rolls_back_previous_checkpoint_on_partial_failure() {
+    use colm_runtime::cdr_io::{cdr_hist_restart_sidecar_path, cdr_restart_sidecar_path};
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_pub_rb_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let final_dir = tmp_dir.join("final");
+    let stage_dir = final_dir.join(".cdr-stage-fail");
+    std::fs::create_dir_all(&stage_dir).unwrap();
+
+    // Existing intact checkpoint + open-window hist sidecar in final_dir, PLUS an obstructing
+    // non-empty directory at one target main filename so Phase B fails AFTER removing stale hist
+    // and publishing the sidecar.
+    let sidecar_name = cdr_restart_sidecar_path(Path::new("case_restart_2020-01-02_lc2020_b0.nc"))
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_os_string();
+    let hist_name =
+        cdr_hist_restart_sidecar_path(Path::new("case_restart_2020-01-02_lc2020_b0.nc"))
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_os_string();
+    let main_name = "case_restart_2020-01-02_lc2020_b0.nc";
+
+    let final_sidecar = final_dir.join(&sidecar_name);
+    let final_hist = final_dir.join(&hist_name);
+    let final_main_dir = final_dir.join(main_name);
+    std::fs::write(&final_sidecar, b"old-sidecar-bytes").unwrap();
+    std::fs::write(&final_hist, b"old-hist-bytes").unwrap();
+    std::fs::create_dir_all(&final_main_dir).unwrap();
+    std::fs::write(final_main_dir.join("keep"), b"obstruct").unwrap();
+
+    let staged_sidecar = stage_dir.join(&sidecar_name);
+    let staged_main = stage_dir.join(main_name);
+    std::fs::write(&staged_sidecar, b"new-sidecar-bytes").unwrap();
+    std::fs::write(&staged_main, b"new-main-bytes").unwrap();
+
+    let err = publish_staged_checkpoint_dir(
+        &stage_dir,
+        &final_dir,
+        std::slice::from_ref(&staged_main),
+        std::slice::from_ref(&hist_name),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("cannot publish staged checkpoint file"),
+        "expected publish rename error, got: {err:#}"
+    );
+
+    // Every pre-existing file & stale sidecar in final_dir must be restored intact, and staged
+    // files must have been rolled back out of final_dir cleanly.
+    assert_eq!(std::fs::read(&final_sidecar).unwrap(), b"old-sidecar-bytes");
+    assert_eq!(std::fs::read(&final_hist).unwrap(), b"old-hist-bytes");
+    assert!(final_main_dir.is_dir());
+    assert_eq!(
+        std::fs::read(&staged_sidecar).unwrap(),
+        b"new-sidecar-bytes"
+    );
+    assert_eq!(std::fs::read(&staged_main).unwrap(), b"new-main-bytes");
+    let leftovers: Vec<_> = std::fs::read_dir(&final_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".cdr-backup-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "backup dirs must be cleaned on rollback"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

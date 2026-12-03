@@ -43,33 +43,46 @@ pub async fn cdr_save_config(
         .is_some();
 
         if is_remote {
-            match crate::remote_cases::sync_case_unlocked(&app, &case_dir).await {
-                Ok(committed) => {
-                    if let Some(warning) = committed.cleanup_warning {
-                        eprintln!("warning: {warning}");
-                    }
-                }
-                Err(error) => {
-                    let rollback = match previous {
-                        Some(bytes) => std::fs::write(&cdr_path, bytes),
-                        None => match std::fs::remove_file(&cdr_path) {
-                            Ok(()) => Ok(()),
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                            Err(e) => Err(e),
-                        },
-                    };
-                    if let Err(rb_err) = rollback {
-                        return Err(format!(
-                            "服务器 CDR 配置同步失败：{error}；且回滚本地 cdr.toml 失败：{rb_err}"
-                        ));
-                    }
-                    return Err(format!("服务器 CDR 配置同步失败，已撤销本地更改：{error}"));
-                }
-            }
+            let sync_res = crate::remote_cases::sync_case_unlocked(&app, &case_dir).await;
+            apply_cdr_sync_outcome(&cdr_path, previous.as_deref(), sync_res)?;
         }
         Ok(output)
     })
     .await
+}
+
+fn apply_cdr_sync_outcome(
+    cdr_path: &std::path::Path,
+    previous: Option<&[u8]>,
+    sync_result: Result<crate::remote_cases::SyncCommitted, crate::remote_cases::SyncFailure>,
+) -> Result<(), String> {
+    match sync_result {
+        Ok(committed) => {
+            if let Some(warning) = committed.cleanup_warning {
+                eprintln!("warning: {warning}");
+            }
+            Ok(())
+        }
+        Err(crate::remote_cases::SyncFailure::Uncommitted(error)) => {
+            let rollback = match previous {
+                Some(bytes) => std::fs::write(cdr_path, bytes),
+                None => match std::fs::remove_file(cdr_path) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(e),
+                },
+            };
+            if let Err(rb_err) = rollback {
+                return Err(format!(
+                    "服务器 CDR 配置同步失败：{error}；且回滚本地 cdr.toml 失败：{rb_err}"
+                ));
+            }
+            Err(format!("服务器 CDR 配置同步失败，已撤销本地更改：{error}"))
+        }
+        Err(crate::remote_cases::SyncFailure::Uncertain(error)) => Err(format!(
+            "服务器 CDR 配置同步回执丢失或结果未确认（服务器可能已生效）；为防止本机与服务器配置分叉，已保留本地新配置，请重新点击保存以统一两侧状态：{error}"
+        )),
+    }
 }
 
 /// Parse a PSD CSV or generate default log-normal bins from `p80_um` / `n_bins`.
@@ -149,4 +162,72 @@ pub async fn cdr_summary(
         args.extend(["--control".into(), resolved_ctrl]);
     }
     capture_async(args).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_cdr_sync_outcome;
+    use crate::remote_cases::{SyncCommitted, SyncFailure};
+
+    #[test]
+    fn apply_cdr_sync_outcome_keeps_local_on_uncertain_receipt_and_rolls_back_only_on_uncommitted()
+    {
+        let dir =
+            std::env::temp_dir().join(format!("colm-cdr-sync-outcome-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cdr_path = dir.join("cdr.toml");
+        let old_bytes = b"[cdr]\nenabled = false\n";
+        let new_bytes = b"[cdr]\nenabled = true\n";
+
+        // 1. Committed with cleanup warning keeps new local cdr.toml and returns Ok.
+        std::fs::write(&cdr_path, new_bytes).unwrap();
+        apply_cdr_sync_outcome(
+            &cdr_path,
+            Some(old_bytes),
+            Ok(SyncCommitted {
+                cleanup_warning: Some("preview cleanup failed".into()),
+            }),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&cdr_path).unwrap(), new_bytes);
+
+        // 2. Lost SSH receipt (Uncertain) preserves new local cdr.toml and instructs user to retry.
+        let uncertain_err = apply_cdr_sync_outcome(
+            &cdr_path,
+            Some(old_bytes),
+            Err(SyncFailure::Uncertain("ssh connection dropped".into())),
+        )
+        .unwrap_err();
+        assert!(
+            uncertain_err.contains("保留本地新配置"),
+            "got: {uncertain_err}"
+        );
+        assert_eq!(
+            std::fs::read(&cdr_path).unwrap(),
+            new_bytes,
+            "uncertain sync must NOT roll back local cdr.toml"
+        );
+
+        // 3. Confirmed Uncommitted rolls back local cdr.toml cleanly.
+        let uncommitted_err = apply_cdr_sync_outcome(
+            &cdr_path,
+            Some(old_bytes),
+            Err(SyncFailure::Uncommitted(
+                "COLM_REMOTE_SYNC_UNCOMMITTED: bad file".into(),
+            )),
+        )
+        .unwrap_err();
+        assert!(
+            uncommitted_err.contains("已撤销本地更改"),
+            "got: {uncommitted_err}"
+        );
+        assert_eq!(
+            std::fs::read(&cdr_path).unwrap(),
+            old_bytes,
+            "confirmed uncommitted sync must roll back local cdr.toml"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

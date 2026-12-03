@@ -4,6 +4,7 @@ import {
   buildPhPathSegments,
   cdrRiskFlags,
   cdrRiverCardMeta,
+  controlCloneParams,
   formatCdrLedgerMetrics,
   reduceCdrPairingState,
   resolveCdrPanelView,
@@ -223,4 +224,16 @@ test('reduceCdrPairingState preserves pairError across single-run fallback reloa
     activeControlDir: '',
     pairError: '',
   });
+});
+
+test('controlCloneParams clones from viewed runDir snapshot while placing dest beside caseDir', () => {
+  assert.deepEqual(controlCloneParams('/cases/site_a/runs/op-1', '/cases/site_a'), {
+    sourceDir: '/cases/site_a/runs/op-1',
+    destDir: '/cases/site_a_control',
+  });
+  assert.deepEqual(controlCloneParams('', '/cases/site_a'), {
+    sourceDir: '/cases/site_a',
+    destDir: '/cases/site_a_control',
+  });
+  assert.equal(controlCloneParams('', ''), null);
 });

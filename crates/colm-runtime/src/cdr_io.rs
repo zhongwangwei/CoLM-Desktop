@@ -1773,6 +1773,26 @@ impl CdrHistoryAccumulator {
                 }
             }
             self.write_land_history_record(&mut file, t, create_new, n_inv)?;
+        } else {
+            fill_existing_vars_at_slot(
+                &mut file,
+                t,
+                &[
+                    "CDR_DISS_RATE",
+                    "CDR_NET_SOIL_CO2",
+                    "CDR_LEACH_TA",
+                    "CDR_LEACH_DIC",
+                    "CDR_APPLIED_ROCK_CUM",
+                    "CDR_SOIL_PH_PW",
+                    "CDR_SOIL_PH_LAB",
+                    "CDR_SOIL_PCO2",
+                    "CDR_ROCK_MASS",
+                    "CDR_SOIL_SIC",
+                    "CDR_SOIL_AMSI",
+                    "CDR_NOX_FLUX",
+                    "CDR_NH3_FRAC",
+                ],
+            )?;
         }
         if has_river {
             if let Some(xy) = self
@@ -1794,6 +1814,19 @@ impl CdrHistoryAccumulator {
                 }
             }
             self.write_river_history_record(&mut file, t, create_new)?;
+        } else {
+            fill_existing_vars_at_slot(
+                &mut file,
+                t,
+                &[
+                    "CDR_RIV_DEGAS_CO2",
+                    "CDR_RIV_CACO3_PRECIP",
+                    "CDR_OCEAN_EXPORT_TA",
+                    "CDR_OCEAN_NET_CDR",
+                    "CDR_RIV_PH",
+                    "CDR_RIV_OMEGA_CAL",
+                ],
+            )?;
         }
 
         file.close()
@@ -2652,6 +2685,32 @@ fn write_trimmed_history_file(
     }
     out.close()
         .with_context(|| format!("cannot close temporary CDR history {}", dst_path.display()))?;
+    Ok(())
+}
+
+fn fill_existing_vars_at_slot(file: &mut netcdf::FileMut, t: usize, names: &[&str]) -> Result<()> {
+    for &name in names {
+        let Some(mut var) = file.variable_mut(name) else {
+            continue;
+        };
+        let dims: Vec<usize> = var.dimensions().iter().map(|d| d.len()).collect();
+        match dims.len() {
+            1 => {
+                var.put_values(&[CDR_FILL_VALUE], t..t + 1)?;
+            }
+            2 => {
+                let fill = vec![CDR_FILL_VALUE; dims[1]];
+                var.put_values(&fill, (t..t + 1, ..))?;
+            }
+            3 => {
+                let fill = vec![CDR_FILL_VALUE; dims[1] * dims[2]];
+                var.put_values(&fill, (t..t + 1, .., ..))?;
+            }
+            rank => {
+                anyhow::bail!("unsupported CDR history variable rank {rank} for {name}");
+            }
+        }
+    }
     Ok(())
 }
 

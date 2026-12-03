@@ -154,99 +154,110 @@ if action in ('publish', 'abort', 'sync'):
         else:
             shutil.rmtree(out)
     else:
-        files = r['files']
-        if 'case.nml' not in files:
-            raise ValueError('case.nml is required')
-        for check in r.get('checks', []):
-            value = path(check['path'])
-            if not (value.is_dir() if check['directory'] else value.is_file()):
-                raise ValueError('required server input does not exist: ' + str(value))
-        if managed_manifest.is_symlink():
-            raise ValueError('refusing to follow symlinked managed manifest')
-        server_identity = out / '.colm-desktop-server.json'
-        if server_identity.is_symlink():
-            raise ValueError('refusing to follow symlinked server identity file')
-        if action == 'publish':
-            saved_marker = json.loads(marker.read_text())
-            allowed_existing = set(saved_marker.get('files', {}).keys())
-        else:
-            if managed_manifest.is_file():
-                data = json.loads(managed_manifest.read_text())
-                if not isinstance(data, dict) or not isinstance(data.get('files'), list):
-                    raise ValueError('invalid managed server files manifest')
-                allowed_existing = set(data['files'])
-            elif receipt.is_file() and not receipt.is_symlink():
-                allowed_existing = set(json.loads(receipt.read_text()).get('published', {}).keys())
-            else:
-                allowed_existing = {
-                    p.name
-                    for p in out.iterdir()
-                    if p.is_file()
-                    and not p.is_symlink()
-                    and (p.name.endswith('.nml') or p.name in ('cdr.toml', '.colm-desktop.json'))
-                }
-        for name, text in files.items():
-            if not isinstance(text, str) or pathlib.PurePosixPath(name).name != name:
-                raise ValueError('only flat namelist, cdr.toml, flat csv and crop metadata can be published')
-            is_flat_csv = name.endswith('.csv') and name != '.csv'
-            if not (name.endswith('.nml') or name in ('.colm-desktop.json', 'cdr.toml') or is_flat_csv):
-                raise ValueError('only flat namelist, cdr.toml, flat csv and crop metadata can be published')
-            if name == '.colm-desktop.json':
-                metadata = json.loads(text)
-                if set(metadata) != {'crop'} or not isinstance(metadata['crop'], bool):
-                    raise ValueError('invalid crop metadata')
-            if (out / name).is_symlink():
-                raise ValueError('refusing to overwrite a symlink')
-            if (out / name).exists() and name not in allowed_existing:
-                raise ValueError('refusing to overwrite unmanaged existing server file: ' + str(out / name))
-        pending_writes = [(out / name, text, False) for name, text in files.items()]
-        managed_next = sorted(set(files.keys())) if action == 'publish' else sorted(allowed_existing | set(files.keys()))
-        pending_writes.append((managed_manifest, json.dumps({'schema': 1, 'files': managed_next}), True))
-        if action == 'publish':
-            saved = json.loads(marker.read_text())
-            stat = out.stat()
-            published = dict(saved, directory=[stat.st_dev, stat.st_ino],
-                             published={name: digest(text) for name, text in files.items()})
-            pending_writes.append((server_identity, json.dumps({'schema': 1, 'remote_directory': str(out)}), True))
-            pending_writes.append((receipt, json.dumps(published), True))
-        staged = []
-        applied = []
-        preserve_backups = False
+        sync_rolled_back = False
         try:
-            for target, text, do_fsync in pending_writes:
-                temporary = out / ('.publish-' + uuid.uuid4().hex)
-                with temporary.open('x') as stream:
-                    stream.write(text)
-                    if do_fsync:
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                backup = None
-                if target.exists():
-                    backup = out / ('.backup-' + uuid.uuid4().hex)
-                    shutil.copyfile(target, backup)
-                staged.append((temporary, target, backup))
-            for temporary, target, backup in staged:
-                os.replace(temporary, target)
-                applied.append((target, backup))
-        except BaseException as error:
-            failures = []
-            for target, backup in reversed(applied):
-                try:
-                    if backup is None:
-                        forget(target)
-                    else:
-                        os.replace(backup, target)
-                except BaseException as rollback:
-                    failures.append(str(rollback))
-            if failures:
-                preserve_backups = True
-                raise RuntimeError('publish failed: ' + str(error) + '; rollback failed, .backup files retained: ' + '; '.join(failures)) from error
+            files = r['files']
+            if 'case.nml' not in files:
+                raise ValueError('case.nml is required')
+            for check in r.get('checks', []):
+                value = path(check['path'])
+                if not (value.is_dir() if check['directory'] else value.is_file()):
+                    raise ValueError('required server input does not exist: ' + str(value))
+            if managed_manifest.is_symlink():
+                raise ValueError('refusing to follow symlinked managed manifest')
+            server_identity = out / '.colm-desktop-server.json'
+            if server_identity.is_symlink():
+                raise ValueError('refusing to follow symlinked server identity file')
+            if action == 'publish':
+                saved_marker = json.loads(marker.read_text())
+                allowed_existing = set(saved_marker.get('files', {}).keys())
+            else:
+                if managed_manifest.is_file():
+                    data = json.loads(managed_manifest.read_text())
+                    if not isinstance(data, dict) or not isinstance(data.get('files'), list):
+                        raise ValueError('invalid managed server files manifest')
+                    allowed_existing = set(data['files'])
+                elif receipt.is_file() and not receipt.is_symlink():
+                    allowed_existing = set(json.loads(receipt.read_text()).get('published', {}).keys())
+                else:
+                    allowed_existing = {
+                        p.name
+                        for p in out.iterdir()
+                        if p.is_file()
+                        and not p.is_symlink()
+                        and (p.name.endswith('.nml') or p.name in ('cdr.toml', '.colm-desktop.json'))
+                    }
+            for name, text in files.items():
+                if not isinstance(text, str) or pathlib.PurePosixPath(name).name != name:
+                    raise ValueError('only flat namelist, cdr.toml, flat csv and crop metadata can be published')
+                is_flat_csv = name.endswith('.csv') and name != '.csv'
+                if not (name.endswith('.nml') or name in ('.colm-desktop.json', 'cdr.toml') or is_flat_csv):
+                    raise ValueError('only flat namelist, cdr.toml, flat csv and crop metadata can be published')
+                if name == '.colm-desktop.json':
+                    metadata = json.loads(text)
+                    if set(metadata) != {'crop'} or not isinstance(metadata['crop'], bool):
+                        raise ValueError('invalid crop metadata')
+                if (out / name).is_symlink():
+                    raise ValueError('refusing to overwrite a symlink')
+                if (out / name).exists() and name not in allowed_existing:
+                    raise ValueError('refusing to overwrite unmanaged existing server file: ' + str(out / name))
+            pending_writes = [(out / name, text, False) for name, text in files.items()]
+            managed_next = sorted(set(files.keys())) if action == 'publish' else sorted(allowed_existing | set(files.keys()))
+            pending_writes.append((managed_manifest, json.dumps({'schema': 1, 'files': managed_next}), True))
+            if action == 'publish':
+                saved = json.loads(marker.read_text())
+                stat = out.stat()
+                published = dict(saved, directory=[stat.st_dev, stat.st_ino],
+                                 published={name: digest(text) for name, text in files.items()})
+                pending_writes.append((server_identity, json.dumps({'schema': 1, 'remote_directory': str(out)}), True))
+                pending_writes.append((receipt, json.dumps(published), True))
+            staged = []
+            applied = []
+            preserve_backups = False
+            try:
+                for target, text, do_fsync in pending_writes:
+                    temporary = out / ('.publish-' + uuid.uuid4().hex)
+                    with temporary.open('x') as stream:
+                        stream.write(text)
+                        if do_fsync:
+                            stream.flush()
+                            os.fsync(stream.fileno())
+                    backup = None
+                    if target.exists():
+                        backup = out / ('.backup-' + uuid.uuid4().hex)
+                        shutil.copyfile(target, backup)
+                    staged.append((temporary, target, backup))
+                for temporary, target, backup in staged:
+                    os.replace(temporary, target)
+                    applied.append((target, backup))
+            except BaseException as error:
+                failures = []
+                for target, backup in reversed(applied):
+                    try:
+                        if backup is None:
+                            forget(target)
+                        else:
+                            os.replace(backup, target)
+                    except BaseException as rollback:
+                        failures.append(str(rollback))
+                if failures:
+                    preserve_backups = True
+                    raise RuntimeError('publish failed: ' + str(error) + '; rollback failed, .backup files retained: ' + '; '.join(failures)) from error
+                sync_rolled_back = True
+                raise
+            finally:
+                for temporary, target, backup in staged:
+                    forget(temporary)
+                    if backup is not None and not preserve_backups:
+                        forget(backup)
+            sync_rolled_back = False
+        except BaseException as sync_err:
+            if action == 'sync' and (sync_rolled_back or not isinstance(sync_err, RuntimeError) or 'rollback failed' not in str(sync_err)):
+                # Only emitted before apply or after a complete rollback so lost SSH receipts on
+                # committed/uncertain states can be distinguished from definite uncommitted errors.
+                if sync_rolled_back or 'applied' not in locals() or not locals().get('applied'):
+                    print('COLM_REMOTE_SYNC_UNCOMMITTED: ' + str(sync_err), file=sys.stderr)
             raise
-        finally:
-            for temporary, target, backup in staged:
-                forget(temporary)
-                if backup is not None and not preserve_backups:
-                    forget(backup)
         if action == 'publish':
             marker.unlink()
     print(json.dumps({'ok': True}))
