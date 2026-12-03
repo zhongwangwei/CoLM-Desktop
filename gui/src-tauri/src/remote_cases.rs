@@ -1,8 +1,9 @@
 //! A local configuration cache for cases whose inputs and project live on SSH servers.
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tauri::Manager;
@@ -976,9 +977,53 @@ impl Drop for PreviewCleanup {
     }
 }
 
-pub(crate) async fn sync_case(app: &tauri::AppHandle, dir: &str) -> Result<(), String> {
+pub(crate) struct SyncCommitted {
+    pub(crate) cleanup_warning: Option<String>,
+}
+
+fn case_sync_mutex(dir: &str) -> Arc<tauri::async_runtime::Mutex<()>> {
+    static CASE_SYNC_LOCKS: OnceLock<
+        std::sync::Mutex<HashMap<PathBuf, Arc<tauri::async_runtime::Mutex<()>>>>,
+    > = OnceLock::new();
+    let key = std::fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir));
+    let mut map = CASE_SYNC_LOCKS
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .expect("case sync lock table poisoned");
+    Arc::clone(
+        map.entry(key)
+            .or_insert_with(|| Arc::new(tauri::async_runtime::Mutex::new(()))),
+    )
+}
+
+/// Serialize concurrent local config mutations and remote syncs targeting the same case.
+pub(crate) async fn with_case_sync_lock<F, T>(dir: &str, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    let mutex = case_sync_mutex(dir);
+    let _guard = mutex.lock().await;
+    fut.await
+}
+
+fn finalize_sync_outcome(
+    remote_result: Result<(), String>,
+    cleanup_result: Result<(), String>,
+) -> Result<SyncCommitted, String> {
+    remote_result?;
+    Ok(SyncCommitted {
+        cleanup_warning: cleanup_result.err(),
+    })
+}
+
+pub(crate) async fn sync_case_unlocked(
+    app: &tauri::AppHandle,
+    dir: &str,
+) -> Result<SyncCommitted, String> {
     let Some((host, remote)) = crate::remote::server_case_owner(dir)? else {
-        return Ok(());
+        return Ok(SyncCommitted {
+            cleanup_warning: None,
+        });
     };
     let server = crate::remote::server_for(app.clone(), &host)?;
     let preview = crate::model::model_case_context_unleased(dir.to_owned(), None).await?;
@@ -1009,7 +1054,15 @@ pub(crate) async fn sync_case(app: &tauri::AppHandle, dir: &str) -> Result<(), S
     .await;
     let cleanup = std::fs::remove_dir_all(&preview_dir)
         .map_err(|e| format!("无法清理模型预览 {}: {e}", preview_dir.display()));
-    result.and(cleanup)
+    finalize_sync_outcome(result, cleanup)
+}
+
+pub(crate) async fn sync_case(app: &tauri::AppHandle, dir: &str) -> Result<(), String> {
+    let committed = with_case_sync_lock(dir, sync_case_unlocked(app, dir)).await?;
+    if let Some(warning) = committed.cleanup_warning {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1307,5 +1360,69 @@ river = { "background_file" = "/server/cdr/inline_glorich.csv" }
         .unwrap();
         assert!(publish_files(&dir, "/server/demo").is_err());
         assert!(cdr_server_checks(&dir, "/server/demo").is_err());
+    }
+
+    #[test]
+    fn finalize_sync_outcome_keeps_remote_commit_when_local_preview_cleanup_fails() {
+        let committed =
+            super::finalize_sync_outcome(Ok(()), Err("cleanup permission denied".into()))
+                .expect("committed remote sync must remain Ok when local preview cleanup fails");
+        assert_eq!(
+            committed.cleanup_warning.as_deref(),
+            Some("cleanup permission denied")
+        );
+
+        let clean = super::finalize_sync_outcome(Ok(()), Ok(())).unwrap();
+        assert!(clean.cleanup_warning.is_none());
+
+        let failed = super::finalize_sync_outcome(Err("ssh timeout".into()), Ok(()));
+        assert!(matches!(failed, Err(ref msg) if msg == "ssh timeout"));
+    }
+
+    #[test]
+    fn lock_case_sync_serializes_concurrent_saves_for_same_case() {
+        use std::sync::{Arc, Mutex};
+
+        let root = std::env::temp_dir().join(format!("colm-sync-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dir_str = root.to_str().unwrap().to_owned();
+        let events = Arc::new(Mutex::new(Vec::new()));
+
+        tauri::async_runtime::block_on(async {
+            let run_task =
+                |label: &'static str, delay_ms: u64, dir: String, log: Arc<Mutex<Vec<String>>>| {
+                    tauri::async_runtime::spawn(async move {
+                        super::with_case_sync_lock(&dir, async move {
+                            log.lock().unwrap().push(format!("enter:{label}"));
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                            })
+                            .await;
+                            log.lock().unwrap().push(format!("exit:{label}"));
+                        })
+                        .await;
+                    })
+                };
+            let t1 = run_task("a", 40, dir_str.clone(), Arc::clone(&events));
+            let t2 = run_task("b", 10, dir_str.clone(), Arc::clone(&events));
+            t1.await.unwrap();
+            t2.await.unwrap();
+        });
+
+        let recorded = events.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 4);
+        assert!(
+            (recorded[0] == "enter:a"
+                && recorded[1] == "exit:a"
+                && recorded[2] == "enter:b"
+                && recorded[3] == "exit:b")
+                || (recorded[0] == "enter:b"
+                    && recorded[1] == "exit:b"
+                    && recorded[2] == "enter:a"
+                    && recorded[3] == "exit:a"),
+            "concurrent case saves must not interleave inside lock_case_sync: {recorded:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

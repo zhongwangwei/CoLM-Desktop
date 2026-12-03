@@ -3466,3 +3466,185 @@ fn cdr_history_rollback_to_earlier_checkpoint_removes_orphaned_later_slices_acro
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn cdr_history_switching_daily_to_monthly_preserves_completed_daily_record_and_atomic_write_keeps_history_on_error(
+) {
+    use crate::cdr_io::{cdr_history_path, CdrHistoryAccumulator, CdrPatchHistorySnapshot};
+    use colm_core::cdr::{
+        BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState,
+    };
+    use colm_core::CalendarTime;
+    use colm_hist::schedule::{tick_seconds, ScheduledRecord};
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_cdr_freq_swap_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let out_dir = tmp_dir.join("history");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let dz = [0.1; SOIL_LAYERS];
+    let erw = ErwPatchState {
+        layers: (0..SOIL_LAYERS)
+            .map(|_| ErwLayerState {
+                soil_ph_pw: 6.2,
+                soil_ph_lab: 6.0,
+                pco2_atm: 0.004,
+                cec_molc_m2: 10.0,
+                appelo_alpha: 3.4,
+                exch_ca_molc_m2: 5.0,
+                exch_mg_molc_m2: 1.5,
+                exch_nak_molc_m2: 0.5,
+                exch_al_molc_m2: 0.1,
+                exch_h_molc_m2: 2.9,
+                soil_sic_mol_m2: 0.0,
+                soil_amsi_mol_m2: 0.0,
+                beerling_ta_offset_mol_l: 0.0,
+                bins: vec![PsdBinState::default()],
+            })
+            .collect(),
+        applied_rock_cum_kg_m2: 4.0,
+        dissolved_rock_cum_kg_m2: 0.1,
+        cdr_soil_cum_mol_m2: 0.2,
+        baseline_soil_ph_pw: [6.0; SOIL_LAYERS],
+        baseline_divalent_mol_l: [1.0e-3; SOIL_LAYERS],
+        baseline_aq_conc_mol_l: [0.0; 6],
+        last_bgc_diag: BgcCdrDiagnostics::new(SOIL_LAYERS),
+        last_fluxes: ErwStepFluxes {
+            dissolution_kg_m2_s: 1.0e-7,
+            cdr_soil_mol_m2_s: 2.0e-7,
+            ..ErwStepFluxes::default()
+        },
+    };
+    let snap = [CdrPatchHistorySnapshot {
+        soil_dz_m: dz,
+        erw: Some(&erw),
+        material_step: None,
+    }];
+
+    // Segment 1: DAILY frequency writes Day 1 [Jan 1 00:00, Jan 2 00:00], whose shifted display
+    // label is Jan 1 12:00 (minutes = end_tick/60 - 720).
+    let t_day1_end = tick_seconds(2025, 2, 0).unwrap();
+    let t_month_end = tick_seconds(2025, 32, 0).unwrap();
+    let mut daily_acc = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![ScheduledRecord {
+            record: 0,
+            suffix: "2025-01".to_owned(),
+            write_at_tick: t_day1_end,
+            label_minutes: t_day1_end / 60 - 720,
+            natural_boundary: true,
+        }],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    )
+    .with_patch_coordinates(vec![(-88.2, 40.0)]);
+    daily_acc
+        .push_snapshots(
+            CalendarTime {
+                year: 2025,
+                julian_day: 2,
+                seconds: 0,
+            },
+            86_400.0,
+            false,
+            &snap,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+    // Segment 2: resume from Jan 2 00:00 with MONTHLY frequency ending Feb 1 00:00 (2_592_000 s).
+    // MONTHLY shifts label by -21600 min (-15 days -> Jan 17), while true bounds are [Jan 2, Feb 1].
+    let mut monthly_acc = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![ScheduledRecord {
+            record: 0,
+            suffix: "2025-01".to_owned(),
+            write_at_tick: t_month_end,
+            label_minutes: t_month_end / 60 - 21_600,
+            natural_boundary: true,
+        }],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    )
+    .with_patch_coordinates(vec![(-88.2, 40.0)]);
+    monthly_acc
+        .push_snapshots(
+            CalendarTime {
+                year: 2025,
+                julian_day: 32,
+                seconds: 0,
+            },
+            2_592_000.0,
+            false,
+            &snap,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+    let p_jan = cdr_history_path(&out_dir, "demo", "2025-01");
+    let nc = netcdf::open(&p_jan).unwrap();
+    let starts = nc
+        .variable("CDR_WINDOW_START_SECONDS")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    let ends = nc
+        .variable("CDR_WINDOW_END_SECONDS")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert_eq!(starts.len(), 2, "Day 1 daily record must NOT be deleted");
+    assert_eq!(
+        ends,
+        vec![t_day1_end as f64, t_month_end as f64],
+        "true interval end bounds must preserve both DAILY and MONTHLY records cleanly"
+    );
+    drop(nc);
+
+    // Part B: Failing write on a later target file (replacing 2025-02.nc with a non-empty dir so
+    // atomic rename fails) must NOT delete or mutate pre-existing records in 2025-01.nc!
+    let p_feb = cdr_history_path(&out_dir, "demo", "2025-02");
+    std::fs::create_dir_all(p_feb.join("blocker")).unwrap();
+    std::fs::write(p_feb.join("blocker/keep"), b"x").unwrap();
+    let mut fail_acc = CdrHistoryAccumulator::new_with_records(
+        out_dir.clone(),
+        "demo".to_owned(),
+        vec![ScheduledRecord {
+            record: 0,
+            suffix: "2025-02".to_owned(),
+            write_at_tick: t_month_end + 86_400,
+            label_minutes: t_month_end / 60 - 21_600, // Note: elapsed covers Jan 2..Feb 2 so Jan 31 would overlap
+            natural_boundary: true,
+        }],
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    let err = fail_acc
+        .push_snapshots(
+            CalendarTime {
+                year: 2025,
+                julian_day: 33,
+                seconds: 0,
+            },
+            (t_month_end - t_day1_end + 86_400) as f64,
+            false,
+            &snap,
+            None,
+        )
+        .unwrap_err();
+    assert!(!err.to_string().is_empty());
+    let nc_after = netcdf::open(&p_jan).unwrap();
+    assert_eq!(
+        nc_after.variable("CDR_WINDOW_END_SECONDS").unwrap().len(),
+        2,
+        "pre-existing 2025-01 records must stay untouched when writing 2025-02 fails"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

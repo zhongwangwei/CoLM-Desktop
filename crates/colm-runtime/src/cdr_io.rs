@@ -36,6 +36,9 @@ const CDR_FILL_VALUE: f64 = colm_core::MISSING;
 /// Global NetCDF attribute binding main land/river restarts to their CDR sidecars.
 pub const CDR_CHECKPOINT_ID_ATTR: &str = "cdr_checkpoint_id";
 
+/// Global NetCDF attribute binding each restart and sidecar to its specific domain member.
+pub const CDR_CHECKPOINT_MEMBER_ATTR: &str = "cdr_checkpoint_member";
+
 /// Global NetCDF attribute recording whether an open CDR history window sidecar was written.
 pub const CDR_HIST_WINDOW_OPEN_ATTR: &str = "cdr_hist_window_open";
 
@@ -49,6 +52,24 @@ pub fn new_cdr_checkpoint_id() -> String {
     let pid = std::process::id();
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("{nanos:016x}-{pid:08x}-{seq:08x}")
+}
+
+/// Derive canonical per-member checkpoint identity for a land restart file.
+pub fn land_checkpoint_member(restart_path: &Path) -> Result<String> {
+    let name = restart_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("land restart path has no valid UTF-8 filename")?;
+    Ok(format!("land:{name}"))
+}
+
+/// Derive canonical per-member checkpoint identity for a river restart file.
+pub fn river_checkpoint_member(river_restart: &Path) -> Result<String> {
+    let name = river_restart
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("river restart path has no valid UTF-8 filename")?;
+    Ok(format!("river:{name}"))
 }
 
 /// Stamp `cdr_checkpoint_id` onto a finalized main land or river NetCDF restart file.
@@ -75,10 +96,12 @@ pub fn stamp_restart_checkpoint_id(restart_path: &Path, checkpoint_id: &str) -> 
     Ok(())
 }
 
-/// Stamp both `cdr_checkpoint_id` and `cdr_hist_window_open` onto a finalized main restart file.
+/// Stamp `cdr_checkpoint_id`, `cdr_checkpoint_member`, and `cdr_hist_window_open` onto a
+/// finalized main restart file.
 pub fn stamp_restart_cdr_checkpoint(
     restart_path: &Path,
     checkpoint_id: &str,
+    checkpoint_member: &str,
     hist_window_open: bool,
 ) -> Result<()> {
     let mut file = netcdf::append(restart_path).with_context(|| {
@@ -91,6 +114,13 @@ pub fn stamp_restart_cdr_checkpoint(
         .with_context(|| {
             format!(
                 "cannot stamp {CDR_CHECKPOINT_ID_ATTR} onto {}",
+                restart_path.display()
+            )
+        })?;
+    file.add_attribute(CDR_CHECKPOINT_MEMBER_ATTR, checkpoint_member)
+        .with_context(|| {
+            format!(
+                "cannot stamp {CDR_CHECKPOINT_MEMBER_ATTR} onto {}",
                 restart_path.display()
             )
         })?;
@@ -115,6 +145,26 @@ pub fn read_restart_checkpoint_id(path: &Path) -> Result<Option<String>> {
     let file =
         netcdf::open(path).with_context(|| format!("cannot open restart {}", path.display()))?;
     read_checkpoint_id_attr(&file, path)
+}
+
+/// Read `cdr_checkpoint_member` global attribute from a main restart or CDR sidecar NetCDF file.
+pub fn read_restart_checkpoint_member(path: &Path) -> Result<Option<String>> {
+    let file =
+        netcdf::open(path).with_context(|| format!("cannot open restart {}", path.display()))?;
+    read_checkpoint_member_attr(&file, path)
+}
+
+fn read_checkpoint_member_attr(file: &netcdf::File, path: &Path) -> Result<Option<String>> {
+    let Some(attr) = file.attribute(CDR_CHECKPOINT_MEMBER_ATTR) else {
+        return Ok(None);
+    };
+    match attr.value()? {
+        netcdf::AttributeValue::Str(s) => Ok((!s.trim().is_empty()).then_some(s)),
+        other => anyhow::bail!(
+            "unexpected {CDR_CHECKPOINT_MEMBER_ATTR} attribute type in {}: {other:?}",
+            path.display()
+        ),
+    }
 }
 
 /// Read `cdr_hist_window_open` global attribute from a main restart file (`None` on legacy files).
@@ -186,6 +236,7 @@ pub struct CdrRestartData {
     pub river: Option<CdrRiverRestartState>,
     pub meta: Option<CdrRestartMeta>,
     pub checkpoint_id: Option<String>,
+    pub checkpoint_member: Option<String>,
 }
 
 /// Partial open-window accumulator snapshot persisted beside periodic/final restarts so
@@ -309,6 +360,19 @@ pub fn write_cdr_restart(
     meta: Option<&CdrRestartMeta>,
     checkpoint_id: Option<&str>,
 ) -> Result<()> {
+    write_cdr_restart_with_member(path, land, river, meta, checkpoint_id, None)
+}
+
+/// Write an independent CDR NetCDF restart sidecar atomically with optional shared `checkpoint_id`
+/// and per-member `checkpoint_member` identity.
+pub fn write_cdr_restart_with_member(
+    path: &Path,
+    land: Option<&[Option<ErwPatchState>]>,
+    river: Option<&CdrRiverRestartState>,
+    meta: Option<&CdrRestartMeta>,
+    checkpoint_id: Option<&str>,
+    checkpoint_member: Option<&str>,
+) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -322,6 +386,9 @@ pub fn write_cdr_restart(
         file.add_attribute("cdr_restart_schema_version", CDR_RESTART_SCHEMA_VERSION)?;
         if let Some(id) = checkpoint_id {
             file.add_attribute(CDR_CHECKPOINT_ID_ATTR, id)?;
+        }
+        if let Some(member) = checkpoint_member {
+            file.add_attribute(CDR_CHECKPOINT_MEMBER_ATTR, member)?;
         }
 
         let write_land = land.is_some_and(|patches| !patches.is_empty());
@@ -383,6 +450,7 @@ pub fn read_cdr_restart(path: &Path) -> Result<CdrRestartData> {
         path.display()
     );
     let checkpoint_id = read_checkpoint_id_attr(&file, path)?;
+    let checkpoint_member = read_checkpoint_member_attr(&file, path)?;
 
     let has_land = read_scalar_i32(&file, "has_land")? != 0;
     let has_river = read_scalar_i32(&file, "has_river")? != 0;
@@ -443,6 +511,7 @@ pub fn read_cdr_restart(path: &Path) -> Result<CdrRestartData> {
         river,
         meta,
         checkpoint_id,
+        checkpoint_member,
     })
 }
 
@@ -999,6 +1068,8 @@ pub struct CdrHistoryAccumulator {
     cur_ocean_ta_cum: f64,
     cur_ocean_cdr_cum: f64,
     provisional_record: Option<(String, i32)>,
+    patch_lon_lat_deg: Option<Vec<(f64, f64)>>,
+    river_xy: Option<Vec<(i32, i32)>>,
 }
 
 impl CdrHistoryAccumulator {
@@ -1128,11 +1199,31 @@ impl CdrHistoryAccumulator {
             cur_ocean_ta_cum: 0.0,
             cur_ocean_cdr_cum: 0.0,
             provisional_record: None,
+            patch_lon_lat_deg: None,
+            river_xy: None,
         };
         if let Some(riv) = initial_river {
             acc.init_river_baseline(riv);
         }
         acc
+    }
+
+    /// Attach geographic coordinates (longitude, latitude in degrees) per patch so companion CDR
+    /// history files record site/grid identity (`CDR_PATCH_LON`, `CDR_PATCH_LAT`).
+    pub fn with_patch_coordinates(mut self, coords_deg: Vec<(f64, f64)>) -> Self {
+        if !coords_deg.is_empty() {
+            self.patch_lon_lat_deg = Some(coords_deg);
+        }
+        self
+    }
+
+    /// Attach grid cell `(x, y)` coordinates per river cell so companion CDR history files record
+    /// river network identity (`CDR_RIVER_X`, `CDR_RIVER_Y`).
+    pub fn with_river_coordinates(mut self, xy: Vec<(i32, i32)>) -> Self {
+        if !xy.is_empty() {
+            self.river_xy = Some(xy);
+        }
+        self
     }
 
     fn init_river_baseline(&mut self, riv: &RiverCdrState) {
@@ -1324,9 +1415,17 @@ impl CdrHistoryAccumulator {
         {
             let record = self.records[self.cursor].clone();
             let prev_provisional = self.provisional_record.clone();
-            let overwrite_slot =
-                self.prune_conflicting_history_slices(&record, prev_provisional.as_ref())?;
-            let path = self.write_record(&record, overwrite_slot)?;
+            let target_path = cdr_history_path(&self.directory, &self.stem, &record.suffix);
+            let plan = self.plan_history_pruning(&record, prev_provisional.as_ref())?;
+            let path = self.write_record_atomic(
+                &record,
+                &target_path,
+                &plan.target_drop_indices,
+                plan.target_existing_len,
+            )?;
+            for (fp, drop_indices) in &plan.other_drops {
+                remove_history_time_slices(fp, drop_indices)?;
+            }
             written_path = Some(path);
             if record.natural_boundary {
                 self.provisional_record = None;
@@ -1343,23 +1442,24 @@ impl CdrHistoryAccumulator {
         Ok(written_path)
     }
 
-    /// Scan all existing `<stem>_cdr_hist_*.nc` files in `self.directory` and remove any time
-    /// slices that conflict with or overlap the record currently being written `[new_start_s, new_end_s]`
-    /// (including prior provisional slices and orphaned future slices left after rolling back to an
-    /// earlier checkpoint). When the only slice to drop is already the final slice of the target
-    /// file, returns `Some(slot)` so `write_record` can overwrite it in place without rewriting.
-    fn prune_conflicting_history_slices(
+    /// Read-only scan across `<stem>_cdr_hist_*.nc` files to identify existing slices whose TRUE
+    /// accumulation bounds `[*, existing_end_s]` conflict with the newly accumulated window
+    /// `[true_start_s, true_end_s]` or match `prev_provisional`. Performs no filesystem mutations so
+    /// existing records survive intact if writing the staged target file fails.
+    fn plan_history_pruning(
         &self,
         record: &ScheduledRecord,
         prev_provisional: Option<&(String, i32)>,
-    ) -> Result<Option<usize>> {
+    ) -> Result<HistoryPrunePlan> {
+        let target_path = cdr_history_path(&self.directory, &self.stem, &record.suffix);
+        let mut plan = HistoryPrunePlan::default();
         if !self.directory.is_dir() {
-            return Ok(None);
+            return Ok(plan);
         }
         let new_label = i32::try_from(record.label_minutes).context("label_minutes overflow")?;
-        let new_start_s = f64::from(new_label) * 60.0 - self.elapsed_s.max(1.0e-12);
+        let true_end_s = record.write_at_tick as f64;
+        let true_start_s = true_end_s - self.elapsed_s.max(1.0e-12);
         let prefix = format!("{}_cdr_hist_", self.stem);
-        let target_path = cdr_history_path(&self.directory, &self.stem, &record.suffix);
 
         let mut hist_files: Vec<PathBuf> = std::fs::read_dir(&self.directory)
             .with_context(|| format!("cannot list {}", self.directory.display()))?
@@ -1373,46 +1473,49 @@ impl CdrHistoryAccumulator {
             .collect();
         hist_files.sort();
 
-        let mut overwrite_slot = None;
         for fp in hist_files {
             let Some(file_name) = fp.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
             let suffix = &file_name[prefix.len()..file_name.len() - 3];
-            let existing_times = {
+            let (existing_times, existing_win_ends) = {
                 let file = netcdf::open(&fp)
                     .with_context(|| format!("cannot open CDR history {}", fp.display()))?;
                 let Some(time_var) = file.variable("time") else {
                     continue;
                 };
-                time_var.get_values::<i32, _>(..)?
+                let times = time_var.get_values::<i32, _>(..)?;
+                let win_ends = file
+                    .variable("CDR_WINDOW_END_SECONDS")
+                    .and_then(|v| v.get_values::<f64, _>(..).ok());
+                (times, win_ends)
             };
             let drop_indices: Vec<usize> = existing_times
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, &existing_label)| {
-                    let existing_end_s = f64::from(existing_label) * 60.0;
-                    let overlaps_or_after_window_start = existing_end_s > new_start_s + 1.0e-3;
-                    let same_timestamp = existing_label == new_label;
+                    let true_end = existing_win_ends
+                        .as_ref()
+                        .and_then(|vals| vals.get(idx).copied())
+                        .filter(|v| is_valid_history_scalar(*v));
+                    let existing_end_s =
+                        true_end.unwrap_or_else(|| f64::from(existing_label) * 60.0);
+                    let overlaps_or_after_window_start = existing_end_s > true_start_s + 1.0e-3;
+                    let legacy_same_timestamp = true_end.is_none() && existing_label == new_label;
                     let matches_provisional = prev_provisional
                         .is_some_and(|(s, lbl)| s == suffix && *lbl == existing_label);
-                    (overlaps_or_after_window_start || same_timestamp || matches_provisional)
+                    (overlaps_or_after_window_start || legacy_same_timestamp || matches_provisional)
                         .then_some(idx)
                 })
                 .collect();
-            if drop_indices.is_empty() {
-                continue;
-            }
-            if fp == target_path
-                && drop_indices.len() == 1
-                && drop_indices[0] + 1 == existing_times.len()
-            {
-                overwrite_slot = Some(drop_indices[0]);
-            } else {
-                remove_history_time_slices(&fp, &drop_indices)?;
+            if fp == target_path {
+                plan.target_existing_len = existing_times.len();
+                plan.target_drop_indices = drop_indices;
+            } else if !drop_indices.is_empty() {
+                plan.other_drops.push((fp, drop_indices));
             }
         }
-        Ok(overwrite_slot)
+        Ok(plan)
     }
 
     /// Snapshot any currently buffered partial history window so an interrupted run can
@@ -1508,25 +1611,70 @@ impl CdrHistoryAccumulator {
         Ok(())
     }
 
-    fn write_record(
+    fn write_record_atomic(
         &self,
         record: &ScheduledRecord,
-        overwrite_slot: Option<usize>,
+        path: &Path,
+        target_drop_indices: &[usize],
+        target_existing_len: usize,
     ) -> Result<PathBuf> {
-        let path = cdr_history_path(&self.directory, &self.stem, &record.suffix);
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("cannot create {}", parent.display()))?;
             }
         }
+        let kept_indices: Vec<usize> = (0..target_existing_len)
+            .filter(|idx| !target_drop_indices.contains(idx))
+            .collect();
+        let tmp_path = atomic_temp_path(path, "cdr_hist");
+        let write_result = (|| -> Result<()> {
+            let mut overwrite_slot = None;
+            let create_new =
+                if !path.is_file() || (target_existing_len > 0 && kept_indices.is_empty()) {
+                    true
+                } else if target_drop_indices.is_empty() {
+                    std::fs::copy(path, &tmp_path).with_context(|| {
+                        format!("cannot stage copy of CDR history {}", path.display())
+                    })?;
+                    false
+                } else if target_drop_indices.len() == 1
+                    && target_drop_indices[0] + 1 == target_existing_len
+                {
+                    std::fs::copy(path, &tmp_path).with_context(|| {
+                        format!("cannot stage copy of CDR history {}", path.display())
+                    })?;
+                    overwrite_slot = Some(target_drop_indices[0]);
+                    false
+                } else {
+                    write_trimmed_history_file(path, &tmp_path, &kept_indices)?;
+                    false
+                };
+
+            self.write_record_into_file(record, &tmp_path, create_new, overwrite_slot)?;
+            std::fs::rename(&tmp_path, path)
+                .with_context(|| format!("cannot replace CDR history {}", path.display()))?;
+            Ok(())
+        })();
+        if write_result.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        write_result.map(|()| path.to_path_buf())
+    }
+
+    fn write_record_into_file(
+        &self,
+        record: &ScheduledRecord,
+        path: &Path,
+        create_new: bool,
+        overwrite_slot: Option<usize>,
+    ) -> Result<()> {
         let n_inv = 1.0 / (self.steps.max(1) as f64);
-        let create_new = !path.is_file();
         let has_land = self.n_patches > 0;
         let has_river = self.riv_steps > 0;
 
         let mut file = if create_new {
-            let mut file = netcdf::create(&path)
+            let mut file = netcdf::create(path)
                 .with_context(|| format!("cannot create CDR history {}", path.display()))?;
             file.add_unlimited_dimension("time")?;
             let mut time_var = file.add_variable::<i32>("time", &["time"])?;
@@ -1544,7 +1692,7 @@ impl CdrHistoryAccumulator {
             }
             file
         } else {
-            let mut file = netcdf::append(&path)
+            let mut file = netcdf::append(path)
                 .with_context(|| format!("cannot append CDR history {}", path.display()))?;
             if has_land && file.dimension("patch").is_none() {
                 file.add_dimension("patch", self.n_patches)?;
@@ -1576,6 +1724,8 @@ impl CdrHistoryAccumulator {
             .context("CDR history time variable missing")?
             .put_values(&[label], t..t + 1)?;
 
+        let true_end_s = record.write_at_tick as f64;
+        let true_start_s = true_end_s - self.elapsed_s.max(1.0e-12);
         write_time_slice_1d(
             &mut file,
             "CDR_INTERVAL_SECONDS",
@@ -1584,17 +1734,71 @@ impl CdrHistoryAccumulator {
             t,
             self.elapsed_s,
         )?;
+        write_time_slice_1d(
+            &mut file,
+            "CDR_WINDOW_START_SECONDS",
+            "true accumulation interval start time",
+            "seconds since 1900-1-1 0:0:0",
+            t,
+            true_start_s,
+        )?;
+        write_time_slice_1d(
+            &mut file,
+            "CDR_WINDOW_END_SECONDS",
+            "true accumulation interval end time",
+            "seconds since 1900-1-1 0:0:0",
+            t,
+            true_end_s,
+        )?;
 
         if has_land {
+            if let Some(coords) = self
+                .patch_lon_lat_deg
+                .as_ref()
+                .filter(|c| c.len() == self.n_patches)
+            {
+                if file.variable("CDR_PATCH_LON").is_none() {
+                    let mut v = file.add_variable::<f64>("CDR_PATCH_LON", &["patch"])?;
+                    v.put_attribute("long_name", "patch longitude")?;
+                    v.put_attribute("units", "degrees_east")?;
+                    let lons: Vec<f64> = coords.iter().map(|c| c.0).collect();
+                    v.put_values(&lons, ..)?;
+                }
+                if file.variable("CDR_PATCH_LAT").is_none() {
+                    let mut v = file.add_variable::<f64>("CDR_PATCH_LAT", &["patch"])?;
+                    v.put_attribute("long_name", "patch latitude")?;
+                    v.put_attribute("units", "degrees_north")?;
+                    let lats: Vec<f64> = coords.iter().map(|c| c.1).collect();
+                    v.put_values(&lats, ..)?;
+                }
+            }
             self.write_land_history_record(&mut file, t, create_new, n_inv)?;
         }
         if has_river {
+            if let Some(xy) = self
+                .river_xy
+                .as_ref()
+                .filter(|c| c.len() == self.n_river_cells && self.n_river_cells > 0)
+            {
+                if file.variable("CDR_RIVER_X").is_none() {
+                    let mut v = file.add_variable::<i32>("CDR_RIVER_X", &["river_cell"])?;
+                    v.put_attribute("long_name", "river cell grid x index")?;
+                    let xs: Vec<i32> = xy.iter().map(|c| c.0).collect();
+                    v.put_values(&xs, ..)?;
+                }
+                if file.variable("CDR_RIVER_Y").is_none() {
+                    let mut v = file.add_variable::<i32>("CDR_RIVER_Y", &["river_cell"])?;
+                    v.put_attribute("long_name", "river cell grid y index")?;
+                    let ys: Vec<i32> = xy.iter().map(|c| c.1).collect();
+                    v.put_values(&ys, ..)?;
+                }
+            }
             self.write_river_history_record(&mut file, t, create_new)?;
         }
 
         file.close()
             .with_context(|| format!("cannot close CDR history {}", path.display()))?;
-        Ok(path)
+        Ok(())
     }
 
     fn write_land_history_record(
@@ -2246,8 +2450,19 @@ fn write_time_slice_3d(
     Ok(())
 }
 
+#[derive(Default)]
+struct HistoryPrunePlan {
+    target_drop_indices: Vec<usize>,
+    target_existing_len: usize,
+    other_drops: Vec<(PathBuf, Vec<usize>)>,
+}
+
+fn is_valid_history_scalar(v: f64) -> bool {
+    v.is_finite() && (v - CDR_FILL_VALUE).abs() > 1.0e20 && v.abs() < 1.0e30
+}
+
 enum CopiedVarData {
-    Time(Vec<i32>),
+    I32(Vec<i32>),
     F64(Vec<f64>),
 }
 
@@ -2255,6 +2470,7 @@ struct CopiedVar {
     name: String,
     dims: Vec<String>,
     attrs: Vec<(String, netcdf::AttributeValue)>,
+    has_time_dim: bool,
     data: CopiedVarData,
 }
 
@@ -2264,24 +2480,46 @@ fn remove_history_time_slices(path: &Path, drop_indices: &[usize]) -> Result<()>
     if !path.is_file() || drop_indices.is_empty() {
         return Ok(());
     }
-    let file = netcdf::open(path)
-        .with_context(|| format!("cannot open CDR history {}", path.display()))?;
-    let Some(time_var) = file.variable("time") else {
-        return Ok(());
+    let existing_len = {
+        let file = netcdf::open(path)
+            .with_context(|| format!("cannot open CDR history {}", path.display()))?;
+        let Some(time_var) = file.variable("time") else {
+            return Ok(());
+        };
+        time_var.len()
     };
-    let existing_times = time_var.get_values::<i32, _>(..)?;
-    let kept_indices: Vec<usize> = (0..existing_times.len())
+    let kept_indices: Vec<usize> = (0..existing_len)
         .filter(|idx| !drop_indices.contains(idx))
         .collect();
-    if kept_indices.len() == existing_times.len() {
+    if kept_indices.len() == existing_len {
         return Ok(());
     }
     if kept_indices.is_empty() {
-        drop(file);
         std::fs::remove_file(path)
             .with_context(|| format!("cannot remove stale CDR history {}", path.display()))?;
         return Ok(());
     }
+
+    let tmp_path = atomic_temp_path(path, "trim");
+    let rewrite = (|| -> Result<()> {
+        write_trimmed_history_file(path, &tmp_path, &kept_indices)?;
+        std::fs::rename(&tmp_path, path)
+            .with_context(|| format!("cannot replace CDR history {}", path.display()))?;
+        Ok(())
+    })();
+    if rewrite.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    rewrite
+}
+
+fn write_trimmed_history_file(
+    src_path: &Path,
+    dst_path: &Path,
+    kept_indices: &[usize],
+) -> Result<()> {
+    let file = netcdf::open(src_path)
+        .with_context(|| format!("cannot open CDR history {}", src_path.display()))?;
     let kept_len = kept_indices.len();
 
     let mut global_attrs = Vec::new();
@@ -2302,75 +2540,103 @@ fn remove_history_time_slices(path: &Path, drop_indices: &[usize]) -> Result<()>
             .iter()
             .map(|d| d.name().to_owned())
             .collect();
+        let has_time_dim = dims.first().is_some_and(|d| d == "time");
         let mut attrs = Vec::new();
         for attr in var.attributes() {
             attrs.push((attr.name().to_owned(), attr.value()?));
         }
-        let stride = var
-            .dimensions()
-            .iter()
-            .skip(1)
-            .map(|d| d.len())
-            .product::<usize>()
-            .max(1);
-        let data = if name == "time" {
-            CopiedVarData::Time(
-                kept_indices
-                    .iter()
-                    .map(|&idx| existing_times[idx])
-                    .collect(),
-            )
-        } else {
-            let raw = var.get_values::<f64, _>(..)?;
-            let mut filtered = Vec::with_capacity(kept_len * stride);
-            for &idx in &kept_indices {
-                let start = idx * stride;
-                let end = start + stride;
-                ensure!(
-                    end <= raw.len(),
-                    "CDR history variable {name} in {} shorter than expected time extent",
-                    path.display()
-                );
-                filtered.extend_from_slice(&raw[start..end]);
+        let is_int = matches!(var.vartype(), netcdf::types::NcVariableType::Int(_));
+        let data = if !has_time_dim {
+            if is_int {
+                CopiedVarData::I32(var.get_values::<i32, _>(..)?)
+            } else {
+                CopiedVarData::F64(var.get_values::<f64, _>(..)?)
             }
-            CopiedVarData::F64(filtered)
+        } else {
+            let stride = var
+                .dimensions()
+                .iter()
+                .skip(1)
+                .map(|d| d.len())
+                .product::<usize>()
+                .max(1);
+            if is_int {
+                let raw = var.get_values::<i32, _>(..)?;
+                let mut filtered = Vec::with_capacity(kept_len * stride);
+                for &idx in kept_indices {
+                    let start = idx * stride;
+                    let end = start + stride;
+                    ensure!(
+                        end <= raw.len(),
+                        "CDR history variable {name} in {} shorter than expected time extent",
+                        src_path.display()
+                    );
+                    filtered.extend_from_slice(&raw[start..end]);
+                }
+                CopiedVarData::I32(filtered)
+            } else {
+                let raw = var.get_values::<f64, _>(..)?;
+                let mut filtered = Vec::with_capacity(kept_len * stride);
+                for &idx in kept_indices {
+                    let start = idx * stride;
+                    let end = start + stride;
+                    ensure!(
+                        end <= raw.len(),
+                        "CDR history variable {name} in {} shorter than expected time extent",
+                        src_path.display()
+                    );
+                    filtered.extend_from_slice(&raw[start..end]);
+                }
+                CopiedVarData::F64(filtered)
+            }
         };
         copied_vars.push(CopiedVar {
             name,
             dims,
             attrs,
+            has_time_dim,
             data,
         });
     }
     drop(file);
 
-    let tmp_path = atomic_temp_path(path, "trim");
-    let rewrite = (|| -> Result<()> {
-        let mut out = netcdf::create(&tmp_path).with_context(|| {
-            format!("cannot create temporary CDR history {}", tmp_path.display())
-        })?;
-        for (name, val) in global_attrs {
-            out.add_attribute(name.as_str(), val)?;
-        }
-        out.add_unlimited_dimension("time")?;
-        for (name, len) in &non_time_dims {
-            out.add_dimension(name, *len)?;
-        }
-        for var_spec in &copied_vars {
-            let dim_refs: Vec<&str> = var_spec.dims.iter().map(String::as_str).collect();
-            match &var_spec.data {
-                CopiedVarData::Time(vals) => {
-                    let mut v = out.add_variable::<i32>(&var_spec.name, &dim_refs)?;
-                    for (aname, aval) in &var_spec.attrs {
-                        v.put_attribute(aname.as_str(), aval.clone())?;
-                    }
-                    v.put_values(vals, 0..kept_len)?;
+    let mut out = netcdf::create(dst_path)
+        .with_context(|| format!("cannot create temporary CDR history {}", dst_path.display()))?;
+    for (name, val) in global_attrs {
+        out.add_attribute(name.as_str(), val)?;
+    }
+    out.add_unlimited_dimension("time")?;
+    for (name, len) in &non_time_dims {
+        out.add_dimension(name, *len)?;
+    }
+    for var_spec in &copied_vars {
+        let dim_refs: Vec<&str> = var_spec.dims.iter().map(String::as_str).collect();
+        match &var_spec.data {
+            CopiedVarData::I32(vals) => {
+                let mut v = out.add_variable::<i32>(&var_spec.name, &dim_refs)?;
+                for (aname, aval) in &var_spec.attrs {
+                    v.put_attribute(aname.as_str(), aval.clone())?;
                 }
-                CopiedVarData::F64(vals) => {
-                    let mut v = out.add_variable::<f64>(&var_spec.name, &dim_refs)?;
-                    for (aname, aval) in &var_spec.attrs {
-                        v.put_attribute(aname.as_str(), aval.clone())?;
+                if !var_spec.has_time_dim {
+                    v.put_values(vals, ..)?;
+                } else {
+                    match dim_refs.len() {
+                        1 => v.put_values(vals, 0..kept_len)?,
+                        other => anyhow::bail!(
+                            "unsupported CDR integer history variable rank {other} for {}",
+                            var_spec.name
+                        ),
                     }
+                }
+            }
+            CopiedVarData::F64(vals) => {
+                let mut v = out.add_variable::<f64>(&var_spec.name, &dim_refs)?;
+                for (aname, aval) in &var_spec.attrs {
+                    v.put_attribute(aname.as_str(), aval.clone())?;
+                }
+                if !var_spec.has_time_dim {
+                    v.put_values(vals, ..)?;
+                } else {
                     match dim_refs.len() {
                         1 => v.put_values(vals, 0..kept_len)?,
                         2 => v.put_values(vals, (0..kept_len, ..))?,
@@ -2383,17 +2649,10 @@ fn remove_history_time_slices(path: &Path, drop_indices: &[usize]) -> Result<()>
                 }
             }
         }
-        out.close().with_context(|| {
-            format!("cannot close temporary CDR history {}", tmp_path.display())
-        })?;
-        std::fs::rename(&tmp_path, path)
-            .with_context(|| format!("cannot replace CDR history {}", path.display()))?;
-        Ok(())
-    })();
-    if rewrite.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
     }
-    rewrite
+    out.close()
+        .with_context(|| format!("cannot close temporary CDR history {}", dst_path.display()))?;
+    Ok(())
 }
 
 fn begin_style_time(time: CalendarTime) -> CalendarTime {

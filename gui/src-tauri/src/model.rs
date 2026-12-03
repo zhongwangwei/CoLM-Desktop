@@ -1246,6 +1246,195 @@ pub async fn case_runs(case: String) -> Result<Value, String> {
     Ok(metadata)
 }
 
+fn dir_has_cdr_nc(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let p = entry.path();
+        p.is_file()
+            && p.extension().is_some_and(|ext| ext == "nc")
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.contains("_cdr_"))
+    })
+}
+
+fn expand_home_prefix(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home);
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Return `true` when `run_case` has complete (non-partial-fetch) CDR companion history files.
+pub(crate) fn has_cdr_history(run_case: &Path) -> bool {
+    if fetch_marker(run_case).is_some() {
+        return false;
+    }
+    let mut candidate_dirs = Vec::new();
+    if let Ok(nml_raw) = std::fs::read_to_string(run_case.join("case.nml")) {
+        if let Ok(doc) = colm_namelist::parse(&nml_raw) {
+            let case_name = doc
+                .get("DEF_CASE_NAME")
+                .and_then(|v| match v {
+                    colm_namelist::Value::Str(s) => Some(s.trim().to_owned()),
+                    _ => None,
+                })
+                .filter(|s| !s.is_empty());
+            if let Some(colm_namelist::Value::Str(raw_out)) = doc.get("DEF_dir_output") {
+                let expanded = expand_home_prefix(raw_out);
+                let resolved = if expanded.is_absolute() {
+                    expanded
+                } else {
+                    run_case.join(expanded)
+                };
+                if let Some(name) = &case_name {
+                    candidate_dirs.push(resolved.join(name).join("history"));
+                }
+                candidate_dirs.push(resolved.join("history"));
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(run_case.join("out")) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                candidate_dirs.push(p.join("history"));
+            }
+        }
+    }
+    candidate_dirs.push(run_case.join("history"));
+    candidate_dirs.into_iter().any(|dir| dir_has_cdr_nc(&dir))
+}
+
+/// Resolve the local result directory for a paired Control case (`runs/<operation>` or direct CLI
+/// case directory), rejecting partial fetches and unfetched server-only controls.
+pub(crate) fn local_control_result_dir(control_case: &str) -> Result<String, String> {
+    local_control_result_dir_with(control_case, |source| {
+        let ledger = colm_history::History::open_default().map_err(|e| e.to_string())?;
+        ledger.import_case(source).map_err(|e| e.to_string())?;
+        case_run_rows(source, &ledger)
+    })
+}
+
+fn local_control_result_dir_with<F>(control_case: &str, lookup_rows: F) -> Result<String, String>
+where
+    F: FnOnce(&Path) -> Result<Vec<Value>, String>,
+{
+    let raw = Path::new(control_case.trim());
+    let path = raw
+        .canonicalize()
+        .map_err(|e| format!("对照算例目录不可用 {}: {e}", raw.display()))?;
+    if !path.is_dir() {
+        return Err(format!("对照算例路径不是目录：{}", path.display()));
+    }
+
+    // 1. Explicit materialized run directory (<ctrl>/runs/<op>).
+    if path.join("model-run.json").is_file() {
+        if fetch_marker(&path).is_some() {
+            return Err("对照算例仅存在部分取回结果，请先将其完整结果取回本机后再配对计算".into());
+        }
+        if has_cdr_history(&path) {
+            return Ok(path.to_string_lossy().into_owned());
+        }
+        if path.join(".colm-remote.json").is_file() {
+            return Err("对照算例结果仍在服务器上，请先将完整结果取回本机后再配对计算".into());
+        }
+        return Err(format!(
+            "所选对照运行目录尚无 CDR 伴随历史输出：{}",
+            path.display()
+        ));
+    }
+
+    // 2. Source case directory: consult ledger rows (newest completed run first).
+    let mut saw_partial = false;
+    let mut saw_remote_unfetched = false;
+    let rows = lookup_rows(&path)?;
+    for row in &rows {
+        if row["needs_reconciliation"].as_bool() == Some(true)
+            || !matches!(row["status"].as_str(), Some("succeeded" | "completed"))
+        {
+            continue;
+        }
+        let Some(run_case_str) = row["run_case"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let run_path = PathBuf::from(run_case_str);
+        if fetch_marker(&run_path).is_some()
+            || row["local_results"]["status"].as_str() == Some("partial")
+        {
+            saw_partial = true;
+            continue;
+        }
+        if has_cdr_history(&run_path) {
+            let canonical = run_path.canonicalize().unwrap_or(run_path);
+            return Ok(canonical.to_string_lossy().into_owned());
+        }
+        if row["server"].is_string() || run_path.join(".colm-remote.json").is_file() {
+            saw_remote_unfetched = true;
+        }
+    }
+
+    // 3. Fallback scan under <source>/runs/* (sorted newest manifest mtime first).
+    let runs_dir = path.join("runs");
+    if runs_dir.is_dir() {
+        let mut run_candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&runs_dir) {
+            for entry in entries.flatten() {
+                let candidate = entry.path();
+                let manifest = candidate.join("model-run.json");
+                if candidate.is_dir() && manifest.is_file() {
+                    let modified = std::fs::metadata(&manifest)
+                        .and_then(|m| m.modified())
+                        .unwrap_or(std::time::UNIX_EPOCH);
+                    run_candidates.push((modified, candidate));
+                }
+            }
+        }
+        run_candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        for (_, candidate) in run_candidates {
+            if fetch_marker(&candidate).is_some() {
+                saw_partial = true;
+                continue;
+            }
+            if has_cdr_history(&candidate) {
+                let canonical = candidate.canonicalize().unwrap_or(candidate);
+                return Ok(canonical.to_string_lossy().into_owned());
+            }
+            if candidate.join(".colm-remote.json").is_file() {
+                saw_remote_unfetched = true;
+            }
+        }
+    }
+
+    // 4. Direct CLI / legacy output directory.
+    if fetch_marker(&path).is_some() {
+        return Err("对照算例仅存在部分取回结果，请先将其完整结果取回本机后再配对计算".into());
+    }
+    if !saw_partial && has_cdr_history(&path) {
+        return Ok(path.to_string_lossy().into_owned());
+    }
+
+    if saw_partial {
+        Err("对照算例仅存在部分取回结果，请先将其完整结果取回本机后再配对计算".into())
+    } else if saw_remote_unfetched || path.join(".colm-remote.json").is_file() {
+        Err("对照算例结果仍在服务器上，请先将完整结果取回本机后再配对计算".into())
+    } else {
+        Err(format!(
+            "未在对照算例 {} 找到已完成的本地 CDR 运行结果（包括 runs/<operation>）",
+            path.display()
+        ))
+    }
+}
+
 #[derive(Default)]
 struct PreviewLeases {
     entries: std::collections::HashMap<String, (PathBuf, PathBuf)>,
@@ -1730,6 +1919,101 @@ pub async fn model_attach_network(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_control_result_dir_resolves_runs_subdir_and_rejects_partial_or_unfetched() {
+        let root = std::env::temp_dir().join(format!("colm-local-ctrl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = root.join("ctrl_case");
+        let run_dir = src.join("runs").join("op-local-1");
+        let hist_dir = run_dir.join("out").join("ctrl_case").join("history");
+        std::fs::create_dir_all(&hist_dir).unwrap();
+        std::fs::write(run_dir.join("model-run.json"), "{}").unwrap();
+        std::fs::write(
+            hist_dir.join("ctrl_case_cdr_hist_2020-01.nc"),
+            b"placeholder",
+        )
+        .unwrap();
+
+        // 1. Source dir resolves to runs/<op> via ledger rows.
+        let resolved_ledger = super::local_control_result_dir_with(src.to_str().unwrap(), |_| {
+            Ok(vec![json!({
+                "status": "succeeded",
+                "needs_reconciliation": false,
+                "run_case": run_dir.to_string_lossy().to_string(),
+                "local_results": {"status": "complete"}
+            })])
+        })
+        .unwrap();
+        assert_eq!(
+            resolved_ledger,
+            run_dir.canonicalize().unwrap().to_string_lossy()
+        );
+
+        // 2. Source dir resolves to runs/<op> via runs/ fallback even when ledger has no rows.
+        let resolved_fallback =
+            super::local_control_result_dir_with(src.to_str().unwrap(), |_| Ok(Vec::new()))
+                .unwrap();
+        assert_eq!(
+            resolved_fallback,
+            run_dir.canonicalize().unwrap().to_string_lossy()
+        );
+
+        // 3. Explicit <ctrl>/runs/<op> passthrough works cleanly.
+        let resolved_direct =
+            super::local_control_result_dir_with(run_dir.to_str().unwrap(), |_| Ok(Vec::new()))
+                .unwrap();
+        assert_eq!(
+            resolved_direct,
+            run_dir.canonicalize().unwrap().to_string_lossy()
+        );
+
+        // 4. Partial fetch marker rejects both run_dir and source_dir.
+        std::fs::write(run_dir.join(super::FETCH_MARK), r#"{"vars":"f_co2"}"#).unwrap();
+        let partial_err =
+            super::local_control_result_dir_with(src.to_str().unwrap(), |_| Ok(Vec::new()))
+                .unwrap_err();
+        assert!(partial_err.contains("部分取回"), "got: {partial_err}");
+
+        // 5. Remote unfetched run dir without local CDR history is rejected clearly.
+        std::fs::remove_dir_all(&root).unwrap();
+        let remote_src = root.join("remote_ctrl");
+        let remote_run = remote_src.join("runs").join("op-remote-1");
+        std::fs::create_dir_all(&remote_run).unwrap();
+        std::fs::write(remote_run.join("model-run.json"), "{}").unwrap();
+        std::fs::write(
+            remote_run.join(".colm-remote.json"),
+            br#"{"host":"hpc","remote_case":"/srv/ctrl/runs/op-remote-1"}"#,
+        )
+        .unwrap();
+        let remote_err =
+            super::local_control_result_dir_with(remote_src.to_str().unwrap(), |_| Ok(Vec::new()))
+                .unwrap_err();
+        assert!(remote_err.contains("服务器"), "got: {remote_err}");
+
+        // 6. Direct legacy CLI output directory without runs/ resolves to itself.
+        let cli_ctrl = root.join("cli_ctrl");
+        let cli_hist = cli_ctrl.join("out").join("cli_ctrl").join("history");
+        std::fs::create_dir_all(&cli_hist).unwrap();
+        std::fs::write(cli_hist.join("cli_ctrl_cdr_hist_2020.nc"), b"nc").unwrap();
+        let resolved_cli =
+            super::local_control_result_dir_with(cli_ctrl.to_str().unwrap(), |_| Ok(Vec::new()))
+                .unwrap();
+        assert_eq!(
+            resolved_cli,
+            cli_ctrl.canonicalize().unwrap().to_string_lossy()
+        );
+
+        // 7. Empty control case dir with no CDR outputs is rejected.
+        let empty_ctrl = root.join("empty_ctrl");
+        std::fs::create_dir_all(&empty_ctrl).unwrap();
+        let empty_err =
+            super::local_control_result_dir_with(empty_ctrl.to_str().unwrap(), |_| Ok(Vec::new()))
+                .unwrap_err();
+        assert!(empty_err.contains("CDR"), "got: {empty_err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn delete_revisions_actually_removes_an_unbound_revision() {

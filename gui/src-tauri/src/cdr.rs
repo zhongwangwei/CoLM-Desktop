@@ -18,46 +18,58 @@ pub async fn cdr_save_config(
     case_dir: String,
     config_json: String,
 ) -> Result<String, String> {
-    let cdr_path = std::path::PathBuf::from(&case_dir).join("cdr.toml");
-    let previous = match std::fs::read(&cdr_path) {
-        Ok(bytes) => Some(bytes),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(format!("读取现有 CDR 配置失败：{err}")),
-    };
-    let output = capture_async(vec![
-        "cdr-config-set".into(),
-        case_dir.clone(),
-        "--json".into(),
-        config_json,
-    ])
-    .await?;
+    let lock_dir = case_dir.clone();
+    crate::remote_cases::with_case_sync_lock(&lock_dir, async move {
+        let cdr_path = std::path::PathBuf::from(&case_dir).join("cdr.toml");
+        let previous = match std::fs::read(&cdr_path) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(format!("读取现有 CDR 配置失败：{err}")),
+        };
+        let output = capture_async(vec![
+            "cdr-config-set".into(),
+            case_dir.clone(),
+            "--json".into(),
+            config_json,
+        ])
+        .await?;
 
-    let owner_dir = case_dir.clone();
-    let is_remote =
-        tauri::async_runtime::spawn_blocking(move || crate::remote::server_case_owner(&owner_dir))
-            .await
-            .map_err(|e| e.to_string())??
-            .is_some();
+        let owner_dir = case_dir.clone();
+        let is_remote = tauri::async_runtime::spawn_blocking(move || {
+            crate::remote::server_case_owner(&owner_dir)
+        })
+        .await
+        .map_err(|e| e.to_string())??
+        .is_some();
 
-    if is_remote {
-        if let Err(error) = crate::remote_cases::sync_case(&app, &case_dir).await {
-            let rollback = match previous {
-                Some(bytes) => std::fs::write(&cdr_path, bytes),
-                None => match std::fs::remove_file(&cdr_path) {
-                    Ok(()) => Ok(()),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    Err(e) => Err(e),
-                },
-            };
-            if let Err(rb_err) = rollback {
-                return Err(format!(
-                    "服务器 CDR 配置同步失败：{error}；且回滚本地 cdr.toml 失败：{rb_err}"
-                ));
+        if is_remote {
+            match crate::remote_cases::sync_case_unlocked(&app, &case_dir).await {
+                Ok(committed) => {
+                    if let Some(warning) = committed.cleanup_warning {
+                        eprintln!("warning: {warning}");
+                    }
+                }
+                Err(error) => {
+                    let rollback = match previous {
+                        Some(bytes) => std::fs::write(&cdr_path, bytes),
+                        None => match std::fs::remove_file(&cdr_path) {
+                            Ok(()) => Ok(()),
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                            Err(e) => Err(e),
+                        },
+                    };
+                    if let Err(rb_err) = rollback {
+                        return Err(format!(
+                            "服务器 CDR 配置同步失败：{error}；且回滚本地 cdr.toml 失败：{rb_err}"
+                        ));
+                    }
+                    return Err(format!("服务器 CDR 配置同步失败，已撤销本地更改：{error}"));
+                }
             }
-            return Err(format!("服务器 CDR 配置同步失败，已撤销本地更改：{error}"));
         }
-    }
-    Ok(output)
+        Ok(output)
+    })
+    .await
 }
 
 /// Parse a PSD CSV or generate default log-normal bins from `p80_um` / `n_bins`.
@@ -129,7 +141,12 @@ pub async fn cdr_summary(
                 "对照算例结果仍在服务器 {ctrl_host} 上，请先将其结果完整取回本机后再与本地结果配对计算"
             ));
         }
-        args.extend(["--control".into(), ctrl]);
+        let resolved_ctrl = tauri::async_runtime::spawn_blocking(move || {
+            crate::model::local_control_result_dir(&ctrl)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        args.extend(["--control".into(), resolved_ctrl]);
     }
     capture_async(args).await
 }

@@ -1631,6 +1631,19 @@ fn build_summary_json(case: &Path) -> Result<serde_json::Value> {
     build_summary_with_control(case, None)
 }
 
+struct MetricValidityMasks {
+    diss_rate: Vec<bool>,
+    net_soil_co2: Vec<bool>,
+    leach_ta: Vec<bool>,
+    leach_dic: Vec<bool>,
+    ph_pw: Vec<bool>,
+    ph_lab: Vec<bool>,
+    riv_degas: Vec<bool>,
+    riv_precip: Vec<bool>,
+    ocean_ta: Vec<bool>,
+    ocean_cdr: Vec<bool>,
+}
+
 struct SingleSummaryResult {
     json: serde_json::Value,
     available: bool,
@@ -1639,13 +1652,17 @@ struct SingleSummaryResult {
     n_river_cells: usize,
     time_unix: Vec<i64>,
     step_dt: Vec<f64>,
-    valid_soil_mask: Vec<bool>,
-    valid_river_mask: Vec<bool>,
+    win_start_s: Vec<Option<f64>>,
+    win_end_s: Vec<Option<f64>>,
+    patch_lon_deg: Option<Vec<f64>>,
+    patch_lat_deg: Option<Vec<f64>>,
+    river_xy: Option<Vec<(i32, i32)>>,
+    validity: MetricValidityMasks,
 }
 
 fn build_summary_with_control(case: &Path, control: Option<&Path>) -> Result<serde_json::Value> {
     let treat_res = build_single_summary(case)?;
-    let mut treat = treat_res.json;
+    let mut treat = treat_res.json.clone();
     let Some(ctrl_dir) = control else {
         return Ok(treat);
     };
@@ -1659,7 +1676,7 @@ fn build_summary_with_control(case: &Path, control: Option<&Path>) -> Result<ser
         "Control case {} has no CDR history (_cdr_hist_*.nc) to difference against",
         ctrl_dir.display()
     );
-    let ctrl = ctrl_res.json;
+    let ctrl = ctrl_res.json.clone();
     let ctrl_applied = ctrl["kpis"]["applied_rock_t_ha"].as_f64().unwrap_or(0.0);
     ensure!(
         ctrl_applied <= 1.0e-6,
@@ -1672,50 +1689,7 @@ fn build_summary_with_control(case: &Path, control: Option<&Path>) -> Result<ser
         treat_has_river == ctrl_has_river,
         "Treatment has_river ({treat_has_river}) does not match Control has_river ({ctrl_has_river})"
     );
-    ensure!(
-        treat_res.n_patches == ctrl_res.n_patches,
-        "Treatment patch count ({}) does not match Control patch count ({})",
-        treat_res.n_patches,
-        ctrl_res.n_patches
-    );
-    ensure!(
-        treat_res.n_river_cells == ctrl_res.n_river_cells,
-        "Treatment river_cell count ({}) does not match Control river_cell count ({})",
-        treat_res.n_river_cells,
-        ctrl_res.n_river_cells
-    );
-    ensure!(
-        treat_res.time_unix.len() == ctrl_res.time_unix.len(),
-        "Treatment CDR history record count ({}) does not match Control ({}); both runs must cover identical periods",
-        treat_res.time_unix.len(),
-        ctrl_res.time_unix.len()
-    );
-    for i in 0..treat_res.time_unix.len() {
-        ensure!(
-            treat_res.time_unix[i] == ctrl_res.time_unix[i],
-            "Treatment CDR history timestamp ({}) at record {i} does not match Control ({})",
-            treat_res.time_unix[i],
-            ctrl_res.time_unix[i]
-        );
-        ensure!(
-            (treat_res.step_dt[i] - ctrl_res.step_dt[i]).abs() <= 1.0,
-            "Treatment CDR history duration ({} s) at record {i} does not match Control ({} s)",
-            treat_res.step_dt[i],
-            ctrl_res.step_dt[i]
-        );
-        ensure!(
-            treat_res.valid_soil_mask[i] == ctrl_res.valid_soil_mask[i],
-            "Treatment soil record validity ({}) at record {i} does not match Control ({})",
-            treat_res.valid_soil_mask[i],
-            ctrl_res.valid_soil_mask[i]
-        );
-        ensure!(
-            treat_res.valid_river_mask[i] == ctrl_res.valid_river_mask[i],
-            "Treatment river record validity ({}) at record {i} does not match Control ({})",
-            treat_res.valid_river_mask[i],
-            ctrl_res.valid_river_mask[i]
-        );
-    }
+    validate_paired_case_compatibility(case, ctrl_dir, &treat_res, &ctrl_res)?;
 
     let tk = treat["kpis"]
         .as_object()
@@ -1838,9 +1812,673 @@ fn empty_single_summary() -> SingleSummaryResult {
         n_river_cells: 0,
         time_unix: Vec::new(),
         step_dt: Vec::new(),
-        valid_soil_mask: Vec::new(),
-        valid_river_mask: Vec::new(),
+        win_start_s: Vec::new(),
+        win_end_s: Vec::new(),
+        patch_lon_deg: None,
+        patch_lat_deg: None,
+        river_xy: None,
+        validity: MetricValidityMasks {
+            diss_rate: Vec::new(),
+            net_soil_co2: Vec::new(),
+            leach_ta: Vec::new(),
+            leach_dic: Vec::new(),
+            ph_pw: Vec::new(),
+            ph_lab: Vec::new(),
+            riv_degas: Vec::new(),
+            riv_precip: Vec::new(),
+            ocean_ta: Vec::new(),
+            ocean_cdr: Vec::new(),
+        },
     }
+}
+
+fn validate_paired_case_compatibility(
+    treat_dir: &Path,
+    ctrl_dir: &Path,
+    treat: &SingleSummaryResult,
+    ctrl: &SingleSummaryResult,
+) -> Result<()> {
+    ensure!(
+        treat.n_patches == ctrl.n_patches,
+        "Treatment patch count ({}) does not match Control patch count ({})",
+        treat.n_patches,
+        ctrl.n_patches
+    );
+    ensure!(
+        treat.n_river_cells == ctrl.n_river_cells,
+        "Treatment river_cell count ({}) does not match Control river_cell count ({})",
+        treat.n_river_cells,
+        ctrl.n_river_cells
+    );
+    ensure!(
+        treat.time_unix.len() == ctrl.time_unix.len(),
+        "Treatment CDR history record count ({}) does not match Control ({}); both runs must cover identical periods",
+        treat.time_unix.len(),
+        ctrl.time_unix.len()
+    );
+
+    match (
+        &treat.patch_lon_deg,
+        &ctrl.patch_lon_deg,
+        &treat.patch_lat_deg,
+        &ctrl.patch_lat_deg,
+    ) {
+        (Some(tlon), Some(clon), Some(tlat), Some(clat)) => {
+            ensure!(
+                tlon.len() == clon.len() && tlat.len() == clat.len() && tlon.len() == tlat.len(),
+                "Treatment patch coordinate count ({}) does not match Control ({})",
+                tlon.len(),
+                clon.len()
+            );
+            for (i, ((&lo1, &lo2), (&la1, &la2))) in
+                tlon.iter().zip(clon).zip(tlat.iter().zip(clat)).enumerate()
+            {
+                ensure!(
+                    (lo1 - lo2).abs() <= 1.0e-5 && (la1 - la2).abs() <= 1.0e-5,
+                    "Treatment patch {i} coordinates ({lo1:.5}, {la1:.5}) do not match Control ({lo2:.5}, {la2:.5})"
+                );
+            }
+        }
+        (None, None, None, None) => {}
+        _ => {
+            bail!("Treatment and Control disagree on recorded CDR_PATCH_LON/LAT site coordinates");
+        }
+    }
+
+    match (&treat.river_xy, &ctrl.river_xy) {
+        (Some(txy), Some(cxy)) => {
+            ensure!(
+                txy == cxy,
+                "Treatment river network coordinates do not match Control"
+            );
+        }
+        (None, None) => {}
+        _ => {
+            bail!("Treatment and Control disagree on recorded CDR_RIVER_X/Y network coordinates");
+        }
+    }
+
+    for i in 0..treat.time_unix.len() {
+        ensure!(
+            treat.time_unix[i] == ctrl.time_unix[i],
+            "Treatment CDR history timestamp ({}) at record {i} does not match Control ({})",
+            treat.time_unix[i],
+            ctrl.time_unix[i]
+        );
+        ensure!(
+            (treat.step_dt[i] - ctrl.step_dt[i]).abs() <= 1.0,
+            "Treatment CDR history duration ({} s) at record {i} does not match Control ({} s)",
+            treat.step_dt[i],
+            ctrl.step_dt[i]
+        );
+        match (
+            (treat.win_start_s[i], treat.win_end_s[i]),
+            (ctrl.win_start_s[i], ctrl.win_end_s[i]),
+        ) {
+            ((Some(ts), Some(te)), (Some(cs), Some(ce))) => {
+                ensure!(
+                    (ts - cs).abs() <= 1.0 && (te - ce).abs() <= 1.0,
+                    "Treatment window bounds [{ts}, {te}] at record {i} do not match Control [{cs}, {ce}]"
+                );
+            }
+            ((None, None), (None, None)) => {}
+            _ => {
+                bail!(
+                    "Treatment and Control disagree on true accumulation window metadata at record {i}"
+                );
+            }
+        }
+        for (metric_name, t_ok, c_ok) in [
+            (
+                "CDR_DISS_RATE",
+                treat.validity.diss_rate[i],
+                ctrl.validity.diss_rate[i],
+            ),
+            (
+                "CDR_NET_SOIL_CO2",
+                treat.validity.net_soil_co2[i],
+                ctrl.validity.net_soil_co2[i],
+            ),
+            (
+                "CDR_LEACH_TA",
+                treat.validity.leach_ta[i],
+                ctrl.validity.leach_ta[i],
+            ),
+            (
+                "CDR_LEACH_DIC",
+                treat.validity.leach_dic[i],
+                ctrl.validity.leach_dic[i],
+            ),
+            (
+                "CDR_SOIL_PH_PW",
+                treat.validity.ph_pw[i],
+                ctrl.validity.ph_pw[i],
+            ),
+            (
+                "CDR_SOIL_PH_LAB",
+                treat.validity.ph_lab[i],
+                ctrl.validity.ph_lab[i],
+            ),
+            (
+                "CDR_RIV_DEGAS_CO2",
+                treat.validity.riv_degas[i],
+                ctrl.validity.riv_degas[i],
+            ),
+            (
+                "CDR_RIV_CACO3_PRECIP",
+                treat.validity.riv_precip[i],
+                ctrl.validity.riv_precip[i],
+            ),
+            (
+                "CDR_OCEAN_EXPORT_TA",
+                treat.validity.ocean_ta[i],
+                ctrl.validity.ocean_ta[i],
+            ),
+            (
+                "CDR_OCEAN_NET_CDR",
+                treat.validity.ocean_cdr[i],
+                ctrl.validity.ocean_cdr[i],
+            ),
+        ] {
+            ensure!(
+                t_ok == c_ok,
+                "Treatment validity for {metric_name} ({t_ok}) at record {i} does not match Control ({c_ok}); refusing asymmetric fill differencing"
+            );
+        }
+    }
+
+    validate_paired_case_configs(treat_dir, ctrl_dir)?;
+    Ok(())
+}
+
+fn validate_paired_case_configs(treat_dir: &Path, ctrl_dir: &Path) -> Result<()> {
+    let t_doc = colm_namelist::parse(
+        &std::fs::read_to_string(treat_dir.join("case.nml"))
+            .with_context(|| format!("cannot read {}/case.nml", treat_dir.display()))?,
+    )?;
+    let c_doc = colm_namelist::parse(
+        &std::fs::read_to_string(ctrl_dir.join("case.nml"))
+            .with_context(|| format!("cannot read {}/case.nml", ctrl_dir.display()))?,
+    )?;
+
+    compare_namelist_docs("case.nml", &t_doc, treat_dir, &c_doc, ctrl_dir)?;
+
+    let resolve_opt_nml =
+        |dir: &Path, doc: &colm_namelist::Document| -> Result<Option<colm_namelist::Document>> {
+            let Some(colm_namelist::Value::Str(raw)) = doc.get("DEF_forcing_namelist") else {
+                return Ok(None);
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+                return Ok(None);
+            }
+            let p = Path::new(trimmed);
+            let full = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                dir.join(p)
+            };
+            let content = std::fs::read_to_string(&full).with_context(|| {
+                format!(
+                    "cannot read referenced DEF_forcing_namelist {}",
+                    full.display()
+                )
+            })?;
+            Ok(Some(colm_namelist::parse(&content)?))
+        };
+    match (
+        resolve_opt_nml(treat_dir, &t_doc)?,
+        resolve_opt_nml(ctrl_dir, &c_doc)?,
+    ) {
+        (Some(tf), Some(cf)) => {
+            compare_namelist_docs("forcing namelist", &tf, treat_dir, &cf, ctrl_dir)?;
+        }
+        (None, None) => {}
+        _ => bail!("Treatment and Control disagree on DEF_forcing_namelist"),
+    }
+
+    // Compare desktop metadata (`crop` / `engine`).
+    let read_meta = |dir: &Path| -> Result<(bool, Option<String>)> {
+        let p = dir.join(".colm-desktop.json");
+        if !p.is_file() {
+            return Ok((false, None));
+        }
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p)?)?;
+        let crop = v
+            .get("crop")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let engine = v
+            .get("engine")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        Ok((crop, engine))
+    };
+    let (t_crop, t_eng) = read_meta(treat_dir)?;
+    let (c_crop, c_eng) = read_meta(ctrl_dir)?;
+    ensure!(
+        t_crop == c_crop,
+        "Treatment crop mode ({t_crop}) does not match Control ({c_crop})"
+    );
+    if t_eng.is_some() && c_eng.is_some() {
+        ensure!(
+            t_eng == c_eng,
+            "Treatment engine ({t_eng:?}) does not match Control ({c_eng:?})"
+        );
+    }
+
+    // Compare pinned model revision identity if model sidecars exist.
+    let read_model_ver = |dir: &Path| -> Result<(Option<colm_model::VersionRef>, Option<String>)> {
+        let run_p = dir.join(colm_model::RUN_MANIFEST);
+        if run_p.is_file() {
+            let run: colm_model::MaterializedRun = serde_json::from_slice(&std::fs::read(&run_p)?)?;
+            return Ok((Some(run.version), Some(run.revision_fingerprint)));
+        }
+        let bind_p = dir.join(colm_model::BINDING_FILE);
+        if bind_p.is_file() {
+            let b: colm_model::CaseBinding = serde_json::from_slice(&std::fs::read(&bind_p)?)?;
+            return Ok((Some(b.version), None));
+        }
+        Ok((None, None))
+    };
+    let (t_ver, t_fp) = read_model_ver(treat_dir)?;
+    let (c_ver, c_fp) = read_model_ver(ctrl_dir)?;
+    if t_ver.is_some() || c_ver.is_some() {
+        ensure!(
+            t_ver == c_ver,
+            "Treatment model revision ({t_ver:?}) does not match Control ({c_ver:?})"
+        );
+        if let (Some(tfp), Some(cfp)) = (t_fp, c_fp) {
+            ensure!(
+                tfp == cfp,
+                "Treatment revision fingerprint ({tfp}) does not match Control ({cfp})"
+            );
+        }
+    }
+
+    // Compare cdr.toml scientific configuration (excluding application rates/schedules/feedstock).
+    let t_cdr_path = treat_dir.join("cdr.toml");
+    let c_cdr_path = ctrl_dir.join("cdr.toml");
+    if t_cdr_path.is_file() && c_cdr_path.is_file() {
+        let t_cfg = CdrUiConfig::from_toml_str(&std::fs::read_to_string(&t_cdr_path)?)?;
+        let c_cfg = CdrUiConfig::from_toml_str(&std::fs::read_to_string(&c_cdr_path)?)?;
+        ensure!(
+            t_cfg.enabled && c_cfg.enabled,
+            "both Treatment and Control cdr.toml must have enabled = true (Treatment={}, Control={})",
+            t_cfg.enabled,
+            c_cfg.enabled
+        );
+        compare_cdr_science_config(&t_cfg, treat_dir, &c_cfg, ctrl_dir)?;
+    }
+
+    Ok(())
+}
+
+fn canonical_path_or_digest(dir: &Path, raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        return Ok(String::new());
+    }
+    let expanded = expand_tilde_path(Path::new(trimmed));
+    let p = if expanded.is_relative() {
+        dir.join(&expanded)
+    } else {
+        expanded
+    };
+    if p.is_file() {
+        use sha2::Digest;
+        if let Ok(canon) = p.canonicalize() {
+            if canon.starts_with(dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())) {
+                let bytes = std::fs::read(&canon)?;
+                return Ok(format!("sha256:{:x}", sha2::Sha256::digest(&bytes)));
+            }
+            return Ok(canon.to_string_lossy().into_owned());
+        }
+    } else if p.is_dir() {
+        if let Ok(canon) = p.canonicalize() {
+            return Ok(canon.to_string_lossy().into_owned());
+        }
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn compare_namelist_docs(
+    label: &str,
+    t_doc: &colm_namelist::Document,
+    t_dir: &Path,
+    c_doc: &colm_namelist::Document,
+    c_dir: &Path,
+) -> Result<()> {
+    let ignored = |k: &str| {
+        let low = k.to_ascii_lowercase();
+        matches!(
+            low.as_str(),
+            "def_case_name"
+                | "def_dir_output"
+                | "def_dir_history"
+                | "def_dir_restart"
+                | "def_dir_landdata"
+                | "def_hist_vars_namelist"
+                | "def_forcing_namelist"
+        )
+    };
+    let normalize_keys =
+        |doc: &colm_namelist::Document| -> BTreeMap<String, (String, colm_namelist::Value)> {
+            let mut out = BTreeMap::new();
+            for key in doc.paths() {
+                if ignored(&key) {
+                    continue;
+                }
+                if let Some(val) = doc.get(&key) {
+                    out.insert(key.to_ascii_lowercase(), (key, val.clone()));
+                }
+            }
+            out
+        };
+    let t_map = normalize_keys(t_doc);
+    let c_map = normalize_keys(c_doc);
+    let all_keys: std::collections::BTreeSet<&String> = t_map.keys().chain(c_map.keys()).collect();
+    for k_low in all_keys {
+        let (t_orig, t_val) = t_map.get(k_low).with_context(|| {
+            format!("{label} setting {k_low} is present in Control but missing in Treatment")
+        })?;
+        let (_, c_val) = c_map.get(k_low).with_context(|| {
+            format!("{label} setting {t_orig} is present in Treatment but missing in Control")
+        })?;
+        ensure!(
+            namelist_values_match(k_low, t_val, t_dir, c_val, c_dir)?,
+            "Treatment {label} setting {t_orig} ({t_val}) does not match Control ({c_val})"
+        );
+    }
+    Ok(())
+}
+
+fn namelist_values_match(
+    key_lower: &str,
+    t_val: &colm_namelist::Value,
+    t_dir: &Path,
+    c_val: &colm_namelist::Value,
+    c_dir: &Path,
+) -> Result<bool> {
+    if t_val == c_val {
+        return Ok(true);
+    }
+    if key_lower == "def_solute_param_files" {
+        if let (colm_namelist::Value::Str(ts), colm_namelist::Value::Str(cs)) = (t_val, c_val) {
+            let norm = |s: &str, dir: &Path| -> Result<String> {
+                colm_namelist::material_files::rewrite_param_files(s, |p| {
+                    canonical_path_or_digest(dir, p)
+                })
+            };
+            return Ok(norm(ts, t_dir)? == norm(cs, c_dir)?);
+        }
+    }
+    match (t_val, c_val) {
+        (colm_namelist::Value::Real { text: a }, colm_namelist::Value::Real { text: b }) => {
+            let parse_r = |s: &str| {
+                s.trim()
+                    .trim_end_matches("_r8")
+                    .replace(['d', 'D'], "e")
+                    .parse::<f64>()
+            };
+            if let (Ok(fa), Ok(fb)) = (parse_r(a), parse_r(b)) {
+                return Ok((fa - fb).abs() <= 1.0e-12 * fa.abs().max(fb.abs()).max(1.0));
+            }
+            Ok(a.trim() == b.trim())
+        }
+        (colm_namelist::Value::Str(a), colm_namelist::Value::Str(b)) => {
+            let path_like = key_lower.contains("file")
+                || key_lower.contains("dir")
+                || key_lower.contains("path")
+                || key_lower.ends_with("_data")
+                || key_lower == "site_fsitedata";
+            if path_like {
+                return Ok(
+                    canonical_path_or_digest(t_dir, a)? == canonical_path_or_digest(c_dir, b)?
+                );
+            }
+            Ok(a.trim() == b.trim())
+        }
+        _ => Ok(false),
+    }
+}
+
+fn compare_cdr_science_config(
+    t: &CdrUiConfig,
+    t_dir: &Path,
+    c: &CdrUiConfig,
+    c_dir: &Path,
+) -> Result<()> {
+    let opt_norm = |dir: &Path, val: &Option<String>| -> Result<Option<String>> {
+        val.as_deref()
+            .map(|s| canonical_path_or_digest(dir, s))
+            .transpose()
+    };
+    let approx = |a: f64, b: f64| (a - b).abs() <= 1.0e-9 * a.abs().max(b.abs()).max(1.0);
+    ensure!(
+        t.pathways == c.pathways,
+        "cdr.toml pathways mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.tillage_depth_m, c.tillage_depth_m),
+        "cdr.toml tillage_depth_m mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.cropland_only == c.cropland_only,
+        "cdr.toml cropland_only mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.allowed_landtypes == c.allowed_landtypes,
+        "cdr.toml allowed_landtypes mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.max_initial_ph == c.max_initial_ph,
+        "cdr.toml max_initial_ph mismatch between Treatment and Control"
+    );
+
+    // Soil chemistry
+    ensure!(
+        t.buffer_mode == c.buffer_mode,
+        "cdr.toml buffer_mode mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.appelo_alpha, c.appelo_alpha),
+        "cdr.toml appelo_alpha mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.default_soil_ph, c.default_soil_ph),
+        "cdr.toml default_soil_ph mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.default_texture == c.default_texture,
+        "cdr.toml default_texture mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.wetting_mode == c.wetting_mode,
+        "cdr.toml wetting_mode mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.pore_mixing_alpha, c.pore_mixing_alpha),
+        "cdr.toml pore_mixing_alpha mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.moisture_exponent, c.moisture_exponent),
+        "cdr.toml moisture_exponent mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.enable_biotic_enhancement == c.enable_biotic_enhancement,
+        "cdr.toml enable_biotic_enhancement mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.enable_al_inhibition == c.enable_al_inhibition,
+        "cdr.toml enable_al_inhibition mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.enable_secondary_amsi == c.enable_secondary_amsi,
+        "cdr.toml enable_secondary_amsi mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.lab_ph_water_ratio, c.lab_ph_water_ratio),
+        "cdr.toml lab_ph_water_ratio mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.lab_ph_cacl2_mol_l, c.lab_ph_cacl2_mol_l),
+        "cdr.toml lab_ph_cacl2_mol_l mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.enable_crop_organic_acid == c.enable_crop_organic_acid,
+        "cdr.toml enable_crop_organic_acid mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.nitrification_acid_stoich, c.nitrification_acid_stoich),
+        "cdr.toml nitrification_acid_stoich mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.calcite_fast_eq == c.calcite_fast_eq,
+        "cdr.toml calcite_fast_eq mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.al_cap_mol_l, c.al_cap_mol_l),
+        "cdr.toml al_cap_mol_l mismatch between Treatment and Control"
+    );
+    ensure!(
+        opt_norm(t_dir, &t.soilgrids_dir)? == opt_norm(c_dir, &c.soilgrids_dir)?,
+        "cdr.toml soilgrids_dir mismatch between Treatment and Control"
+    );
+    ensure!(
+        opt_norm(t_dir, &t.soil_ph_file)? == opt_norm(c_dir, &c.soil_ph_file)?,
+        "cdr.toml soil_ph_file mismatch between Treatment and Control"
+    );
+    ensure!(
+        opt_norm(t_dir, &t.cec_file)? == opt_norm(c_dir, &c.cec_file)?,
+        "cdr.toml cec_file mismatch between Treatment and Control"
+    );
+
+    // BGC coupling
+    ensure!(
+        t.enable_n_ph_coupling == c.enable_n_ph_coupling,
+        "cdr.toml enable_n_ph_coupling mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.enable_val_martin_gross_nmin == c.enable_val_martin_gross_nmin,
+        "cdr.toml enable_val_martin_gross_nmin mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.no_frozen_nitrif_denitrif == c.no_frozen_nitrif_denitrif,
+        "cdr.toml no_frozen_nitrif_denitrif mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.crop_ph_floor == c.crop_ph_floor,
+        "cdr.toml crop_ph_floor mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.denit_ph_cropland_only == c.denit_ph_cropland_only,
+        "cdr.toml denit_ph_cropland_only mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.enable_soc_ph_scaling == c.enable_soc_ph_scaling,
+        "cdr.toml enable_soc_ph_scaling mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.soc_ph_50_lo, c.soc_ph_50_lo),
+        "cdr.toml soc_ph_50_lo mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.soc_ph_50_hi, c.soc_ph_50_hi),
+        "cdr.toml soc_ph_50_hi mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.soc_ph_slope, c.soc_ph_slope),
+        "cdr.toml soc_ph_slope mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.soc_ph_bounds[0], c.soc_ph_bounds[0])
+            && approx(t.soc_ph_bounds[1], c.soc_ph_bounds[1]),
+        "cdr.toml soc_ph_bounds mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.enable_soc_ca_stabilization == c.enable_soc_ca_stabilization,
+        "cdr.toml enable_soc_ca_stabilization mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.soc_ca_alpha_stab, c.soc_ca_alpha_stab),
+        "cdr.toml soc_ca_alpha_stab mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.soc_ca_half_sat_mol_l, c.soc_ca_half_sat_mol_l),
+        "cdr.toml soc_ca_half_sat_mol_l mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.p_fert_gain_max, c.p_fert_gain_max),
+        "cdr.toml p_fert_gain_max mismatch between Treatment and Control"
+    );
+
+    // River chemistry & diagnostics
+    ensure!(
+        t.river_enabled == c.river_enabled,
+        "cdr.toml river.enabled mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.background_mode == c.background_mode,
+        "cdr.toml river.background_mode mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.default_bg_alk_mol_l, c.default_bg_alk_mol_l),
+        "cdr.toml river.default_bg_alk_mol_l mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.default_bg_dic_mol_l, c.default_bg_dic_mol_l),
+        "cdr.toml river.default_bg_dic_mol_l mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.default_bg_ca_mol_l, c.default_bg_ca_mol_l),
+        "cdr.toml river.default_bg_ca_mol_l mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.default_bg_mg_mol_l, c.default_bg_mg_mol_l),
+        "cdr.toml river.default_bg_mg_mol_l mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.enable_degassing == c.enable_degassing,
+        "cdr.toml river.enable_degassing mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.allow_river_ingassing == c.allow_river_ingassing,
+        "cdr.toml river.allow_river_ingassing mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.enable_calcite_precip == c.enable_calcite_precip,
+        "cdr.toml river.enable_calcite_precip mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.omega_crit, c.omega_crit),
+        "cdr.toml river.omega_crit mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.k_calcite_mol_m2_s, c.k_calcite_mol_m2_s),
+        "cdr.toml river.k_calcite_mol_m2_s mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.n_calcite, c.n_calcite),
+        "cdr.toml river.n_calcite mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.ocean_salinity_psu, c.ocean_salinity_psu),
+        "cdr.toml river.ocean_salinity_psu mismatch between Treatment and Control"
+    );
+    ensure!(
+        approx(t.ocean_temp_c, c.ocean_temp_c),
+        "cdr.toml river.ocean_temp_c mismatch between Treatment and Control"
+    );
+    ensure!(
+        opt_norm(t_dir, &t.background_file)? == opt_norm(c_dir, &c.background_file)?,
+        "cdr.toml river.background_file mismatch between Treatment and Control"
+    );
+    ensure!(
+        t.write_layered_diagnostics == c.write_layered_diagnostics,
+        "cdr.toml output.write_layered_diagnostics mismatch between Treatment and Control"
+    );
+    Ok(())
 }
 
 fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
@@ -1869,6 +2507,11 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
 
     let mut time_minutes = Vec::<f64>::new();
     let mut interval_seconds = Vec::<f64>::new();
+    let mut win_start_raw = Vec::<f64>::new();
+    let mut win_end_raw = Vec::<f64>::new();
+    let mut patch_lon_deg: Option<Vec<f64>> = None;
+    let mut patch_lat_deg: Option<Vec<f64>> = None;
+    let mut river_xy: Option<Vec<(i32, i32)>> = None;
     let mut ph_pw_mean = Vec::<f64>::new();
     let mut ph_lab_mean = Vec::<f64>::new();
     let mut rock_mass_t_ha = Vec::<f64>::new();
@@ -1910,6 +2553,54 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
             }
         } else {
             interval_seconds.resize(interval_seconds.len() + nt, f64::NAN);
+        }
+        for (var_name, target_vec) in [
+            ("CDR_WINDOW_START_SECONDS", &mut win_start_raw),
+            ("CDR_WINDOW_END_SECONDS", &mut win_end_raw),
+        ] {
+            if file.variable(var_name).is_some() {
+                let vals = read_file_1d(&file, fp, var_name)?;
+                if vals.len() == nt {
+                    target_vec.extend(vals);
+                } else {
+                    target_vec.resize(target_vec.len() + nt, f64::NAN);
+                }
+            } else {
+                target_vec.resize(target_vec.len() + nt, f64::NAN);
+            }
+        }
+        if let (Some(lon_v), Some(lat_v)) = (
+            file.variable("CDR_PATCH_LON"),
+            file.variable("CDR_PATCH_LAT"),
+        ) {
+            let lons = lon_v.get_values::<f64, _>(..)?;
+            let lats = lat_v.get_values::<f64, _>(..)?;
+            if let (Some(prev_lo), Some(prev_la)) = (&patch_lon_deg, &patch_lat_deg) {
+                ensure!(
+                    prev_lo == &lons && prev_la == &lats,
+                    "CDR history patch coordinates changed mid-run in {}",
+                    fp.display()
+                );
+            } else {
+                patch_lon_deg = Some(lons);
+                patch_lat_deg = Some(lats);
+            }
+        }
+        if let (Some(rx_v), Some(ry_v)) =
+            (file.variable("CDR_RIVER_X"), file.variable("CDR_RIVER_Y"))
+        {
+            let xs = rx_v.get_values::<i32, _>(..)?;
+            let ys = ry_v.get_values::<i32, _>(..)?;
+            let xy: Vec<(i32, i32)> = xs.into_iter().zip(ys).collect();
+            if let Some(prev_xy) = &river_xy {
+                ensure!(
+                    prev_xy == &xy,
+                    "CDR history river coordinates changed mid-run in {}",
+                    fp.display()
+                );
+            } else {
+                river_xy = Some(xy);
+            }
         }
 
         let ph_var = file
@@ -2130,40 +2821,71 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
         }
     }
 
-    for i in 1..time_unix.len() {
-        ensure!(
-            time_unix[i] > time_unix[i - 1],
-            "CDR history contains duplicate or out-of-order timestamp ({} <= {}); remove stale/overlapping _cdr_hist_*.nc records",
-            time_unix[i],
-            time_unix[i - 1]
-        );
-        let cur_start_s = time_unix[i] as f64 - step_dt[i];
-        let prev_end_s = time_unix[i - 1] as f64;
-        ensure!(
-            cur_start_s >= prev_end_s - 1.0,
-            "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
-            i,
-            cur_start_s,
-            prev_end_s
-        );
+    let win_start_s: Vec<Option<f64>> = win_start_raw
+        .iter()
+        .map(|&v| is_valid(v).then_some(v))
+        .collect();
+    let win_end_s: Vec<Option<f64>> = win_end_raw
+        .iter()
+        .map(|&v| is_valid(v).then_some(v))
+        .collect();
+
+    for i in 0..time_unix.len() {
+        if let (Some(s), Some(e)) = (win_start_s[i], win_end_s[i]) {
+            ensure!(
+                e > s,
+                "CDR history record {i} has non-positive accumulation window [{s}, {e}]"
+            );
+        }
+        if i > 0 {
+            if let (Some(prev_e), Some(cur_s)) = (win_end_s[i - 1], win_start_s[i]) {
+                ensure!(
+                    cur_s >= prev_e - 1.0,
+                    "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
+                    i,
+                    cur_s,
+                    prev_e
+                );
+            } else {
+                ensure!(
+                    time_unix[i] > time_unix[i - 1],
+                    "CDR history contains duplicate or out-of-order timestamp ({} <= {}); remove stale/overlapping _cdr_hist_*.nc records",
+                    time_unix[i],
+                    time_unix[i - 1]
+                );
+                let cur_start_s = time_unix[i] as f64 - step_dt[i];
+                let prev_end_s = time_unix[i - 1] as f64;
+                ensure!(
+                    cur_start_s >= prev_end_s - 1.0,
+                    "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
+                    i,
+                    cur_start_s,
+                    prev_end_s
+                );
+            }
+        }
     }
 
-    let valid_soil_mask: Vec<bool> = (0..time_unix.len())
-        .map(|i| {
-            diss_rate[i].is_finite()
-                && net_soil_co2_rate[i].is_finite()
-                && leach_ta_rate[i].is_finite()
-                && leach_dic_rate[i].is_finite()
-        })
-        .collect();
-    let valid_river_mask: Vec<bool> = (0..time_unix.len())
-        .map(|i| {
-            has_river
-                && ocean_cdr_rate[i].is_finite()
-                && riv_degas_rate[i].is_finite()
-                && riv_precip_rate[i].is_finite()
-        })
-        .collect();
+    let validity = MetricValidityMasks {
+        diss_rate: diss_rate.iter().map(|v| v.is_finite()).collect(),
+        net_soil_co2: net_soil_co2_rate.iter().map(|v| v.is_finite()).collect(),
+        leach_ta: leach_ta_rate.iter().map(|v| v.is_finite()).collect(),
+        leach_dic: leach_dic_rate.iter().map(|v| v.is_finite()).collect(),
+        ph_pw: ph_pw_mean.iter().map(|v| v.is_finite()).collect(),
+        ph_lab: ph_lab_mean.iter().map(|v| v.is_finite()).collect(),
+        riv_degas: (0..time_unix.len())
+            .map(|i| has_river && riv_degas_rate[i].is_finite())
+            .collect(),
+        riv_precip: (0..time_unix.len())
+            .map(|i| has_river && riv_precip_rate[i].is_finite())
+            .collect(),
+        ocean_ta: (0..time_unix.len())
+            .map(|i| has_river && ocean_ta_rate[i].is_finite())
+            .collect(),
+        ocean_cdr: (0..time_unix.len())
+            .map(|i| has_river && ocean_cdr_rate[i].is_finite())
+            .collect(),
+    };
 
     // Integrate rates: dissolution_kg_m2_s * 10 = t ha-1 s-1; mol C m-2 s-1 * 44.01e-3 * 10 = t CO2 ha-1 s-1.
     let mol_c_m2_to_t_co2_ha = 44.01e-3 * 10.0;
@@ -2301,8 +3023,12 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
         n_river_cells: expected_river_cells.unwrap_or(0),
         time_unix,
         step_dt,
-        valid_soil_mask,
-        valid_river_mask,
+        win_start_s,
+        win_end_s,
+        patch_lon_deg,
+        patch_lat_deg,
+        river_xy,
+        validity,
     })
 }
 
@@ -3284,6 +4010,126 @@ mod tests {
             CdrUiConfig::from_toml_str(&std::fs::read_to_string(run_dir.join("cdr.toml")).unwrap())
                 .unwrap();
         assert_eq!(ctrl_cdr.rate_t_ha, 0.0);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cdr_summary_rejects_different_sites_configs_and_asymmetric_missing_metrics() {
+        let _guard = crate::netcdf_test_guard();
+        let tmp = std::env::temp_dir().join(format!("colm_cdr_site_compat_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let write_full_case = |sub: &str,
+                               lon: f64,
+                               crop: bool,
+                               initial_ph: f64,
+                               applied: f64,
+                               riv_degas: f64,
+                               ocean_cdr: f64| {
+            let dir = tmp.join(sub);
+            let hist_dir = dir.join("out").join("demo").join("history");
+            std::fs::create_dir_all(&hist_dir).unwrap();
+            std::fs::write(
+                dir.join("case.nml"),
+                format!(
+                    "&nl_colm\n  DEF_CASE_NAME = 'demo'\n  DEF_dir_output = 'out'\n  SITE_lon_location = {lon}\n/\n"
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join(".colm-desktop.json"),
+                format!(r#"{{"crop":{crop},"engine":"rust"}}"#),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("cdr.toml"),
+                format!(
+                    "[cdr]\nenabled = true\n[erw.soil]\ndefault_soil_ph = {initial_ph}\n[erw.application]\nrate_t_ha = {}\n[erw.river]\nenabled = true\n",
+                    applied * 10.0
+                ),
+            )
+            .unwrap();
+            let mut f = netcdf::create(hist_dir.join("demo_cdr_hist_2025-01.nc")).unwrap();
+            f.add_unlimited_dimension("time").unwrap();
+            f.add_dimension("patch", 1).unwrap();
+            f.add_variable::<f64>("CDR_PATCH_LON", &["patch"])
+                .unwrap()
+                .put_values(&[lon], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_PATCH_LAT", &["patch"])
+                .unwrap()
+                .put_values(&[40.0], ..)
+                .unwrap();
+            f.add_variable::<i32>("time", &["time"])
+                .unwrap()
+                .put_values(&[1440], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[86_400.0], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_APPLIED_ROCK_CUM", &["time", "patch"])
+                .unwrap()
+                .put_values(&[applied], ..)
+                .unwrap();
+            for (name, val) in [
+                ("CDR_SOIL_PH_PW", 6.2),
+                ("CDR_SOIL_PH_LAB", 6.0),
+                ("CDR_ROCK_MASS", applied),
+                ("CDR_DISS_RATE", if applied > 0.0 { 1.0e-7 } else { 0.0 }),
+                ("CDR_NET_SOIL_CO2", 2.0e-7),
+                ("CDR_LEACH_TA", 0.0),
+                ("CDR_LEACH_DIC", 0.0),
+                ("CDR_NOX_FLUX", 0.0),
+                ("CDR_NH3_FRAC", 0.0),
+            ] {
+                f.add_variable::<f64>(name, &["time", "patch"])
+                    .unwrap()
+                    .put_values(&[val], ..)
+                    .unwrap();
+            }
+            for (name, val) in [
+                ("CDR_RIV_DEGAS_CO2", riv_degas),
+                ("CDR_RIV_CACO3_PRECIP", 0.25),
+                ("CDR_OCEAN_EXPORT_TA", 50.0),
+                ("CDR_OCEAN_NET_CDR", ocean_cdr),
+            ] {
+                f.add_variable::<f64>(name, &["time"])
+                    .unwrap()
+                    .put_values(&[val], ..)
+                    .unwrap();
+            }
+            dir
+        };
+
+        let treat_a = write_full_case("treat_a", -88.2, false, 6.0, 4.0, 0.5, 40.0);
+        let ctrl_a = write_full_case("ctrl_a", -88.2, false, 6.0, 0.0, 0.2, 20.0);
+        assert!(build_summary_with_control(&treat_a, Some(&ctrl_a)).is_ok());
+
+        // 1. Different site coordinates despite identical patch=1 and identical timestamps -> rejected!
+        let ctrl_site_b = write_full_case("ctrl_b", -95.0, false, 6.0, 0.0, 0.2, 20.0);
+        let err_site = build_summary_with_control(&treat_a, Some(&ctrl_site_b)).unwrap_err();
+        assert!(format!("{err_site:#}").contains("coordinates"));
+
+        // 2. Different crop metadata -> rejected!
+        let ctrl_crop = write_full_case("ctrl_crop", -88.2, true, 6.0, 0.0, 0.2, 20.0);
+        let err_crop = build_summary_with_control(&treat_a, Some(&ctrl_crop)).unwrap_err();
+        assert!(format!("{err_crop:#}").contains("crop"));
+
+        // 3. Different soil chemistry config in cdr.toml -> rejected!
+        let ctrl_ph = write_full_case("ctrl_ph", -88.2, false, 7.5, 0.0, 0.2, 20.0);
+        let err_ph = build_summary_with_control(&treat_a, Some(&ctrl_ph)).unwrap_err();
+        assert!(format!("{err_ph:#}").contains("default_soil_ph"));
+
+        // 4. Asymmetric missing river metrics (Treatment missing degas, Control missing ocean export) -> rejected!
+        let treat_no_degas =
+            write_full_case("treat_nd", -88.2, false, 6.0, 4.0, colm_core::MISSING, 40.0);
+        let ctrl_no_ocean =
+            write_full_case("ctrl_no", -88.2, false, 6.0, 0.0, 0.2, colm_core::MISSING);
+        let err_asym =
+            build_summary_with_control(&treat_no_degas, Some(&ctrl_no_ocean)).unwrap_err();
+        assert!(format!("{err_asym:#}").contains("validity"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

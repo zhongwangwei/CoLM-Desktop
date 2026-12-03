@@ -495,9 +495,13 @@ fn run() -> Result<()> {
                 path: restarts.initial.clone(),
                 restored: point_cdr_restored,
                 checkpoint_id: colm_runtime::cdr_io::read_restart_checkpoint_id(&restarts.initial)?,
+                checkpoint_member: colm_runtime::cdr_io::read_restart_checkpoint_member(
+                    &restarts.initial,
+                )?,
                 hist_window_open: colm_runtime::cdr_io::read_restart_cdr_hist_window_open(
                     &restarts.initial,
                 )?,
+                expected_member: colm_runtime::cdr_io::land_checkpoint_member(&restarts.initial)?,
             }]
         } else {
             Vec::new()
@@ -512,6 +516,12 @@ fn run() -> Result<()> {
                 cdr_rt.write_layered_diagnostics,
                 None,
             )?;
+            if let Some((lon_rad, lat_rad)) = config.site_radians {
+                acc = acc.with_patch_coordinates(vec![
+                    (lon_rad.to_degrees(), lat_rad.to_degrees());
+                    templates.len()
+                ]);
+            }
             let hist_win_path =
                 colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(&restarts.initial)?;
             if let Some(snap) =
@@ -1573,9 +1583,13 @@ fn run_spatial_segment(
                         checkpoint_id: colm_runtime::cdr_io::read_restart_checkpoint_id(
                             &files.time,
                         )?,
+                        checkpoint_member: colm_runtime::cdr_io::read_restart_checkpoint_member(
+                            &files.time,
+                        )?,
                         hist_window_open: colm_runtime::cdr_io::read_restart_cdr_hist_window_open(
                             &files.time,
                         )?,
+                        expected_member: colm_runtime::cdr_io::land_checkpoint_member(&files.time)?,
                     });
                 }
             }
@@ -1688,6 +1702,15 @@ fn run_spatial_segment(
             None
         };
     startup_mark("forcing mapping built");
+    let cdr_patch_deg: Option<Vec<(f64, f64)>> = (cdr_runtime.is_some()
+        && writes_history
+        && spmd.is_none_or(|plan| plan.is_root()))
+    .then(|| {
+        coordinates
+            .iter()
+            .map(|&(lon_r, lat_r)| (lon_r.to_degrees(), lat_r.to_degrees()))
+            .collect()
+    });
     let mut runtime = SpatialRuntime::new(
         config.clock()?,
         forcing,
@@ -2120,9 +2143,15 @@ fn run_spatial_segment(
                         colm_runtime::cdr_io::cdr_river_restart_sidecar_path(&river_start)?;
                     let main_river_id =
                         colm_runtime::cdr_io::read_restart_checkpoint_id(&river_start)?;
+                    let main_river_member =
+                        colm_runtime::cdr_io::read_restart_checkpoint_member(&river_start)?;
+                    let expected_river_member =
+                        colm_runtime::cdr_io::river_checkpoint_member(&river_start)?;
                     if !loaded {
                         ensure!(
-                            !cdr_river_sidecar.is_file() && main_river_id.is_none(),
+                            !cdr_river_sidecar.is_file()
+                                && main_river_id.is_none()
+                                && main_river_member.is_none(),
                             "river restart {} did not restore CDR river material tracers, refusing to mix cold-started river solutes with existing river CDR checkpoint/sidecar {}",
                             river_start.display(),
                             cdr_river_sidecar.display()
@@ -2141,6 +2170,18 @@ fn run_spatial_segment(
                                 cdr_river_sidecar.display()
                             )
                         })?;
+                        let main_member = main_river_member.as_deref().with_context(|| {
+                            format!(
+                                "river restart {} is missing required cdr_checkpoint_member attribute to verify CDR river sidecar {}",
+                                river_start.display(),
+                                cdr_river_sidecar.display()
+                            )
+                        })?;
+                        ensure!(
+                            main_member == expected_river_member,
+                            "checkpoint member mismatch for river restart {}: expected {expected_river_member}, found {main_member}",
+                            river_start.display()
+                        );
                         let loaded_cdr =
                             colm_runtime::cdr_io::read_cdr_restart(&cdr_river_sidecar)?;
                         let sidecar_id = loaded_cdr.checkpoint_id.as_deref().with_context(|| {
@@ -2152,6 +2193,19 @@ fn run_spatial_segment(
                         ensure!(
                             expected_id == sidecar_id,
                             "checkpoint ID mismatch between river restart {} ({expected_id}) and CDR river sidecar {} ({sidecar_id}); refusing to mix states from different checkpoints",
+                            river_start.display(),
+                            cdr_river_sidecar.display()
+                        );
+                        let sidecar_member =
+                            loaded_cdr.checkpoint_member.as_deref().with_context(|| {
+                                format!(
+                                    "CDR river sidecar {} is missing required cdr_checkpoint_member attribute",
+                                    cdr_river_sidecar.display()
+                                )
+                            })?;
+                        ensure!(
+                            sidecar_member == expected_river_member && sidecar_member == main_member,
+                            "checkpoint member mismatch between river restart {} ({main_member}) and CDR river sidecar {} ({sidecar_member}); refusing swapped member state",
                             river_start.display(),
                             cdr_river_sidecar.display()
                         );
@@ -2181,7 +2235,13 @@ fn run_spatial_segment(
                         checkpoint_id: colm_runtime::cdr_io::read_restart_checkpoint_id(
                             &river_start,
                         )?,
+                        checkpoint_member: colm_runtime::cdr_io::read_restart_checkpoint_member(
+                            &river_start,
+                        )?,
                         hist_window_open: colm_runtime::cdr_io::read_restart_cdr_hist_window_open(
+                            &river_start,
+                        )?,
+                        expected_member: colm_runtime::cdr_io::river_checkpoint_member(
                             &river_start,
                         )?,
                     });
@@ -2603,6 +2663,19 @@ fn run_spatial_segment(
                     .and_then(|r| r.cdr.as_ref())
                     .map(|c| &c.state),
             )?;
+            if let Some(patch_deg) = cdr_patch_deg.clone() {
+                acc = acc.with_patch_coordinates(patch_deg);
+            }
+            if let Some(river) = runtime.river() {
+                let xy: Vec<(i32, i32)> = river
+                    .network
+                    .x
+                    .iter()
+                    .copied()
+                    .zip(river.network.y.iter().copied())
+                    .collect();
+                acc = acc.with_river_coordinates(xy);
+            }
             if let Some(first_block) = block_files.first() {
                 let win_path =
                     colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(&first_block.time)?;
@@ -2677,75 +2750,210 @@ fn run_spatial_segment(
                         || (write_river_restart && river.is_some_and(|r| r.cdr.is_some()));
                     let cdr_ckpt = cdr_active.then(colm_runtime::cdr_io::new_cdr_checkpoint_id);
                     let cdr_ckpt_pair = cdr_ckpt.as_deref().map(|id| (id, cdr_hist_snap.is_some()));
-                    write_block_restarts(
-                        &topology.blocks,
-                        &block_files,
-                        &periodic,
-                        step.clock.end_time,
-                        &templates,
-                        states,
-                        snapshots,
-                        &history_restart,
-                        river,
-                        write_river_restart,
-                        material_cache,
-                        empty_land_material,
-                        cdr_ckpt_pair,
-                    )?;
-                    if let (Some(_cdr_hist), Some(first_periodic)) =
-                        (spatial_cdr_history.as_ref(), periodic.first())
-                    {
-                        let p0 = first_periodic.path(step.clock.end_time);
-                        let win_path = colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(&p0)?;
-                        colm_runtime::cdr_io::write_cdr_hist_window(
-                            &win_path,
-                            cdr_hist_snap.as_ref(),
-                            cdr_ckpt.as_deref(),
+                    let stage_periodic = cdr_runtime.is_some() || spatial_cdr_history.is_some();
+                    if stage_periodic {
+                        let base_dir = periodic
+                            .first()
+                            .context("a spatial run has at least one block")?
+                            .directory
+                            .clone();
+                        let label = date_label(normalized_day_end(step.clock.end_time));
+                        let stage_id = cdr_ckpt
+                            .clone()
+                            .unwrap_or_else(colm_runtime::cdr_io::new_cdr_checkpoint_id);
+                        let mut stage = StagedCheckpointDir::new(
+                            base_dir.join(format!(".cdr-stage-{stage_id}")),
                         )?;
-                    }
-                    if let Some(river) = river {
-                        if write_river_restart {
-                            let label = date_label(normalized_day_end(step.clock.end_time));
-                            let path = river_restart_path(&out.join("restart"), name, &label, year);
-                            colm_runtime::river::restart::write_river_state(
-                                &path,
-                                &river.network,
-                                &river.state,
-                                river.reservoir.as_ref().map(|r| r.identity()).as_deref(),
-                                rest_compression,
+                        let staged_root = stage.path().to_path_buf();
+                        let staged_periodic: Vec<PeriodicRestarts> = periodic
+                            .iter()
+                            .map(|p| PeriodicRestarts {
+                                directory: staged_root.clone(),
+                                name: p.name.clone(),
+                                land_cover_year: p.land_cover_year,
+                                block: p.block.clone(),
+                            })
+                            .collect();
+                        let staged_land = write_block_restarts(
+                            &topology.blocks,
+                            &block_files,
+                            &staged_periodic,
+                            step.clock.end_time,
+                            &templates,
+                            states,
+                            snapshots,
+                            &history_restart,
+                            river,
+                            write_river_restart,
+                            material_cache,
+                            empty_land_material,
+                            cdr_ckpt_pair,
+                        )?;
+                        let mut staged_win_path = None;
+                        if let (Some(_cdr_hist), Some(first_staged)) =
+                            (spatial_cdr_history.as_ref(), staged_land.first())
+                        {
+                            let win_path =
+                                colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(first_staged)?;
+                            colm_runtime::cdr_io::write_cdr_hist_window(
+                                &win_path,
+                                cdr_hist_snap.as_ref(),
+                                cdr_ckpt.as_deref(),
                             )?;
-                            if let Some(materials) = river.materials.as_ref() {
-                                colm_runtime::river::restart::write_river_materials(
+                            staged_win_path = Some(win_path);
+                        }
+                        let mut staged_river_path = None;
+                        if let Some(river) = river {
+                            if write_river_restart {
+                                let path = river_restart_path(&staged_root, name, &label, year);
+                                colm_runtime::river::restart::write_river_state(
                                     &path,
                                     &river.network,
-                                    &mut materials.clone(),
+                                    &river.state,
+                                    river.reservoir.as_ref().map(|r| r.identity()).as_deref(),
                                     rest_compression,
                                 )?;
-                            }
-                            if river.materials.is_none() && river.empty_material_transaction {
-                                colm_runtime::river::restart::write_empty_river_materials(&path)?;
-                            }
-                            if let Some(sediment) = river.sediment.as_ref() {
-                                sediment.write_restart(&path, &river.network, rest_compression)?;
-                            }
-                            if let Some((ckpt_id, hist_open)) = cdr_ckpt_pair {
-                                write_river_cdr_restart_if_active(
-                                    &path, river, ckpt_id, hist_open,
-                                )?;
+                                if let Some(materials) = river.materials.as_ref() {
+                                    colm_runtime::river::restart::write_river_materials(
+                                        &path,
+                                        &river.network,
+                                        &mut materials.clone(),
+                                        rest_compression,
+                                    )?;
+                                }
+                                if river.materials.is_none() && river.empty_material_transaction {
+                                    colm_runtime::river::restart::write_empty_river_materials(
+                                        &path,
+                                    )?;
+                                }
+                                if let Some(sediment) = river.sediment.as_ref() {
+                                    sediment.write_restart(
+                                        &path,
+                                        &river.network,
+                                        rest_compression,
+                                    )?;
+                                }
+                                if let Some((ckpt_id, hist_open)) = cdr_ckpt_pair {
+                                    write_river_cdr_restart_if_active(
+                                        &path, river, ckpt_id, hist_open,
+                                    )?;
+                                }
+                                staged_river_path = Some(path);
                             }
                         }
-                    }
-                    if let Some(lateral) = lateral {
-                        write_catchment_restarts(
-                            lateral,
+                        if let Some(lateral) = lateral {
+                            write_catchment_restarts(
+                                lateral,
+                                &topology.blocks,
+                                &staged_periodic,
+                                step.clock.end_time,
+                                name,
+                                year,
+                                states,
+                                rest_compression,
+                            )?;
+                        }
+                        let land_has_soil: Vec<bool> = topology
+                            .blocks
+                            .iter()
+                            .map(|(_, patches)| {
+                                states[patches.clone()].iter().any(|s| s.cdr.is_some())
+                            })
+                            .collect();
+                        let river_has_cdr =
+                            staged_river_path.is_some() && river.is_some_and(|r| r.cdr.is_some());
+                        verify_staged_cdr_checkpoint(
+                            &staged_land,
+                            &land_has_soil,
+                            staged_river_path.as_deref(),
+                            river_has_cdr,
+                            staged_win_path.as_deref(),
+                            cdr_ckpt.as_deref(),
+                            cdr_hist_snap.is_some(),
+                        )?;
+                        let mut staged_mains = staged_land;
+                        if let Some(rp) = staged_river_path {
+                            staged_mains.push(rp);
+                        }
+                        let mut stale_names = Vec::new();
+                        if cdr_hist_snap.is_none() {
+                            if let Some(wp) = staged_win_path.as_ref().and_then(|p| p.file_name()) {
+                                stale_names.push(wp.to_os_string());
+                            }
+                        }
+                        let stage_label_dir = staged_root.join(&label);
+                        let final_label_dir = base_dir.join(&label);
+                        publish_staged_checkpoint_dir(
+                            &stage_label_dir,
+                            &final_label_dir,
+                            &staged_mains,
+                            &stale_names,
+                        )?;
+                        let _ = std::fs::remove_dir(&stage_label_dir);
+                        let _ = std::fs::remove_dir(&staged_root);
+                        stage.disarm();
+                    } else {
+                        write_block_restarts(
                             &topology.blocks,
+                            &block_files,
                             &periodic,
                             step.clock.end_time,
-                            name,
-                            year,
+                            &templates,
                             states,
-                            rest_compression,
+                            snapshots,
+                            &history_restart,
+                            river,
+                            write_river_restart,
+                            material_cache,
+                            empty_land_material,
+                            cdr_ckpt_pair,
                         )?;
+                        if let Some(river) = river {
+                            if write_river_restart {
+                                let label = date_label(normalized_day_end(step.clock.end_time));
+                                let path =
+                                    river_restart_path(&out.join("restart"), name, &label, year);
+                                colm_runtime::river::restart::write_river_state(
+                                    &path,
+                                    &river.network,
+                                    &river.state,
+                                    river.reservoir.as_ref().map(|r| r.identity()).as_deref(),
+                                    rest_compression,
+                                )?;
+                                if let Some(materials) = river.materials.as_ref() {
+                                    colm_runtime::river::restart::write_river_materials(
+                                        &path,
+                                        &river.network,
+                                        &mut materials.clone(),
+                                        rest_compression,
+                                    )?;
+                                }
+                                if river.materials.is_none() && river.empty_material_transaction {
+                                    colm_runtime::river::restart::write_empty_river_materials(
+                                        &path,
+                                    )?;
+                                }
+                                if let Some(sediment) = river.sediment.as_ref() {
+                                    sediment.write_restart(
+                                        &path,
+                                        &river.network,
+                                        rest_compression,
+                                    )?;
+                                }
+                            }
+                        }
+                        if let Some(lateral) = lateral {
+                            write_catchment_restarts(
+                                lateral,
+                                &topology.blocks,
+                                &periodic,
+                                step.clock.end_time,
+                                name,
+                                year,
+                                states,
+                                rest_compression,
+                            )?;
+                        }
                     }
                 }
             }
@@ -2783,79 +2991,208 @@ fn run_spatial_segment(
     let final_cdr_ckpt_pair = final_cdr_ckpt
         .as_deref()
         .map(|id| (id, final_cdr_hist_snap.is_some()));
-    let written = write_block_restarts(
-        &topology.blocks,
-        &block_files,
-        &finals,
-        config.end,
-        &templates,
-        &states,
-        &last,
-        &history_restart,
-        runtime.river(),
-        write_river_restart,
-        runtime
-            .material_forcing()
-            .map(|forcing| forcing.cache())
-            .as_ref(),
-        empty_land_material,
-        final_cdr_ckpt_pair,
-    )?;
-    if let (Some(_cdr_hist), Some(first_written)) = (spatial_cdr_history.as_ref(), written.first())
-    {
-        let win_path = colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(first_written)?;
-        colm_runtime::cdr_io::write_cdr_hist_window(
-            &win_path,
-            final_cdr_hist_snap.as_ref(),
-            final_cdr_ckpt.as_deref(),
-        )?;
-    }
-    if let Some(lateral) = runtime.catchment() {
-        ensure!(
-            segment.end == SegmentEnd::Run,
-            "catchment lateral flow does not support LULCC segments"
-        );
-        write_catchment_restarts(
-            lateral,
-            &topology.blocks,
-            &finals,
-            config.end,
-            name,
-            year,
-            &states,
-            rest_compression,
-        )?;
-    }
-    if let (Some(river), SegmentEnd::Run, true) =
-        (runtime.river(), segment.end, write_river_restart)
-    {
+    let stage_final = cdr_runtime.is_some() || spatial_cdr_history.is_some();
+    let written = if stage_final {
+        let base_dir = finals
+            .first()
+            .context("a spatial run has at least one block")?
+            .directory
+            .clone();
         let label = date_label(normalized_day_end(config.end));
-        let path = river_restart_path(&out.join("restart"), name, &label, year);
-        colm_runtime::river::restart::write_river_state(
-            &path,
-            &river.network,
-            &river.state,
-            river.reservoir.as_ref().map(|r| r.identity()).as_deref(),
-            rest_compression,
+        let stage_id = final_cdr_ckpt
+            .clone()
+            .unwrap_or_else(colm_runtime::cdr_io::new_cdr_checkpoint_id);
+        let mut stage = StagedCheckpointDir::new(base_dir.join(format!(".cdr-stage-{stage_id}")))?;
+        let staged_root = stage.path().to_path_buf();
+        let staged_finals: Vec<PeriodicRestarts> = finals
+            .iter()
+            .map(|p| PeriodicRestarts {
+                directory: staged_root.clone(),
+                name: p.name.clone(),
+                land_cover_year: p.land_cover_year,
+                block: p.block.clone(),
+            })
+            .collect();
+        let staged_land = write_block_restarts(
+            &topology.blocks,
+            &block_files,
+            &staged_finals,
+            config.end,
+            &templates,
+            &states,
+            &last,
+            &history_restart,
+            runtime.river(),
+            write_river_restart,
+            runtime
+                .material_forcing()
+                .map(|forcing| forcing.cache())
+                .as_ref(),
+            empty_land_material,
+            final_cdr_ckpt_pair,
         )?;
-        if let Some(materials) = river.materials.as_ref() {
-            colm_runtime::river::restart::write_river_materials(
-                &path,
-                &river.network,
-                &mut materials.clone(),
+        let mut staged_win_path = None;
+        if let (Some(_cdr_hist), Some(first_staged)) =
+            (spatial_cdr_history.as_ref(), staged_land.first())
+        {
+            let win_path = colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(first_staged)?;
+            colm_runtime::cdr_io::write_cdr_hist_window(
+                &win_path,
+                final_cdr_hist_snap.as_ref(),
+                final_cdr_ckpt.as_deref(),
+            )?;
+            staged_win_path = Some(win_path);
+        }
+        if let Some(lateral) = runtime.catchment() {
+            ensure!(
+                segment.end == SegmentEnd::Run,
+                "catchment lateral flow does not support LULCC segments"
+            );
+            write_catchment_restarts(
+                lateral,
+                &topology.blocks,
+                &staged_finals,
+                config.end,
+                name,
+                year,
+                &states,
                 rest_compression,
             )?;
         }
-        if river.materials.is_none() && river.empty_material_transaction {
-            colm_runtime::river::restart::write_empty_river_materials(&path)?;
+        let mut staged_river_path = None;
+        if let (Some(river), SegmentEnd::Run, true) =
+            (runtime.river(), segment.end, write_river_restart)
+        {
+            let path = river_restart_path(&staged_root, name, &label, year);
+            colm_runtime::river::restart::write_river_state(
+                &path,
+                &river.network,
+                &river.state,
+                river.reservoir.as_ref().map(|r| r.identity()).as_deref(),
+                rest_compression,
+            )?;
+            if let Some(materials) = river.materials.as_ref() {
+                colm_runtime::river::restart::write_river_materials(
+                    &path,
+                    &river.network,
+                    &mut materials.clone(),
+                    rest_compression,
+                )?;
+            }
+            if river.materials.is_none() && river.empty_material_transaction {
+                colm_runtime::river::restart::write_empty_river_materials(&path)?;
+            }
+            if let Some(sediment) = river.sediment.as_ref() {
+                sediment.write_restart(&path, &river.network, rest_compression)?;
+            }
+            if let Some((ckpt_id, hist_open)) = final_cdr_ckpt_pair {
+                write_river_cdr_restart_if_active(&path, river, ckpt_id, hist_open)?;
+            }
+            staged_river_path = Some(path);
         }
-        if let Some(sediment) = river.sediment.as_ref() {
-            sediment.write_restart(&path, &river.network, rest_compression)?;
+        let land_has_soil: Vec<bool> = topology
+            .blocks
+            .iter()
+            .map(|(_, patches)| states[patches.clone()].iter().any(|s| s.cdr.is_some()))
+            .collect();
+        verify_staged_cdr_checkpoint(
+            &staged_land,
+            &land_has_soil,
+            staged_river_path.as_deref(),
+            final_river_cdr_active,
+            staged_win_path.as_deref(),
+            final_cdr_ckpt.as_deref(),
+            final_cdr_hist_snap.is_some(),
+        )?;
+        let mut staged_mains = staged_land;
+        if let Some(rp) = staged_river_path {
+            staged_mains.push(rp);
         }
-        if let Some((ckpt_id, hist_open)) = final_cdr_ckpt_pair {
-            write_river_cdr_restart_if_active(&path, river, ckpt_id, hist_open)?;
+        let mut stale_names = Vec::new();
+        if final_cdr_hist_snap.is_none() {
+            if let Some(wp) = staged_win_path.as_ref().and_then(|p| p.file_name()) {
+                stale_names.push(wp.to_os_string());
+            }
         }
-    }
+        let stage_label_dir = staged_root.join(&label);
+        let final_label_dir = base_dir.join(&label);
+        publish_staged_checkpoint_dir(
+            &stage_label_dir,
+            &final_label_dir,
+            &staged_mains,
+            &stale_names,
+        )?;
+        let _ = std::fs::remove_dir(&stage_label_dir);
+        let _ = std::fs::remove_dir(&staged_root);
+        stage.disarm();
+        finals
+            .iter()
+            .map(|p| p.path(config.end))
+            .collect::<Vec<_>>()
+    } else {
+        let written = write_block_restarts(
+            &topology.blocks,
+            &block_files,
+            &finals,
+            config.end,
+            &templates,
+            &states,
+            &last,
+            &history_restart,
+            runtime.river(),
+            write_river_restart,
+            runtime
+                .material_forcing()
+                .map(|forcing| forcing.cache())
+                .as_ref(),
+            empty_land_material,
+            final_cdr_ckpt_pair,
+        )?;
+        if let Some(lateral) = runtime.catchment() {
+            ensure!(
+                segment.end == SegmentEnd::Run,
+                "catchment lateral flow does not support LULCC segments"
+            );
+            write_catchment_restarts(
+                lateral,
+                &topology.blocks,
+                &finals,
+                config.end,
+                name,
+                year,
+                &states,
+                rest_compression,
+            )?;
+        }
+        if let (Some(river), SegmentEnd::Run, true) =
+            (runtime.river(), segment.end, write_river_restart)
+        {
+            let label = date_label(normalized_day_end(config.end));
+            let path = river_restart_path(&out.join("restart"), name, &label, year);
+            colm_runtime::river::restart::write_river_state(
+                &path,
+                &river.network,
+                &river.state,
+                river.reservoir.as_ref().map(|r| r.identity()).as_deref(),
+                rest_compression,
+            )?;
+            if let Some(materials) = river.materials.as_ref() {
+                colm_runtime::river::restart::write_river_materials(
+                    &path,
+                    &river.network,
+                    &mut materials.clone(),
+                    rest_compression,
+                )?;
+            }
+            if river.materials.is_none() && river.empty_material_transaction {
+                colm_runtime::river::restart::write_empty_river_materials(&path)?;
+            }
+            if let Some(sediment) = river.sediment.as_ref() {
+                sediment.write_restart(&path, &river.network, rest_compression)?;
+            }
+        }
+        written
+    };
     // 逐个列出全部块的重启路径会占满一行，只报个数与目录。多进程时只让 root 打，
     // worker 的日志留给失败诊断。
     if spmd.is_none_or(|plan| plan.is_root()) {
@@ -5599,36 +5936,17 @@ fn run_snow(
             if step.clock.write_restart {
                 let path = periodic.path(step.clock.end_time);
                 if path != restart_out {
-                    write_evolved_restart(templates, states, &snapshots, restart_in, &path)?;
-                    append_material_restart(templates, states, &path, None)?;
-                    mark_history_restart(
+                    write_single_point_checkpoint(
+                        templates,
+                        states,
+                        &snapshots,
+                        restart_in,
                         &path,
                         history_restart,
-                        sidecar_materials(templates, states)?.as_ref(),
                         step.clock.end_time,
+                        cdr_meta.as_ref(),
+                        cdr_history.as_deref(),
                     )?;
-                    let hist_snap = cdr_history.as_deref().and_then(|h| h.snapshot_window());
-                    let ckpt_id = states
-                        .iter()
-                        .any(|s| s.cdr.is_some())
-                        .then(colm_runtime::cdr_io::new_cdr_checkpoint_id);
-                    if let Some(id) = ckpt_id.as_deref() {
-                        write_land_cdr_restart_if_active(
-                            &path,
-                            states,
-                            cdr_meta.as_ref(),
-                            id,
-                            hist_snap.is_some(),
-                        )?;
-                    }
-                    if cdr_history.is_some() {
-                        let win_path = colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(&path)?;
-                        colm_runtime::cdr_io::write_cdr_hist_window(
-                            &win_path,
-                            hist_snap.as_ref(),
-                            ckpt_id.as_deref(),
-                        )?;
-                    }
                 }
             }
         }
@@ -5651,40 +5969,109 @@ fn run_snow(
         ),
     };
     let last = last.context(NO_STEP)?;
-    write_evolved_restart(templates, &states, &last, restart_in, restart_out)?;
-    append_material_restart(templates, &states, restart_out, None)?;
-    mark_history_restart(
+    write_single_point_checkpoint(
+        templates,
+        &states,
+        &last,
+        restart_in,
         restart_out,
         history_restart,
-        sidecar_materials(templates, &states)?.as_ref(),
         run_end,
+        cdr_meta.as_ref(),
+        cdr_history.as_deref(),
     )?;
-    let final_hist_snap = cdr_history.as_deref().and_then(|h| h.snapshot_window());
-    let final_ckpt_id = states
-        .iter()
-        .any(|s| s.cdr.is_some())
-        .then(colm_runtime::cdr_io::new_cdr_checkpoint_id);
-    if let Some(id) = final_ckpt_id.as_deref() {
-        write_land_cdr_restart_if_active(
-            restart_out,
-            &states,
-            cdr_meta.as_ref(),
-            id,
-            final_hist_snap.is_some(),
-        )?;
-    }
-    if cdr_history.is_some() {
-        let win_path = colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(restart_out)?;
-        colm_runtime::cdr_io::write_cdr_hist_window(
-            &win_path,
-            final_hist_snap.as_ref(),
-            final_ckpt_id.as_deref(),
-        )?;
-    }
     Ok(RunSummary {
         steps,
         history_files,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_single_point_checkpoint(
+    templates: &[StandardLctRestartTemplate],
+    states: &[StandardLctSnowSoilState],
+    snapshots: &[RestartSnapshot],
+    restart_in: &Path,
+    restart_out: &Path,
+    history_restart: &HistoryRestart,
+    end_time: CalendarTime,
+    cdr_meta: Option<&colm_runtime::cdr_io::CdrRestartMeta>,
+    cdr_history: Option<&colm_runtime::cdr_io::CdrHistoryAccumulator>,
+) -> Result<()> {
+    let has_soil_cdr = states.iter().any(|s| s.cdr.is_some());
+    let hist_snap = cdr_history.and_then(|h| h.snapshot_window());
+    let ckpt_id = has_soil_cdr.then(colm_runtime::cdr_io::new_cdr_checkpoint_id);
+    if has_soil_cdr || cdr_history.is_some() {
+        let final_parent = restart_out
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_name = restart_out
+            .file_name()
+            .context("single-point restart output path has no filename")?;
+        let stage_id = ckpt_id
+            .clone()
+            .unwrap_or_else(colm_runtime::cdr_io::new_cdr_checkpoint_id);
+        let mut stage =
+            StagedCheckpointDir::new(final_parent.join(format!(".cdr-stage-{stage_id}")))?;
+        let staged_path = stage.path().join(file_name);
+        write_evolved_restart(templates, states, snapshots, restart_in, &staged_path)?;
+        append_material_restart(templates, states, &staged_path, None)?;
+        mark_history_restart(
+            &staged_path,
+            history_restart,
+            sidecar_materials(templates, states)?.as_ref(),
+            end_time,
+        )?;
+        if let Some(id) = ckpt_id.as_deref() {
+            write_land_cdr_restart_if_active(
+                &staged_path,
+                states,
+                cdr_meta,
+                id,
+                hist_snap.is_some(),
+            )?;
+        }
+        let mut staged_win_path = None;
+        if cdr_history.is_some() {
+            let win_path = colm_runtime::cdr_io::cdr_hist_restart_sidecar_path(&staged_path)?;
+            colm_runtime::cdr_io::write_cdr_hist_window(
+                &win_path,
+                hist_snap.as_ref(),
+                ckpt_id.as_deref(),
+            )?;
+            staged_win_path = Some(win_path);
+        }
+        verify_staged_cdr_checkpoint(
+            std::slice::from_ref(&staged_path),
+            &[has_soil_cdr],
+            None,
+            false,
+            staged_win_path.as_deref(),
+            ckpt_id.as_deref(),
+            hist_snap.is_some(),
+        )?;
+        let mut stale_names = Vec::new();
+        if hist_snap.is_none() {
+            if let Some(wp) = staged_win_path.as_ref().and_then(|p| p.file_name()) {
+                stale_names.push(wp.to_os_string());
+            }
+        }
+        let stage_dir = stage.path().to_path_buf();
+        publish_staged_checkpoint_dir(&stage_dir, final_parent, &[staged_path], &stale_names)?;
+        let _ = std::fs::remove_dir(&stage_dir);
+        stage.disarm();
+    } else {
+        write_evolved_restart(templates, states, snapshots, restart_in, restart_out)?;
+        append_material_restart(templates, states, restart_out, None)?;
+        mark_history_restart(
+            restart_out,
+            history_restart,
+            sidecar_materials(templates, states)?.as_ref(),
+            end_time,
+        )?;
+    }
+    Ok(())
 }
 
 /// `write_material_restart_all`：有输运材料时把材料事务追加进刚写好的陆面续跑文件。
@@ -5745,10 +6132,14 @@ fn load_land_cdr_sidecar_if_needed(
     };
     let sidecar = colm_runtime::cdr_io::cdr_restart_sidecar_path(path)?;
     let main_checkpoint_id = colm_runtime::cdr_io::read_restart_checkpoint_id(path)?;
+    let main_checkpoint_member = colm_runtime::cdr_io::read_restart_checkpoint_member(path)?;
+    let expected_member = colm_runtime::cdr_io::land_checkpoint_member(path)?;
 
     if seed_aqueous_pools {
         ensure!(
-            !sidecar.is_file() && main_checkpoint_id.is_none(),
+            !sidecar.is_file()
+                && main_checkpoint_id.is_none()
+                && main_checkpoint_member.is_none(),
             "restart {} did not restore CDR aqueous tracers (e.g. material descriptors changed), refusing to mix newly initialized aqueous pools with existing CDR checkpoint/sidecar {}",
             path.display(),
             sidecar.display()
@@ -5769,6 +6160,18 @@ fn load_land_cdr_sidecar_if_needed(
             sidecar.display()
         )
     })?;
+    let main_member = main_checkpoint_member.as_deref().with_context(|| {
+        format!(
+            "restart {} is missing required cdr_checkpoint_member attribute to verify CDR sidecar {}",
+            path.display(),
+            sidecar.display()
+        )
+    })?;
+    ensure!(
+        main_member == expected_member,
+        "checkpoint member mismatch for land restart {}: expected {expected_member}, found {main_member}; refusing swapped member restart",
+        path.display()
+    );
     let data = colm_runtime::cdr_io::read_cdr_restart(&sidecar)?;
     let sidecar_id = data.checkpoint_id.as_deref().with_context(|| {
         format!(
@@ -5779,6 +6182,18 @@ fn load_land_cdr_sidecar_if_needed(
     ensure!(
         expected_id == sidecar_id,
         "checkpoint ID mismatch between restart {} ({expected_id}) and CDR sidecar {} ({sidecar_id}); refusing to mix states from different checkpoints",
+        path.display(),
+        sidecar.display()
+    );
+    let sidecar_member = data.checkpoint_member.as_deref().with_context(|| {
+        format!(
+            "CDR sidecar {} is missing required cdr_checkpoint_member attribute",
+            sidecar.display()
+        )
+    })?;
+    ensure!(
+        sidecar_member == expected_member && sidecar_member == main_member,
+        "checkpoint member mismatch between restart {} ({main_member}) and CDR sidecar {} ({sidecar_member}); refusing swapped block sidecar",
         path.display(),
         sidecar.display()
     );
@@ -5881,7 +6296,9 @@ struct CdrCheckpointComponent {
     path: PathBuf,
     restored: bool,
     checkpoint_id: Option<String>,
+    checkpoint_member: Option<String>,
     hist_window_open: Option<bool>,
+    expected_member: String,
 }
 
 fn validate_cdr_checkpoint_set(
@@ -5918,10 +6335,11 @@ fn validate_cdr_checkpoint_set(
     if !all_restored {
         for comp in components {
             ensure!(
-                comp.checkpoint_id.is_none(),
-                "cold-started CDR restart {} unexpectedly carries checkpoint ID {:?}; refusing mixed checkpoint state",
+                comp.checkpoint_id.is_none() && comp.checkpoint_member.is_none(),
+                "cold-started CDR restart {} unexpectedly carries checkpoint attributes (id={:?}, member={:?}); refusing mixed checkpoint state",
                 comp.path.display(),
-                comp.checkpoint_id
+                comp.checkpoint_id,
+                comp.checkpoint_member
             );
         }
         if let Some(win_path) = hist_window_path {
@@ -5940,17 +6358,37 @@ fn validate_cdr_checkpoint_set(
             components[0].path.display()
         )
     })?;
-    for comp in &components[1..] {
-        let comp_id = comp.checkpoint_id.as_deref().with_context(|| {
+    let mut seen_members = std::collections::BTreeSet::new();
+    for (idx, comp) in components.iter().enumerate() {
+        if idx > 0 {
+            let comp_id = comp.checkpoint_id.as_deref().with_context(|| {
+                format!(
+                    "CDR restart {} is missing required cdr_checkpoint_id attribute",
+                    comp.path.display()
+                )
+            })?;
+            ensure!(
+                comp_id == shared_id,
+                "checkpoint ID mismatch across domain components: {} ({shared_id}) vs {} ({comp_id}); refusing to mix checkpoints",
+                components[0].path.display(),
+                comp.path.display()
+            );
+        }
+        let member = comp.checkpoint_member.as_deref().with_context(|| {
             format!(
-                "CDR restart {} is missing required cdr_checkpoint_id attribute",
+                "CDR restart {} is missing required cdr_checkpoint_member attribute",
                 comp.path.display()
             )
         })?;
         ensure!(
-            comp_id == shared_id,
-            "checkpoint ID mismatch across domain components: {} ({shared_id}) vs {} ({comp_id}); refusing to mix checkpoints",
-            components[0].path.display(),
+            member == comp.expected_member,
+            "checkpoint member mismatch for {}: expected {}, found {member}; refusing swapped component",
+            comp.path.display(),
+            comp.expected_member
+        );
+        ensure!(
+            seen_members.insert(member.to_owned()),
+            "duplicate CDR checkpoint member identity '{member}' across domain components; refusing aliased component {}",
             comp.path.display()
         );
     }
@@ -6014,6 +6452,280 @@ fn validate_cdr_checkpoint_set(
     }
 }
 
+struct StagedCheckpointDir(Option<PathBuf>);
+
+impl StagedCheckpointDir {
+    fn new(root: PathBuf) -> Result<Self> {
+        if root.exists() {
+            std::fs::remove_dir_all(&root).with_context(|| {
+                format!("cannot clear previous checkpoint stage {}", root.display())
+            })?;
+        }
+        std::fs::create_dir_all(&root)
+            .with_context(|| format!("cannot create checkpoint stage {}", root.display()))?;
+        Ok(Self(Some(root)))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_deref().expect("checkpoint stage still active")
+    }
+
+    fn disarm(&mut self) -> Option<PathBuf> {
+        self.0.take()
+    }
+}
+
+impl Drop for StagedCheckpointDir {
+    fn drop(&mut self) {
+        if let Some(root) = self.0.take() {
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+}
+
+fn verify_staged_cdr_checkpoint(
+    staged_land_restarts: &[PathBuf],
+    land_has_soil: &[bool],
+    staged_river_restart: Option<&Path>,
+    river_has_cdr: bool,
+    staged_hist_window: Option<&Path>,
+    expected_ckpt_id: Option<&str>,
+    hist_window_open: bool,
+) -> Result<()> {
+    ensure!(
+        staged_land_restarts.len() == land_has_soil.len(),
+        "staged land restart count ({}) != block count ({})",
+        staged_land_restarts.len(),
+        land_has_soil.len()
+    );
+    let mut components = Vec::new();
+    match expected_ckpt_id {
+        Some(expected_id) => {
+            for (land_path, &has_soil) in staged_land_restarts.iter().zip(land_has_soil) {
+                ensure!(
+                    land_path.is_file(),
+                    "staged land restart {} is missing",
+                    land_path.display()
+                );
+                let sidecar = colm_runtime::cdr_io::cdr_restart_sidecar_path(land_path)?;
+                let main_id = colm_runtime::cdr_io::read_restart_checkpoint_id(land_path)?;
+                let main_member = colm_runtime::cdr_io::read_restart_checkpoint_member(land_path)?;
+                if has_soil {
+                    let expected_member = colm_runtime::cdr_io::land_checkpoint_member(land_path)?;
+                    ensure!(
+                        sidecar.is_file(),
+                        "staged CDR sidecar {} is missing for soil block restart {}",
+                        sidecar.display(),
+                        land_path.display()
+                    );
+                    let data = colm_runtime::cdr_io::read_cdr_restart(&sidecar)?;
+                    ensure!(
+                        data.checkpoint_id.as_deref() == Some(expected_id),
+                        "staged sidecar {} has checkpoint_id {:?}, expected {expected_id}",
+                        sidecar.display(),
+                        data.checkpoint_id
+                    );
+                    ensure!(
+                        data.checkpoint_member.as_deref() == Some(expected_member.as_str()),
+                        "staged sidecar {} has checkpoint_member {:?}, expected {expected_member}",
+                        sidecar.display(),
+                        data.checkpoint_member
+                    );
+                    ensure!(
+                        data.meta.is_some() && data.land.is_some(),
+                        "staged sidecar {} is incomplete (missing meta or land payload)",
+                        sidecar.display()
+                    );
+                    let win_open =
+                        colm_runtime::cdr_io::read_restart_cdr_hist_window_open(land_path)?;
+                    ensure!(
+                        win_open == Some(hist_window_open),
+                        "staged land restart {} has cdr_hist_window_open={win_open:?}, expected Some({hist_window_open})",
+                        land_path.display()
+                    );
+                    components.push(CdrCheckpointComponent {
+                        path: land_path.clone(),
+                        restored: true,
+                        checkpoint_id: main_id,
+                        checkpoint_member: main_member,
+                        hist_window_open: win_open,
+                        expected_member,
+                    });
+                } else {
+                    ensure!(
+                        !sidecar.is_file() && main_id.is_none() && main_member.is_none(),
+                        "lake-only staged restart {} unexpectedly carries CDR artifacts",
+                        land_path.display()
+                    );
+                }
+            }
+            if let Some(riv_path) = staged_river_restart {
+                ensure!(
+                    riv_path.is_file(),
+                    "staged river restart {} is missing",
+                    riv_path.display()
+                );
+                let sidecar = colm_runtime::cdr_io::cdr_river_restart_sidecar_path(riv_path)?;
+                let main_id = colm_runtime::cdr_io::read_restart_checkpoint_id(riv_path)?;
+                let main_member = colm_runtime::cdr_io::read_restart_checkpoint_member(riv_path)?;
+                if river_has_cdr {
+                    let expected_member = colm_runtime::cdr_io::river_checkpoint_member(riv_path)?;
+                    ensure!(
+                        sidecar.is_file(),
+                        "staged river CDR sidecar {} is missing",
+                        sidecar.display()
+                    );
+                    let data = colm_runtime::cdr_io::read_cdr_restart(&sidecar)?;
+                    ensure!(
+                        data.checkpoint_id.as_deref() == Some(expected_id),
+                        "staged river sidecar {} has checkpoint_id {:?}, expected {expected_id}",
+                        sidecar.display(),
+                        data.checkpoint_id
+                    );
+                    ensure!(
+                        data.checkpoint_member.as_deref() == Some(expected_member.as_str()),
+                        "staged river sidecar {} has checkpoint_member {:?}, expected {expected_member}",
+                        sidecar.display(),
+                        data.checkpoint_member
+                    );
+                    ensure!(
+                        data.river.is_some(),
+                        "staged river sidecar {} is missing river payload",
+                        sidecar.display()
+                    );
+                    let win_open =
+                        colm_runtime::cdr_io::read_restart_cdr_hist_window_open(riv_path)?;
+                    ensure!(
+                        win_open == Some(hist_window_open),
+                        "staged river restart {} has cdr_hist_window_open={win_open:?}, expected Some({hist_window_open})",
+                        riv_path.display()
+                    );
+                    components.push(CdrCheckpointComponent {
+                        path: riv_path.to_path_buf(),
+                        restored: true,
+                        checkpoint_id: main_id,
+                        checkpoint_member: main_member,
+                        hist_window_open: win_open,
+                        expected_member,
+                    });
+                } else {
+                    ensure!(
+                        !sidecar.is_file() && main_id.is_none() && main_member.is_none(),
+                        "staged river restart {} unexpectedly carries CDR artifacts",
+                        riv_path.display()
+                    );
+                }
+            }
+            let _ = validate_cdr_checkpoint_set(&components, staged_hist_window)?;
+        }
+        None => {
+            for land_path in staged_land_restarts {
+                ensure!(
+                    land_path.is_file(),
+                    "staged land restart {} is missing",
+                    land_path.display()
+                );
+                let sidecar = colm_runtime::cdr_io::cdr_restart_sidecar_path(land_path)?;
+                ensure!(
+                    !sidecar.is_file()
+                        && colm_runtime::cdr_io::read_restart_checkpoint_id(land_path)?.is_none(),
+                    "lake-only staged restart {} unexpectedly carries CDR artifacts",
+                    land_path.display()
+                );
+            }
+            if let Some(riv_path) = staged_river_restart {
+                ensure!(
+                    riv_path.is_file(),
+                    "staged river restart {} is missing",
+                    riv_path.display()
+                );
+                let sidecar = colm_runtime::cdr_io::cdr_river_restart_sidecar_path(riv_path)?;
+                ensure!(
+                    !sidecar.is_file()
+                        && colm_runtime::cdr_io::read_restart_checkpoint_id(riv_path)?.is_none(),
+                    "staged river restart {} unexpectedly carries CDR artifacts",
+                    riv_path.display()
+                );
+            }
+            if let Some(win_path) = staged_hist_window {
+                ensure!(
+                    !win_path.is_file(),
+                    "staged history window {} should not exist without active CDR checkpoint",
+                    win_path.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn publish_staged_checkpoint_dir(
+    stage_dir: &Path,
+    final_dir: &Path,
+    staged_mains: &[PathBuf],
+    remove_stale_in_final: &[std::ffi::OsString],
+) -> Result<()> {
+    std::fs::create_dir_all(final_dir).with_context(|| {
+        format!(
+            "cannot create final restart directory {}",
+            final_dir.display()
+        )
+    })?;
+    for stale_name in remove_stale_in_final {
+        let stale = final_dir.join(stale_name);
+        if stale.is_file() {
+            std::fs::remove_file(&stale)
+                .with_context(|| format!("cannot remove stale sidecar {}", stale.display()))?;
+        }
+    }
+    let main_names: std::collections::BTreeSet<std::ffi::OsString> = staged_mains
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .map(|n| n.to_os_string())
+                .context("staged main restart path has no filename")
+        })
+        .collect::<Result<_>>()?;
+    let mut sidecars = Vec::new();
+    let mut mains = Vec::new();
+    for entry in std::fs::read_dir(stage_dir).with_context(|| {
+        format!(
+            "cannot read staged checkpoint directory {}",
+            stage_dir.display()
+        )
+    })? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        if main_names.contains(&name) {
+            mains.push((path, name));
+        } else {
+            sidecars.push((path, name));
+        }
+    }
+    ensure!(
+        mains.len() == main_names.len(),
+        "staged checkpoint directory {} is missing one or more verified main restart files",
+        stage_dir.display()
+    );
+    // Publish sidecars/auxiliary restart files before main restart files so an interruption never
+    // leaves a main restart file without its matching CDR/material/history sidecar.
+    for (src, name) in sidecars.into_iter().chain(mains) {
+        let dst = final_dir.join(name);
+        std::fs::rename(&src, &dst).with_context(|| {
+            format!(
+                "cannot publish staged checkpoint file {} -> {}",
+                src.display(),
+                dst.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn write_land_cdr_restart_if_active(
     restart_path: &Path,
     states: &[StandardLctSnowSoilState],
@@ -6029,16 +6741,19 @@ fn write_land_cdr_restart_if_active(
         .map(|state| state.cdr.as_deref().cloned())
         .collect();
     let sidecar = colm_runtime::cdr_io::cdr_restart_sidecar_path(restart_path)?;
-    colm_runtime::cdr_io::write_cdr_restart(
+    let member = colm_runtime::cdr_io::land_checkpoint_member(restart_path)?;
+    colm_runtime::cdr_io::write_cdr_restart_with_member(
         &sidecar,
         Some(&land),
         None,
         meta,
         Some(checkpoint_id),
+        Some(&member),
     )?;
     colm_runtime::cdr_io::stamp_restart_cdr_checkpoint(
         restart_path,
         checkpoint_id,
+        &member,
         hist_window_open,
     )?;
     Ok(true)
@@ -6054,21 +6769,24 @@ fn write_river_cdr_restart_if_active(
         return Ok(false);
     };
     let sidecar = colm_runtime::cdr_io::cdr_river_restart_sidecar_path(river_restart)?;
+    let member = colm_runtime::cdr_io::river_checkpoint_member(river_restart)?;
     let riv_restart = colm_runtime::cdr_io::CdrRiverRestartState {
         state: cdr.state.clone(),
         air_temp_k: cdr.air_temp_k.clone(),
         atm_pco2_atm: cdr.atm_pco2_atm,
     };
-    colm_runtime::cdr_io::write_cdr_restart(
+    colm_runtime::cdr_io::write_cdr_restart_with_member(
         &sidecar,
         None,
         Some(&riv_restart),
         None,
         Some(checkpoint_id),
+        Some(&member),
     )?;
     colm_runtime::cdr_io::stamp_restart_cdr_checkpoint(
         river_restart,
         checkpoint_id,
+        &member,
         hist_window_open,
     )?;
     Ok(true)
