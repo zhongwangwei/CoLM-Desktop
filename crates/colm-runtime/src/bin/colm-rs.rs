@@ -6669,6 +6669,10 @@ fn verify_staged_cdr_checkpoint(
 
 const CDR_PUBLISH_TXN_FILE: &str = ".cdr-publish-txn.json";
 const CDR_PUBLISH_TXN_TMP: &str = ".cdr-publish-txn.tmp";
+const CDR_PUBLISH_LOCK_FILE: &str = ".cdr-publish.lock";
+const CDR_PUBLISH_MIRROR_PREFIX: &str = ".cdr-mirror-";
+const CDR_LEGACY_BACKUP_PREFIX: &str = ".cdr-backup-";
+const CDR_MIRROR_MARKER_FILE: &str = ".cdr-mirror-non-destructive";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CdrPublishTxn {
@@ -6677,49 +6681,146 @@ struct CdrPublishTxn {
     published_files: Vec<String>,
 }
 
+fn acquire_checkpoint_publish_lock(dir: &Path) -> Result<std::fs::File> {
+    let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
+    if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
+        ensure!(
+            !meta.file_type().is_symlink() && !meta.is_dir(),
+            "refusing to lock unsafe checkpoint lock path {}",
+            lock_path.display()
+        );
+    }
+    colm_case::file_lock::exclusive(&lock_path)
+        .with_context(|| format!("cannot acquire checkpoint lock {}", lock_path.display()))
+}
+
+fn validate_txn_single_name(label: &str, name: &str, reserved: &[&str]) -> Result<()> {
+    ensure!(
+        !name.is_empty() && !name.contains('/') && !name.contains('\\'),
+        "invalid checkpoint txn {label} {name:?}: must be a single path component"
+    );
+    let mut comps = Path::new(name).components();
+    ensure!(
+        matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none(),
+        "invalid checkpoint txn {label} {name:?}: path traversal is forbidden"
+    );
+    ensure!(
+        !reserved.contains(&name),
+        "invalid checkpoint txn {label} {name:?}: reserved metadata filename"
+    );
+    Ok(())
+}
+
 /// Recover a restart directory from an interrupted `publish_staged_checkpoint_dir` transaction
-/// (e.g. SIGKILL mid-publish), restoring the prior valid checkpoint before any restart read.
+/// (e.g. SIGKILL mid-publish), holding the directory publish lock so concurrent publishers are
+/// never rolled back mid-commit.
 fn recover_incomplete_checkpoint_publish(dir: &Path) -> Result<bool> {
     if !dir.is_dir() {
         return Ok(false);
     }
+    let _lock = acquire_checkpoint_publish_lock(dir)?;
+    recover_incomplete_checkpoint_publish_locked(dir)
+}
+
+fn recover_incomplete_checkpoint_publish_locked(dir: &Path) -> Result<bool> {
     let tmp_path = dir.join(CDR_PUBLISH_TXN_TMP);
-    if tmp_path.is_file() {
-        let _ = std::fs::remove_file(&tmp_path);
+    if let Ok(meta) = std::fs::symlink_metadata(&tmp_path) {
+        ensure!(
+            !meta.file_type().is_symlink(),
+            "refusing to follow symlinked checkpoint txn temp file {}",
+            tmp_path.display()
+        );
+        if meta.is_file() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
     }
     let txn_path = dir.join(CDR_PUBLISH_TXN_FILE);
-    if txn_path.is_file() {
+    let has_txn = match std::fs::symlink_metadata(&txn_path) {
+        Ok(meta) => {
+            ensure!(
+                !meta.file_type().is_symlink() && meta.is_file(),
+                "refusing to follow unsafe checkpoint txn path {}",
+                txn_path.display()
+            );
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("cannot stat checkpoint txn {}", txn_path.display()));
+        }
+    };
+    if has_txn {
         let txn: CdrPublishTxn = serde_json::from_slice(
             &std::fs::read(&txn_path)
                 .with_context(|| format!("cannot read checkpoint txn {}", txn_path.display()))?,
         )
         .with_context(|| format!("invalid checkpoint txn JSON {}", txn_path.display()))?;
+        validate_txn_single_name("backup_dir", &txn.backup_dir, &[])?;
+        ensure!(
+            txn.backup_dir.starts_with(CDR_PUBLISH_MIRROR_PREFIX),
+            "invalid checkpoint txn backup_dir {:?}: unexpected prefix",
+            txn.backup_dir
+        );
+        let reserved = [
+            CDR_PUBLISH_TXN_FILE,
+            CDR_PUBLISH_TXN_TMP,
+            CDR_PUBLISH_LOCK_FILE,
+            CDR_MIRROR_MARKER_FILE,
+            txn.backup_dir.as_str(),
+        ];
+        for name in &txn.backed_up_files {
+            validate_txn_single_name("backed_up_file", name, &reserved)?;
+        }
+        for name in &txn.published_files {
+            validate_txn_single_name("published_file", name, &reserved)?;
+        }
         let bak_root = dir.join(&txn.backup_dir);
+        if let Ok(meta) = std::fs::symlink_metadata(&bak_root) {
+            ensure!(
+                !meta.file_type().is_symlink() && meta.is_dir(),
+                "refusing to restore from unsafe checkpoint mirror directory {}",
+                bak_root.display()
+            );
+        }
         let backed_set: std::collections::BTreeSet<&str> =
             txn.backed_up_files.iter().map(String::as_str).collect();
         for name in &txn.published_files {
             if !backed_set.contains(name.as_str()) {
                 let dst = dir.join(name);
-                if dst
-                    .symlink_metadata()
-                    .is_ok_and(|m| !m.file_type().is_dir())
-                {
-                    std::fs::remove_file(&dst).with_context(|| {
-                        format!(
-                            "cannot remove uncommitted checkpoint file {}",
-                            dst.display()
-                        )
-                    })?;
+                if let Ok(meta) = dst.symlink_metadata() {
+                    ensure!(
+                        !meta.file_type().is_symlink(),
+                        "refusing to remove symlinked checkpoint target {}",
+                        dst.display()
+                    );
+                    if meta.is_file() {
+                        std::fs::remove_file(&dst).with_context(|| {
+                            format!(
+                                "cannot remove uncommitted checkpoint file {}",
+                                dst.display()
+                            )
+                        })?;
+                    }
                 }
             }
         }
         for name in &txn.backed_up_files {
             let bak = bak_root.join(name);
             let orig = dir.join(name);
-            if bak
-                .symlink_metadata()
-                .is_ok_and(|m| !m.file_type().is_dir())
-            {
+            if let Ok(meta) = bak.symlink_metadata() {
+                ensure!(
+                    !meta.file_type().is_symlink() && meta.is_file(),
+                    "refusing to restore unsafe checkpoint backup {}",
+                    bak.display()
+                );
+                if let Ok(orig_meta) = orig.symlink_metadata() {
+                    ensure!(
+                        !orig_meta.file_type().is_symlink() && !orig_meta.is_dir(),
+                        "refusing to overwrite unsafe checkpoint target {}",
+                        orig.display()
+                    );
+                }
                 std::fs::rename(&bak, &orig).with_context(|| {
                     format!(
                         "cannot restore checkpoint backup {} -> {}",
@@ -6731,7 +6832,10 @@ fn recover_incomplete_checkpoint_publish(dir: &Path) -> Result<bool> {
         }
         std::fs::remove_file(&txn_path)
             .with_context(|| format!("cannot remove checkpoint txn {}", txn_path.display()))?;
-        if bak_root.is_dir() {
+        if bak_root
+            .symlink_metadata()
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+        {
             std::fs::remove_dir_all(&bak_root).with_context(|| {
                 format!(
                     "cannot remove checkpoint backup directory {}",
@@ -6742,16 +6846,24 @@ fn recover_incomplete_checkpoint_publish(dir: &Path) -> Result<bool> {
         return Ok(true);
     }
 
-    // No active journal: any leftover `.cdr-backup-*` dirs came from Phase A (non-destructive
-    // hardlink/copy mirror) or post-commit cleanup, so remove them safely.
+    // No active journal: preserve any legacy `.cdr-backup-*` (which may hold the only copy of an
+    // interrupted pre-journal checkpoint) and only sweep `.cdr-mirror-*` non-destructive mirrors.
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir()
-            && entry
-                .file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with(".cdr-backup-"))
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with(CDR_LEGACY_BACKUP_PREFIX) {
+            bail!(
+                "found legacy interrupted checkpoint backup {} without transaction journal; refusing to delete it because it may contain the only copy of the previous checkpoint—restore files manually before resuming",
+                path.display()
+            );
+        }
+        if name.starts_with(CDR_PUBLISH_MIRROR_PREFIX)
+            && path
+                .symlink_metadata()
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
         {
             let _ = std::fs::remove_dir_all(&path);
         }
@@ -6771,7 +6883,8 @@ fn publish_staged_checkpoint_dir(
             final_dir.display()
         )
     })?;
-    recover_incomplete_checkpoint_publish(final_dir)?;
+    let _publish_lock = acquire_checkpoint_publish_lock(final_dir)?;
+    recover_incomplete_checkpoint_publish_locked(final_dir)?;
 
     let main_names: std::collections::BTreeSet<std::ffi::OsString> = staged_mains
         .iter()
@@ -6835,7 +6948,7 @@ fn publish_staged_checkpoint_dir(
     // Phase A (non-destructive mirror): mirror every pre-existing target via hardlink/copy
     // WITHOUT removing originals from final_dir first, then atomically record the journal.
     let backup_dir_name = format!(
-        ".cdr-backup-{}",
+        "{CDR_PUBLISH_MIRROR_PREFIX}{}",
         colm_runtime::cdr_io::new_cdr_checkpoint_id()
     );
     let bak_root = final_dir.join(&backup_dir_name);
@@ -6857,6 +6970,14 @@ fn publish_staged_checkpoint_dir(
                 bak_root.display()
             )
         })?;
+        std::fs::write(bak_root.join(CDR_MIRROR_MARKER_FILE), b"non-destructive\n").with_context(
+            || {
+                format!(
+                    "cannot write checkpoint mirror marker in {}",
+                    bak_root.display()
+                )
+            },
+        )?;
         for name in &existing_backup_targets {
             let orig = final_dir.join(name);
             let bak = bak_root.join(name);
@@ -6897,7 +7018,7 @@ fn publish_staged_checkpoint_dir(
     for (src, name) in ordered {
         let dst = final_dir.join(&name);
         if let Err(e) = std::fs::rename(&src, &dst) {
-            if let Err(rb_err) = recover_incomplete_checkpoint_publish(final_dir) {
+            if let Err(rb_err) = recover_incomplete_checkpoint_publish_locked(final_dir) {
                 bail!(
                     "cannot publish staged checkpoint file {} -> {}: {e}; recovery failed: {rb_err:#}",
                     src.display(),
@@ -6920,7 +7041,7 @@ fn publish_staged_checkpoint_dir(
             let stale = final_dir.join(stale_name);
             if stale.is_file() {
                 if let Err(e) = std::fs::remove_file(&stale) {
-                    if let Err(rb_err) = recover_incomplete_checkpoint_publish(final_dir) {
+                    if let Err(rb_err) = recover_incomplete_checkpoint_publish_locked(final_dir) {
                         bail!(
                             "cannot remove stale sidecar {}: {e}; recovery failed: {rb_err:#}",
                             stale.display()

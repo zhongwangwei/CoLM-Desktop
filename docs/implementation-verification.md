@@ -46693,3 +46693,29 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 - `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`（校验 `COLM_REMOTE_SYNC_UNCOMMITTED:` 位于 `stderr` 末行及末 4 行窗内）。
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`（含 `cdr_save_config_does_not_modify_local_toml_when_owner_check_fails` 及复制目录拒绝断言）。
 - `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。
+
+---
+
+### 第八轮复审 6 项 P1 修复与全量复验（发布目录锁与旧备份保护/路径校验、新旧历史纪元与秒级口径统一、未闭合窗禁关河道 CDR）
+
+1. **检查点发布跨进程排他锁、旧版 `.cdr-backup-*` 保护及日志单组件路径边界校验**（[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：
+   - `publish_staged_checkpoint_dir` 与 `recover_incomplete_checkpoint_publish` 共用 `.cdr-publish.lock`（经 `colm_case::file_lock::exclusive` 持锁串行化），避免并发启动/多 rank 进程误回滚另一进程仍在 Phase B 提交中的检查点；内部无锁调用 `recover_incomplete_checkpoint_publish_locked` 消除自锁风险。
+   - 非破坏性镜像目录改用独立前缀 `.cdr-mirror-<id>`（含 `.cdr-mirror-non-destructive` 标记）；无日志状态下仅清理 `.cdr-mirror-*`，遇到旧版遗留 `.cdr-backup-*` 直接报错保留，防止升级后误删旧检查点唯一副本。
+   - `.cdr-publish-txn.json` 解析后严格核验 `backup_dir`（必须为单一 `Component::Normal` 且以 `.cdr-mirror-` 开头）、`backed_up_files` 与 `published_files` 均不含 `/`、`\`、`..`、保留元数据名或符号链接。
+2. **新旧历史统一折算 1900 秒基准并完整支持亚分钟/秒级历史记录**（[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：
+   - `build_single_summary` 不再把 `seconds since 1900`（`CDR_WINDOW_START/END_SECONDS`）与 `seconds since 1970`（`unix_seconds`）直接混排，统一折算至 `1900-01-01 00:00:00` 秒数并用 `legacy_max_shift_s` 结合窗口元数据精准还原顺序及跨新旧混合历史防重叠校验。
+   - 带 `CDR_WINDOW_START_SECONDS`/`CDR_WINDOW_END_SECONDS` 的文件内与文件间顺序改按秒级区间严格排序/判重（`cur_s >= prev_e - 1e-3`），配对窗口长度/边界核验改用自适应容差，允许同分钟内多条合法秒级 `TIMESTEP` 记录而仍拦截真正重叠加算。
+3. **未闭合历史窗口中途关闭河道 CDR 显式报错拒跑（方案 A）**（[cdr_io.rs](crates/colm-runtime/src/cdr_io.rs)、[cdr_tests.rs](crates/colm-runtime/src/cdr_tests.rs)）：
+   - `CdrHistoryAccumulator::restore_window` 在 `!self.river_enabled && snap.riv_steps > 0` 时报错拒绝续跑，提示先跑至自然历史窗边界再关闭 `erw.river.enabled`，避免已发生河道脱气/沉淀/入海通量静默丢失；`snap.riv_steps == 0` 边界快照仍正常清零残留河道状态。
+
+**第八轮全量实测验证（全部通过，0 警告 / 0 失败）**：
+- `cargo fmt --all --check` & `(cd gui/src-tauri && cargo fmt --all --check)`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 错误、0 工作区警告。
+- `cargo test -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`（`drift_co2` 1、`drift_landcover` 1）。
+  - `colm-model` lib：`62 passed; 0 failed`。
+  - `colm-runtime` lib：`296 passed; 0 failed; 2 ignored`（含更新的 `cdr_restore_window_clears_stale_river_state_when_resuming_without_river_cdr`）；`colm-rs` bin：`14 passed; 0 failed`（含 `cdr_recover_respects_publish_lock_preserves_legacy_backups_and_rejects_path_traversal`）。
+  - `colm-cli`：`929 passed; 0 failed; 1 ignored`（`engine_pack` 1、`remote_operator_stop` 1、`ssh_auth` 2、`study_cli_tuning` 24，含 `cdr_summary_handles_mixed_legacy_and_windowed_history_and_rejects_overlap` 与 `cdr_summary_accepts_subminute_second_level_history_records_and_rejects_subsecond_overlap`）。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。

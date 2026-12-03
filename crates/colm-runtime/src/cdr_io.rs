@@ -1612,8 +1612,13 @@ impl CdrHistoryAccumulator {
             self.cur_ocean_ta_cum = snap.cur_ocean_ta_cum;
             self.cur_ocean_cdr_cum = snap.cur_ocean_cdr_cum;
         } else {
-            // River CDR is disabled on this resume; discard any river accumulator carried from the
-            // open checkpoint window so we do not emit stale river fluxes into subsequent history.
+            // Plan A: refusing to discard real river fluxes already accumulated in an open
+            // history window while still clearing any zero-step boundary river placeholders.
+            ensure!(
+                snap.riv_steps == 0,
+                "cannot disable river CDR mid-history-window while checkpoint carries {} accumulated river step(s); resume to a history window boundary before disabling erw.river.enabled so recorded river fluxes are not lost",
+                snap.riv_steps
+            );
             self.n_river_cells = 0;
             self.riv_steps = 0;
             self.riv_ph.clear();

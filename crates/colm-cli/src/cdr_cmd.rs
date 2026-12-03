@@ -1940,8 +1940,9 @@ fn validate_paired_case_compatibility(
             treat.time_unix[i],
             ctrl.time_unix[i]
         );
+        let tol = (treat.step_dt[i].min(ctrl.step_dt[i]) * 1.0e-3).clamp(1.0e-6, 1.0);
         ensure!(
-            (treat.step_dt[i] - ctrl.step_dt[i]).abs() <= 1.0,
+            (treat.step_dt[i] - ctrl.step_dt[i]).abs() <= tol,
             "Treatment CDR history duration ({} s) at record {i} does not match Control ({} s)",
             treat.step_dt[i],
             ctrl.step_dt[i]
@@ -1952,7 +1953,7 @@ fn validate_paired_case_compatibility(
         ) {
             ((Some(ts), Some(te)), (Some(cs), Some(ce))) => {
                 ensure!(
-                    (ts - cs).abs() <= 1.0 && (te - ce).abs() <= 1.0,
+                    (ts - cs).abs() <= tol && (te - ce).abs() <= tol,
                     "Treatment window bounds [{ts}, {te}] at record {i} do not match Control [{cs}, {ce}]"
                 );
             }
@@ -2689,6 +2690,7 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
 
     struct HistoryRecordRow {
         time_unix: i64,
+        time_s_1900: f64,
         interval_raw: f64,
         win_start_raw: f64,
         win_end_raw: f64,
@@ -2745,16 +2747,6 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
             continue;
         }
         let file_time_unix = colm_hist::time::unix_seconds(&t_vals);
-        for idx in 1..file_time_unix.len() {
-            ensure!(
-                file_time_unix[idx] > file_time_unix[idx - 1],
-                "CDR history file {} contains duplicate or out-of-order timestamp ({} <= {})",
-                fp.display(),
-                file_time_unix[idx],
-                file_time_unix[idx - 1]
-            );
-        }
-
         let read_opt_1d = |var_name: &str| -> Result<Vec<f64>> {
             if file.variable(var_name).is_some() {
                 let vals = read_file_1d(&file, fp, var_name)?;
@@ -2767,6 +2759,45 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
         let file_interval = read_opt_1d("CDR_INTERVAL_SECONDS")?;
         let file_win_start = read_opt_1d("CDR_WINDOW_START_SECONDS")?;
         let file_win_end = read_opt_1d("CDR_WINDOW_END_SECONDS")?;
+        for t in 0..nt {
+            let s_ok = is_valid(file_win_start[t]);
+            let e_ok = is_valid(file_win_end[t]);
+            ensure!(
+                s_ok == e_ok,
+                "CDR history file {} record {t} has partial CDR_WINDOW_START_SECONDS/CDR_WINDOW_END_SECONDS metadata",
+                fp.display()
+            );
+            if s_ok && e_ok {
+                ensure!(
+                    file_win_end[t] > file_win_start[t],
+                    "CDR history file {} record {t} has non-positive accumulation window [{}, {}]",
+                    fp.display(),
+                    file_win_start[t],
+                    file_win_end[t]
+                );
+            }
+        }
+        for idx in 1..nt {
+            if is_valid(file_win_end[idx - 1]) && is_valid(file_win_start[idx]) {
+                ensure!(
+                    file_win_start[idx] >= file_win_end[idx - 1] - 1.0e-3,
+                    "CDR history file {} contains overlapping or out-of-order accumulation windows ([{}, {}] after [{}, {}])",
+                    fp.display(),
+                    file_win_start[idx],
+                    file_win_end[idx],
+                    file_win_start[idx - 1],
+                    file_win_end[idx - 1]
+                );
+            } else {
+                ensure!(
+                    t_vals[idx] > t_vals[idx - 1],
+                    "CDR history file {} contains duplicate or out-of-order timestamp ({} <= {})",
+                    fp.display(),
+                    file_time_unix[idx],
+                    file_time_unix[idx - 1]
+                );
+            }
+        }
 
         if let (Some(lon_v), Some(lat_v)) = (
             file.variable("CDR_PATCH_LON"),
@@ -3003,6 +3034,7 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
             let ocdr = file_ocean_cdr[t];
             rows.push(HistoryRecordRow {
                 time_unix: file_time_unix[t],
+                time_s_1900: t_vals[t] * 60.0,
                 interval_raw: file_interval[t],
                 win_start_raw: file_win_start[t],
                 win_end_raw: file_win_end[t],
@@ -3046,47 +3078,69 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
         return Ok(empty_single_summary());
     }
 
-    let row_sort_key = |r: &HistoryRecordRow| -> (f64, i64, f64) {
-        let start_s = if is_valid(r.win_start_raw) {
+    // CoLM legacy `time` labels (`minutes since 1900`) are shifted backward from the true window
+    // end by a fixed cadence offset (`colm-hist::schedule::label_shift_minutes`), whereas
+    // `CDR_WINDOW_START_SECONDS` / `CDR_WINDOW_END_SECONDS` are already in unshifted seconds since
+    // 1900-01-01 00:00:00. Normalize everything to 1900-epoch seconds before sorting and checking.
+    let legacy_max_shift_s = |dt: f64| -> f64 {
+        if dt < 3_599.0 {
+            0.0
+        } else if dt <= 3_601.0 {
+            1_800.0
+        } else if dt <= 86_401.0 {
+            43_200.0
+        } else if dt <= 31.0 * 86_400.0 + 1.0 {
+            1_296_000.0
+        } else {
+            15_768_000.0
+        }
+    };
+
+    let row_sort_key = |r: &HistoryRecordRow| -> (f64, f64, f64) {
+        let has_win = is_valid(r.win_start_raw) && is_valid(r.win_end_raw);
+        let start_1900 = if has_win {
             r.win_start_raw
         } else if is_valid(r.interval_raw) && r.interval_raw > 0.0 {
-            r.time_unix as f64 - r.interval_raw
+            r.time_s_1900 + legacy_max_shift_s(r.interval_raw) - r.interval_raw
         } else {
-            r.time_unix as f64
+            r.time_s_1900
         };
-        let end_s = if is_valid(r.win_end_raw) {
+        let end_1900 = if has_win {
             r.win_end_raw
         } else {
-            r.time_unix as f64
+            r.time_s_1900
         };
-        (start_s, r.time_unix, end_s)
+        (start_1900, end_1900, r.time_s_1900)
     };
     rows.sort_by(|a, b| {
         let ka = row_sort_key(a);
         let kb = row_sort_key(b);
         ka.0.total_cmp(&kb.0)
-            .then_with(|| ka.1.cmp(&kb.1))
+            .then_with(|| ka.1.total_cmp(&kb.1))
             .then_with(|| ka.2.total_cmp(&kb.2))
     });
 
-    // Use exact recorded `CDR_INTERVAL_SECONDS` when available; only fall back to
-    // timestamp differences (or 86400 s for single-record legacy files) when absent.
+    // Use exact recorded `CDR_INTERVAL_SECONDS` when available; fall back to exact window width
+    // or adjacent 1900-epoch timestamp differences (or 86400 s for single-record legacy files).
     let mut step_dt = vec![0.0_f64; rows.len()];
     for i in 0..rows.len() {
         let recorded = rows[i].interval_raw;
         if is_valid(recorded) && recorded > 0.0 {
             step_dt[i] = recorded;
+        } else if is_valid(rows[i].win_start_raw) && is_valid(rows[i].win_end_raw) {
+            step_dt[i] = (rows[i].win_end_raw - rows[i].win_start_raw).max(1.0e-6);
         } else if rows.len() >= 2 {
             step_dt[i] = if i == 0 {
-                (rows[1].time_unix - rows[0].time_unix).max(1) as f64
+                (rows[1].time_s_1900 - rows[0].time_s_1900).max(1.0)
             } else {
-                (rows[i].time_unix - rows[i - 1].time_unix).max(1) as f64
+                (rows[i].time_s_1900 - rows[i - 1].time_s_1900).max(1.0)
             };
         } else {
             step_dt[i] = 86_400.0;
         }
     }
 
+    let tol = 1.0e-3;
     for i in 0..rows.len() {
         let s_opt = is_valid(rows[i].win_start_raw).then_some(rows[i].win_start_raw);
         let e_opt = is_valid(rows[i].win_end_raw).then_some(rows[i].win_end_raw);
@@ -3097,31 +3151,88 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
             );
         }
         if i > 0 {
+            let prev_s_opt =
+                is_valid(rows[i - 1].win_start_raw).then_some(rows[i - 1].win_start_raw);
             let prev_e_opt = is_valid(rows[i - 1].win_end_raw).then_some(rows[i - 1].win_end_raw);
-            if let (Some(prev_e), Some(cur_s)) = (prev_e_opt, s_opt) {
-                ensure!(
-                    cur_s >= prev_e - 1.0,
-                    "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
-                    i,
-                    cur_s,
-                    prev_e
-                );
-            } else {
-                ensure!(
-                    rows[i].time_unix > rows[i - 1].time_unix,
-                    "CDR history contains duplicate or out-of-order timestamp ({} <= {}); remove stale/overlapping _cdr_hist_*.nc records",
-                    rows[i].time_unix,
-                    rows[i - 1].time_unix
-                );
-                let cur_start_s = rows[i].time_unix as f64 - step_dt[i];
-                let prev_end_s = rows[i - 1].time_unix as f64;
-                ensure!(
-                    cur_start_s >= prev_end_s - 1.0,
-                    "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
-                    i,
-                    cur_start_s,
-                    prev_end_s
-                );
+            match ((prev_s_opt, prev_e_opt), (s_opt, e_opt)) {
+                ((Some(_), Some(prev_e)), (Some(cur_s), Some(_))) => {
+                    ensure!(
+                        cur_s >= prev_e - tol,
+                        "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
+                        i,
+                        cur_s,
+                        prev_e
+                    );
+                }
+                ((None, None), (None, None)) => {
+                    ensure!(
+                        rows[i].time_s_1900 > rows[i - 1].time_s_1900,
+                        "CDR history contains duplicate or out-of-order timestamp ({} <= {}); remove stale/overlapping _cdr_hist_*.nc records",
+                        rows[i].time_unix,
+                        rows[i - 1].time_unix
+                    );
+                    let cur_start_s = rows[i].time_s_1900 - step_dt[i];
+                    let prev_end_s = rows[i - 1].time_s_1900;
+                    ensure!(
+                        cur_start_s >= prev_end_s - tol,
+                        "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
+                        i,
+                        cur_start_s,
+                        prev_end_s
+                    );
+                }
+                ((None, None), (Some(cur_s), Some(cur_e))) => {
+                    ensure!(
+                        rows[i].time_s_1900 > rows[i - 1].time_s_1900,
+                        "CDR history contains duplicate or out-of-order timestamp ({} <= {}); remove stale/overlapping _cdr_hist_*.nc records",
+                        rows[i].time_unix,
+                        rows[i - 1].time_unix
+                    );
+                    let shift = if (step_dt[i - 1] - step_dt[i]).abs() <= 1.0 {
+                        (cur_e - rows[i].time_s_1900).clamp(0.0, legacy_max_shift_s(step_dt[i - 1]))
+                    } else if (cur_e - rows[i].time_s_1900).abs() <= 1.0 && step_dt[i] >= 3_600.0 {
+                        0.0
+                    } else {
+                        legacy_max_shift_s(step_dt[i - 1])
+                    };
+                    let prev_est_end = rows[i - 1].time_s_1900 + shift;
+                    ensure!(
+                        cur_s >= prev_est_end - tol,
+                        "CDR history contains overlapping mixed legacy/windowed intervals (record {} starts at {} before previous legacy record ended at {}); refusing to double-count carbon ledger",
+                        i,
+                        cur_s,
+                        prev_est_end
+                    );
+                }
+                ((Some(_), Some(prev_e)), (None, None)) => {
+                    ensure!(
+                        rows[i].time_s_1900 > prev_e - tol,
+                        "CDR history contains overlapping mixed windowed/legacy intervals (legacy record {} at {} falls inside previous window ending at {}); remove stale/overlapping _cdr_hist_*.nc records",
+                        i,
+                        rows[i].time_s_1900,
+                        prev_e
+                    );
+                    let shift = if (step_dt[i - 1] - step_dt[i]).abs() <= 1.0 {
+                        (prev_e - rows[i - 1].time_s_1900).clamp(0.0, step_dt[i])
+                    } else if (prev_e - rows[i - 1].time_s_1900).abs() <= 1.0
+                        && step_dt[i - 1] >= 3_600.0
+                    {
+                        0.0
+                    } else {
+                        legacy_max_shift_s(step_dt[i])
+                    };
+                    let cur_est_start = rows[i].time_s_1900 + shift - step_dt[i];
+                    ensure!(
+                        cur_est_start >= prev_e - tol,
+                        "CDR history contains overlapping mixed windowed/legacy intervals (legacy record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
+                        i,
+                        cur_est_start,
+                        prev_e
+                    );
+                }
+                _ => {
+                    bail!("CDR history record has inconsistent window metadata");
+                }
             }
         }
     }
@@ -4845,6 +4956,222 @@ mod tests {
         let dest_no_meta = tmp.join("site_a_control_no_meta");
         cmd_clone_control(&run_dir, &dest_no_meta).unwrap();
         assert!(!dest_no_meta.join(".colm-desktop.json").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cdr_summary_handles_mixed_legacy_and_windowed_history_and_rejects_overlap() {
+        let tmp = std::env::temp_dir().join(format!("colm_cdr_mixed_epoch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        type MixedHistRec = (i32, f64, Option<(f64, f64)>);
+        let write_hist_file = |case_dir: &Path, fname: &str, recs: &[MixedHistRec]| {
+            let hist_dir = case_dir.join("out").join("demo").join("history");
+            std::fs::create_dir_all(&hist_dir).unwrap();
+            std::fs::write(
+                case_dir.join("case.nml"),
+                "&nl_colm\n  DEF_CASE_NAME = 'demo'\n  DEF_dir_output = 'out'\n/\n",
+            )
+            .unwrap();
+            let mut f = netcdf::create(hist_dir.join(fname)).unwrap();
+            f.add_unlimited_dimension("time").unwrap();
+            f.add_dimension("patch", 1).unwrap();
+            let mins: Vec<i32> = recs.iter().map(|r| r.0).collect();
+            let dts: Vec<f64> = recs.iter().map(|r| r.1).collect();
+            let ones = vec![1.0; recs.len()];
+            f.add_variable::<i32>("time", &["time"])
+                .unwrap()
+                .put_values(&mins, ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&dts, ..)
+                .unwrap();
+            if recs.iter().all(|r| r.2.is_some()) {
+                let starts: Vec<f64> = recs.iter().map(|r| r.2.unwrap().0).collect();
+                let ends: Vec<f64> = recs.iter().map(|r| r.2.unwrap().1).collect();
+                f.add_variable::<f64>("CDR_WINDOW_START_SECONDS", &["time"])
+                    .unwrap()
+                    .put_values(&starts, ..)
+                    .unwrap();
+                f.add_variable::<f64>("CDR_WINDOW_END_SECONDS", &["time"])
+                    .unwrap()
+                    .put_values(&ends, ..)
+                    .unwrap();
+            }
+            f.add_variable::<f64>("CDR_APPLIED_ROCK_CUM", &["time", "patch"])
+                .unwrap()
+                .put_values(&ones, ..)
+                .unwrap();
+            for (name, val) in [
+                ("CDR_SOIL_PH_PW", 6.2),
+                ("CDR_SOIL_PH_LAB", 6.0),
+                ("CDR_ROCK_MASS", 0.9),
+                ("CDR_DISS_RATE", 1.0e-7),
+                ("CDR_NET_SOIL_CO2", 0.0),
+                ("CDR_LEACH_TA", 0.0),
+                ("CDR_LEACH_DIC", 0.0),
+                ("CDR_NOX_FLUX", 0.0),
+                ("CDR_NH3_FRAC", 0.0),
+            ] {
+                let vals = vec![val; recs.len()];
+                f.add_variable::<f64>(name, &["time", "patch"])
+                    .unwrap()
+                    .put_values(&vals, ..)
+                    .unwrap();
+            }
+        };
+
+        // 2020-01-01 00:00 in seconds since 1900-01-01 = 63,113,760 min * 60 = 3,786,825,600 s.
+        let jan1_00_min = 63_113_760_i32;
+        let jan1_00_s = f64::from(jan1_00_min) * 60.0;
+        let day_s = 86_400.0;
+
+        // 1. Legacy Day 1 (shifted label at Jan 1 12:00, no CDR_WINDOW_*) + New Day 2 (1900-s).
+        let mix_fwd = tmp.join("mix_fwd");
+        write_hist_file(
+            &mix_fwd,
+            "demo_cdr_hist_2020-01.nc",
+            &[(jan1_00_min + 720, day_s, None)],
+        );
+        write_hist_file(
+            &mix_fwd,
+            "demo_cdr_hist_2020-01-02.nc",
+            &[(
+                jan1_00_min + 1440 + 720,
+                day_s,
+                Some((jan1_00_s + day_s, jan1_00_s + 2.0 * day_s)),
+            )],
+        );
+        let fwd_res = build_single_summary(&mix_fwd).unwrap();
+        assert_eq!(fwd_res.time_unix.len(), 2);
+        assert!(fwd_res.time_unix[0] < fwd_res.time_unix[1]);
+        assert!(
+            (fwd_res.json["kpis"]["dissolved_rock_t_ha"]
+                .as_f64()
+                .unwrap()
+                - 1.0e-7 * 10.0 * 2.0 * day_s)
+                .abs()
+                < 1.0e-9
+        );
+
+        // 2. Reverse order: New Day 1 + Legacy Day 2 (previously misordered due to 1900 vs 1970 epoch mismatch!).
+        let mix_rev = tmp.join("mix_rev");
+        write_hist_file(
+            &mix_rev,
+            "demo_cdr_hist_2020-01-01.nc",
+            &[(
+                jan1_00_min + 720,
+                day_s,
+                Some((jan1_00_s, jan1_00_s + day_s)),
+            )],
+        );
+        write_hist_file(
+            &mix_rev,
+            "demo_cdr_hist_2020-01-02.nc",
+            &[(jan1_00_min + 1440 + 720, day_s, None)],
+        );
+        let rev_res = build_single_summary(&mix_rev).unwrap();
+        assert_eq!(rev_res.time_unix.len(), 2);
+        assert!(rev_res.time_unix[0] < rev_res.time_unix[1]);
+
+        // 3. Overlapping mixed records: Legacy Jan Monthly (31d, shifted +16d) + New Jan 20 Daily -> REJECTED!
+        let mix_overlap = tmp.join("mix_overlap");
+        let mon_s = 31.0 * day_s;
+        let jan20_s = jan1_00_s + 19.0 * day_s;
+        write_hist_file(
+            &mix_overlap,
+            "demo_cdr_hist_2020-01.nc",
+            &[(jan1_00_min + 16 * 1440, mon_s, None)],
+        );
+        write_hist_file(
+            &mix_overlap,
+            "demo_cdr_hist_2020-01-20.nc",
+            &[(
+                jan1_00_min + 19 * 1440 + 720,
+                day_s,
+                Some((jan20_s, jan20_s + day_s)),
+            )],
+        );
+        let err = build_summary_json(&mix_overlap).unwrap_err();
+        assert!(format!("{err:#}").contains("overlapping"), "got: {err:#}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cdr_summary_accepts_subminute_second_level_history_records_and_rejects_subsecond_overlap() {
+        let tmp = std::env::temp_dir().join(format!("colm_cdr_submin_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let write_submin = |case_dir: &Path, second_start_offset: f64| {
+            let hist_dir = case_dir.join("out").join("demo").join("history");
+            std::fs::create_dir_all(&hist_dir).unwrap();
+            std::fs::write(
+                case_dir.join("case.nml"),
+                "&nl_colm\n  DEF_CASE_NAME = 'demo'\n  DEF_dir_output = 'out'\n/\n",
+            )
+            .unwrap();
+            let mut f = netcdf::create(hist_dir.join("demo_cdr_hist_2020-01.nc")).unwrap();
+            f.add_unlimited_dimension("time").unwrap();
+            f.add_dimension("patch", 1).unwrap();
+
+            // Two 30 s TIMESTEP records falling within the same truncated minute `63_113_760`.
+            let min_same = 63_113_760_i32;
+            let s0 = f64::from(min_same) * 60.0;
+            f.add_variable::<i32>("time", &["time"])
+                .unwrap()
+                .put_values(&[min_same, min_same], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[30.0, 30.0], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_WINDOW_START_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[s0, s0 + second_start_offset], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_WINDOW_END_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[s0 + 30.0, s0 + second_start_offset + 30.0], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_APPLIED_ROCK_CUM", &["time", "patch"])
+                .unwrap()
+                .put_values(&[1.0, 1.0], ..)
+                .unwrap();
+            for (name, val) in [
+                ("CDR_SOIL_PH_PW", 6.2),
+                ("CDR_SOIL_PH_LAB", 6.0),
+                ("CDR_ROCK_MASS", 0.9),
+                ("CDR_DISS_RATE", 1.0e-7),
+                ("CDR_NET_SOIL_CO2", 0.0),
+                ("CDR_LEACH_TA", 0.0),
+                ("CDR_LEACH_DIC", 0.0),
+                ("CDR_NOX_FLUX", 0.0),
+                ("CDR_NH3_FRAC", 0.0),
+            ] {
+                f.add_variable::<f64>(name, &["time", "patch"])
+                    .unwrap()
+                    .put_values(&[val, val], ..)
+                    .unwrap();
+            }
+        };
+
+        let ok_dir = tmp.join("ok_submin");
+        write_submin(&ok_dir, 30.0);
+        let summary = build_summary_json(&ok_dir).unwrap();
+        assert_eq!(summary["available"], true);
+        assert_eq!(summary["series"]["time"].as_array().unwrap().len(), 2);
+        assert!(
+            (summary["kpis"]["dissolved_rock_t_ha"].as_f64().unwrap() - 1.0e-7 * 10.0 * 60.0).abs()
+                < 1.0e-12
+        );
+
+        let bad_dir = tmp.join("bad_subsec_overlap");
+        write_submin(&bad_dir, 29.5);
+        let err = build_summary_json(&bad_dir).unwrap_err();
+        assert!(format!("{err:#}").contains("overlapping"), "got: {err:#}");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

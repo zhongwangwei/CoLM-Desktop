@@ -898,11 +898,15 @@ fn cdr_publish_staged_checkpoint_rolls_back_previous_checkpoint_on_partial_failu
     let leftovers: Vec<_> = std::fs::read_dir(&final_dir)
         .unwrap()
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().starts_with(".cdr-backup-"))
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(CDR_PUBLISH_MIRROR_PREFIX)
+        })
         .collect();
     assert!(
         leftovers.is_empty(),
-        "backup dirs must be cleaned on rollback"
+        "mirror dirs must be cleaned on rollback"
     );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -913,7 +917,7 @@ fn cdr_recover_incomplete_checkpoint_publish_restores_previous_checkpoint_after_
     let tmp_dir = std::env::temp_dir().join(format!("colm_rs_sigkill_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let final_dir = tmp_dir.join("restart");
-    let bak_dir_name = ".cdr-backup-crash".to_owned();
+    let bak_dir_name = format!("{CDR_PUBLISH_MIRROR_PREFIX}crash");
     let bak_dir = final_dir.join(&bak_dir_name);
     std::fs::create_dir_all(&bak_dir).unwrap();
 
@@ -967,6 +971,107 @@ fn cdr_recover_incomplete_checkpoint_publish_restores_previous_checkpoint_after_
     assert!(!final_dir.join(extra_name).exists());
     assert!(!final_dir.join(CDR_PUBLISH_TXN_FILE).exists());
     assert!(!bak_dir.exists());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn cdr_recover_respects_publish_lock_preserves_legacy_backups_and_rejects_path_traversal() {
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_lock_safe_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    // 1. Concurrent publish lock: a second process calling `recover_incomplete_checkpoint_publish`
+    //    must wait until the active publisher commits (removes txn) and drops the lock, rather than
+    //    rolling back the live publisher mid-Phase B.
+    let live_dir = tmp_dir.join("live");
+    let mirror_name = format!("{CDR_PUBLISH_MIRROR_PREFIX}live");
+    let mirror_dir = live_dir.join(&mirror_name);
+    std::fs::create_dir_all(&mirror_dir).unwrap();
+    let main_name = "case_restart_2020-01-02_lc2020_b0.nc";
+    std::fs::write(mirror_dir.join(main_name), b"old-main").unwrap();
+    std::fs::write(live_dir.join(main_name), b"new-main").unwrap();
+    let live_txn = CdrPublishTxn {
+        backup_dir: mirror_name,
+        backed_up_files: vec![main_name.to_owned()],
+        published_files: vec![main_name.to_owned()],
+    };
+    std::fs::write(
+        live_dir.join(CDR_PUBLISH_TXN_FILE),
+        serde_json::to_vec(&live_txn).unwrap(),
+    )
+    .unwrap();
+    let lock = acquire_checkpoint_publish_lock(&live_dir).unwrap();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_bg = done.clone();
+    let live_dir_bg = live_dir.clone();
+    let handle = std::thread::spawn(move || {
+        let res = recover_incomplete_checkpoint_publish(&live_dir_bg).unwrap();
+        done_bg.store(true, std::sync::atomic::Ordering::SeqCst);
+        res
+    });
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!(
+        !done.load(std::sync::atomic::Ordering::SeqCst),
+        "recovery must block while publisher holds .cdr-publish.lock"
+    );
+    assert_eq!(
+        std::fs::read(live_dir.join(main_name)).unwrap(),
+        b"new-main"
+    );
+    // Publisher commits and releases the lock.
+    std::fs::remove_file(live_dir.join(CDR_PUBLISH_TXN_FILE)).unwrap();
+    drop(lock);
+    assert!(!handle.join().unwrap());
+    assert_eq!(
+        std::fs::read(live_dir.join(main_name)).unwrap(),
+        b"new-main"
+    );
+    assert!(!mirror_dir.exists());
+
+    // 2. Legacy `.cdr-backup-*` without journal: refuse to delete the only backup of an old crash!
+    let legacy_dir = tmp_dir.join("legacy");
+    let legacy_bak = legacy_dir.join(".cdr-backup-old");
+    std::fs::create_dir_all(&legacy_bak).unwrap();
+    std::fs::write(legacy_bak.join(main_name), b"only-old-copy").unwrap();
+    let err_legacy = recover_incomplete_checkpoint_publish(&legacy_dir).unwrap_err();
+    assert!(format!("{err_legacy:#}").contains("legacy interrupted checkpoint backup"));
+    assert_eq!(
+        std::fs::read(legacy_bak.join(main_name)).unwrap(),
+        b"only-old-copy"
+    );
+
+    // 3. Path traversal in journal (`../escape.txt` or bad `backup_dir` prefix): reject untouched!
+    let trav_dir = tmp_dir.join("trav");
+    let trav_mirror = trav_dir.join(format!("{CDR_PUBLISH_MIRROR_PREFIX}t"));
+    std::fs::create_dir_all(&trav_mirror).unwrap();
+    let outside_file = tmp_dir.join("escape.txt");
+    std::fs::write(&outside_file, b"keep-outside").unwrap();
+    let bad_txn = CdrPublishTxn {
+        backup_dir: format!("{CDR_PUBLISH_MIRROR_PREFIX}t"),
+        backed_up_files: Vec::new(),
+        published_files: vec!["../escape.txt".to_owned()],
+    };
+    std::fs::write(
+        trav_dir.join(CDR_PUBLISH_TXN_FILE),
+        serde_json::to_vec(&bad_txn).unwrap(),
+    )
+    .unwrap();
+    let err_trav = recover_incomplete_checkpoint_publish(&trav_dir).unwrap_err();
+    assert!(format!("{err_trav:#}").contains("must be a single path component"));
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"keep-outside");
+
+    let bad_prefix_txn = CdrPublishTxn {
+        backup_dir: ".cdr-backup-forged".to_owned(),
+        backed_up_files: Vec::new(),
+        published_files: Vec::new(),
+    };
+    std::fs::write(
+        trav_dir.join(CDR_PUBLISH_TXN_FILE),
+        serde_json::to_vec(&bad_prefix_txn).unwrap(),
+    )
+    .unwrap();
+    let err_prefix = recover_incomplete_checkpoint_publish(&trav_dir).unwrap_err();
+    assert!(format!("{err_prefix:#}").contains("unexpected prefix"));
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

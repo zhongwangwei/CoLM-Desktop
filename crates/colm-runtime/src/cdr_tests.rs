@@ -3930,7 +3930,26 @@ fn cdr_restore_window_clears_stale_river_state_when_resuming_without_river_cdr()
         .expect("mid-window snapshot must exist");
     assert_eq!(open_snap.riv_steps, 1);
 
-    // Segment 2: resume with river CDR DISABLED (initial_river = None, step river = None).
+    // Segment 2a: resuming mid-window (`riv_steps == 1`) with river CDR disabled MUST fail rather
+    //             than silently discarding already-recorded river fluxes.
+    let mut acc_mid = CdrHistoryAccumulator::new_with_records(
+        dir.clone(),
+        "demo".to_owned(),
+        records.clone(),
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    let mid_err = acc_mid.restore_window(open_snap.clone()).unwrap_err();
+    assert!(
+        format!("{mid_err:#}").contains("mid-history-window"),
+        "expected mid-window rejection, got: {mid_err:#}"
+    );
+
+    // Segment 2b: at a clean window boundary (`riv_steps == 0`), residual river baseline/cell
+    //             fields in the snapshot are cleared safely and output omits river variables.
+    let mut boundary_snap = open_snap;
+    boundary_snap.riv_steps = 0;
     let mut acc2 = CdrHistoryAccumulator::new_with_records(
         dir.clone(),
         "demo".to_owned(),
@@ -3939,7 +3958,7 @@ fn cdr_restore_window_clears_stale_river_state_when_resuming_without_river_cdr()
         false,
         None,
     );
-    acc2.restore_window(open_snap).unwrap();
+    acc2.restore_window(boundary_snap).unwrap();
     let written = acc2
         .push_snapshots(t_full_end, 43_200.0, false, &snap, None)
         .unwrap()
