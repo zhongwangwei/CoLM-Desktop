@@ -38,11 +38,10 @@ jobs:
         with:
           submodules: true
 
-      # MINGW64 而不是 UCRT64：netcdf-fortran 在 mingw64 仓库里更成熟，
-      # 而本轮只想回答「能不能编出来」，不想同时引入一个新的运行时。
+      # 使用 UCRT64：MSYS2 已废弃 MINGW64，并从 mingw64 仓库移除了 netcdf-fortran/lapack/msmpi。
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           # libgomp：内核用 -fopenmp 链它，MSYS2 的 GCC 16.2.0-4 把它拆成单独的包，不再随 gcc 装上
           # （2026-10-05 发布在 `cannot find -lgomp` 上失败）。折叠块里不能写注释，所以写在这里。
@@ -50,13 +49,13 @@ jobs:
             git
             make
             python
-            mingw-w64-x86_64-gcc-fortran
-            mingw-w64-x86_64-libgomp
-            mingw-w64-x86_64-gdb
-            mingw-w64-x86_64-netcdf-fortran
-            mingw-w64-x86_64-lapack
-            mingw-w64-x86_64-msmpi
-            mingw-w64-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-gcc-fortran
+            mingw-w64-ucrt-x86_64-libgomp
+            mingw-w64-ucrt-x86_64-gdb
+            mingw-w64-ucrt-x86_64-netcdf-fortran
+            mingw-w64-ucrt-x86_64-lapack
+            mingw-w64-ucrt-x86_64-msmpi
+            mingw-w64-ucrt-x86_64-ntldd
 
       - name: What the toolchain actually is
         shell: msys2 {0}
@@ -70,7 +69,7 @@ jobs:
           # `include 'mpif.h'` 在 `#ifndef USEMPI` **之外** —— 所以头文件
           # 必须存在，哪怕一个 MPI 符号都不会被用到。macOS 与 Linux 上
           # 恰好都装着 MPI，所以这件事从没暴露过。
-          ls -la /mingw64/include/mpif.h || echo "no mpif.h — that is the blocker"
+          ls -la "${MSYSTEM_PREFIX:-/ucrt64}/include/mpif.h" || echo "no mpif.h — that is the blocker"
 
       - name: Kernel filesystem paths are literal
         shell: msys2 {0}
@@ -114,21 +113,22 @@ jobs:
       - name: Which MSYS2 DLLs does the kernel need
         shell: msys2 {0}
         run: |
+          MSYS_PREFIX="${MSYSTEM_PREFIX:-/ucrt64}"
           for p in mksrfdata mkinidata colm; do
             echo "=== $p.exe ==="
-            ldd "kernels/default/$p.exe" | grep -i mingw64 || echo "  (none from /mingw64)"
+            ldd "kernels/default/$p.exe" | grep -iE 'ucrt64|mingw64' || echo "  (none from $MSYS_PREFIX)"
           done
           echo "=== 去重后的清单 ==="
           # 写进文件，下一步（PowerShell）要按它把 DLL 摆到二进制旁边。
           # 2026-10-23：MSYS2 的 netcdf 4.10.1 带上了 S3（aws-sdk-cpp、curl、ngtcp2……），依赖树深到
           # MSYS2 的 `ldd` 列不全（mksrfdata 列到 libssh2 就停了，它要的 libcrypto 不在清单里），
           # 34 个 DLL 摆好仍是 STATUS_DLL_NOT_FOUND。`ntldd -R` 静态地递归读 PE 导入表，不靠真的
-          # 加载；两者取并集，只留 /mingw64/bin 里真有的文件。
+          # 加载；两者取并集，只留 $MSYS_PREFIX/bin 里真有的文件。
           for p in mksrfdata mkinidata colm; do
             ldd "kernels/default/$p.exe"
             ntldd -R "kernels/default/$p.exe"
           done | grep -io '[^ \\/]*\.dll' | sort -fu | while read -r name; do
-            if [ -f "/mingw64/bin/$name" ]; then echo "/mingw64/bin/$name"; fi
+            if [ -f "$MSYS_PREFIX/bin/$name" ]; then echo "$MSYS_PREFIX/bin/$name"; fi
           done | sort -fu | tee dlls.txt
           echo "共 $(wc -l < dlls.txt) 个"
           # **在这里就把它们拷出来**，而不是让下一步（PowerShell）去翻译路径。
@@ -284,6 +284,7 @@ jobs:
         if: failure()
         shell: msys2 {0}
         run: |
+          [ -d probe-case ] || { echo "probe-case does not exist (failed before end-to-end step); skipping GDB"; exit 0; }
           cd probe-case
           gdb --batch \
             -ex 'set pagination off' \

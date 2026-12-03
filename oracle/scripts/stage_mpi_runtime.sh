@@ -24,7 +24,7 @@ import hashlib, json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 for manifest in root.glob('*/manifest.json'):
     data = json.loads(manifest.read_text())
-    suffix = '.exe' if str(data.get('platform', '')).startswith(('MINGW', 'MSYS')) else '.x'
+    suffix = '.exe' if str(data.get('platform', '')).startswith(('MINGW', 'MSYS', 'UCRT64')) else '.x'
     hashes = {}
     for prog in ('mksrfdata', 'mkinidata', 'colm'):
         path = manifest.parent / f'{prog}{suffix}'
@@ -184,10 +184,11 @@ case "$(uname -s)" in
     done < <(find "$KERNELS" -type f)
     ;;
 
-  MINGW*|MSYS*)
+  MINGW*|MSYS*|UCRT64*)
+    msys_prefix="${MSYSTEM_PREFIX:-/ucrt64}"
     launcher=$(command -v mpiexec.exe || command -v mpiexec || true)
     if test -z "$launcher"; then
-      for candidate in "/c/Program Files/Microsoft MPI/Bin/mpiexec.exe" /mingw64/bin/mpiexec.exe; do
+      for candidate in "/c/Program Files/Microsoft MPI/Bin/mpiexec.exe" "$msys_prefix/bin/mpiexec.exe" /ucrt64/bin/mpiexec.exe /mingw64/bin/mpiexec.exe; do
         if test -f "$candidate"; then launcher=$candidate; break; fi
       done
     fi
@@ -196,11 +197,11 @@ case "$(uname -s)" in
     daemon=$(command -v smpd.exe || true)
     test -n "$daemon" || daemon="$(dirname "$launcher")/smpd.exe"
     test -z "$daemon" || copy_file "$daemon" "$RUNTIME/bin/smpd.exe"
-    for dll in /mingw64/bin/msmpi.dll /c/Windows/System32/msmpi.dll; do
+    for dll in "$msys_prefix/bin/msmpi.dll" /ucrt64/bin/msmpi.dll /mingw64/bin/msmpi.dll /c/Windows/System32/msmpi.dll; do
       test ! -f "$dll" || copy_file "$dll" "$RUNTIME/bin/msmpi.dll"
     done
     for file in "$RUNTIME/bin"/*.exe; do
-      ldd "$file" | awk 'tolower($0) ~ /\/mingw64\/bin\/.*\.dll/ {print $3}' | while read -r dll; do
+      ldd "$file" | awk 'tolower($0) ~ /\/(ucrt64|mingw64)\/bin\/.*\.dll/ {print $3}' | while read -r dll; do
         copy_file "$dll" "$RUNTIME/bin/$(basename "$dll")"
       done
     done

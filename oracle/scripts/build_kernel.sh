@@ -88,7 +88,7 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64|Darwin-x86_64)
                  MAKEOPTS=Makeoptions.Mac-arm ;;
   Linux-*)       MAKEOPTS=Makeoptions.github  ;;
-  MINGW64_NT-*|MSYS_NT-*)
+  MINGW64_NT-*|MSYS_NT-*|UCRT64_NT-*)
                  MAKEOPTS=Makeoptions.msys2
                  OWN_MAKEOPTS="$REPO_ROOT/oracle/scripts/makeoptions/Makeoptions.msys2" ;;
   *) echo "unsupported host; add a Makeoptions preset" >&2; exit 2 ;;
@@ -394,7 +394,7 @@ fi
 # 名字的唯一真相在 `colm_kernel::program_file()`；这里必须与它一致，
 # 否则 `Kernel::open` 会去校验一个不存在的文件。
 case "$(uname -s)" in
-  MINGW*|MSYS*)
+  MINGW*|MSYS*|UCRT64*)
     for p in mksrfdata mkinidata colm; do mv "$DEST/$p.x" "$DEST/$p.exe"; done
     # 剥离生产 `.exe` 里来自上游静态库或编译产物的调试段（在计算 manifest sha256 之前），
     # 减小安装包体积与 Windows 杀毒实时扫描开销。仅在 Windows MinGW 下执行：macOS BSD strip 不支持 --strip-debug。

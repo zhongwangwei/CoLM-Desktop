@@ -73,7 +73,7 @@ def current(directory, preset, fingerprint, platform):
             return False
         if ('CROP' in macros) != ('crop' in preset) or ('HYPERSPECTRAL' in macros) != preset.endswith('-hyper'):
             return False
-        suffix = '.exe' if platform.startswith(('MINGW', 'MSYS')) else '.x'
+        suffix = '.exe' if platform.startswith(('MINGW', 'MSYS', 'UCRT64')) else '.x'
         return all(os.access(directory / (name + suffix), os.X_OK)
                    and hashlib.sha256((directory / (name + suffix)).read_bytes()).hexdigest()
                    == manifest['sha256'][name] for name in PROGRAMS)
@@ -123,7 +123,7 @@ def main():
     subprocess.run(['bash', str(ROOT / 'oracle/scripts/stage_mpi_runtime.sh'), str(ROOT / 'kernels')],
                    cwd=ROOT, check=True)
     runtime = ROOT / 'kernels/_runtime'
-    launcher = runtime / 'bin' / ('mpiexec.exe' if platform.startswith(('MINGW', 'MSYS')) else 'mpiexec')
+    launcher = runtime / 'bin' / ('mpiexec.exe' if platform.startswith(('MINGW', 'MSYS', 'UCRT64')) else 'mpiexec')
     if not os.access(launcher, os.X_OK):
         raise SystemExit('bundled MPI launcher is missing or not executable')
     environment = os.environ.copy()

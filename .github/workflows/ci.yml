@@ -130,7 +130,7 @@ jobs:
         shell: bash
         working-directory: gui
         run: |
-          npm ci
+          npm ci --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 || npm ci --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000
           npm run format:check
           npm run lint
           npm test
@@ -309,7 +309,7 @@ jobs:
         shell: bash
         working-directory: gui
         run: |
-          npm ci
+          npm ci --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 || npm ci --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000
           npm run format:check
           npm run lint
           npm test

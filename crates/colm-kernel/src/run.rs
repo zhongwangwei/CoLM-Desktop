@@ -348,7 +348,8 @@ fn run_stage_streaming_with_command(
             // 成功标记是每个 CoLM 程序的最后一行，且文件都已关闭；此时终止
             // 进程只跳过坏掉的 DLL 析构，后面的错误标记与产物检查仍会执行。
             // ponytail: remove when MSYS2's netCDF no longer links the hanging AWS cleanup.
-            if kernel.manifest.platform.starts_with("MINGW")
+            if (kernel.manifest.platform.starts_with("MINGW")
+                || kernel.manifest.platform.starts_with("UCRT64"))
                 && line.contains(stage.success_marker())
                 && child
                     .try_wait()

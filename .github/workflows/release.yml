@@ -162,7 +162,7 @@ jobs:
         shell: bash
         working-directory: gui
         run: |
-          npm ci
+          npm ci --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 || npm ci --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000
           npm run lint
           npm test
           npm run build
@@ -199,19 +199,19 @@ jobs:
       - uses: msys2/setup-msys2@v2
         if: runner.os == 'Windows'
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           path-type: inherit
           update: true
           # libgomp：内核用 -fopenmp 链它，MSYS2 的 GCC 16.2.0-4 把它拆成单独的包，不再随 gcc 装上
           # （2026-10-05 发布在 `cannot find -lgomp` 上失败）。折叠块里不能写注释，所以写在这里。
           install: >-
             git make python
-            mingw-w64-x86_64-gcc-fortran
-            mingw-w64-x86_64-libgomp
-            mingw-w64-x86_64-netcdf-fortran
-            mingw-w64-x86_64-lapack
-            mingw-w64-x86_64-msmpi
-            mingw-w64-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-gcc-fortran
+            mingw-w64-ucrt-x86_64-libgomp
+            mingw-w64-ucrt-x86_64-netcdf-fortran
+            mingw-w64-ucrt-x86_64-lapack
+            mingw-w64-ucrt-x86_64-msmpi
+            mingw-w64-ucrt-x86_64-ntldd
 
       - name: Microsoft MPI launcher (Windows)
         if: runner.os == 'Windows'
@@ -249,8 +249,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
-          { uname -sm; gfortran --version | sed -n 1p; nf-config --version 2>/dev/null || true
-            pacman -Q mingw-w64-x86_64-msmpi 2>/dev/null || true; } > .kernel-toolchain
+          { echo "MSYSTEM=${MSYSTEM:-}"; uname -sm; gfortran --version | sed -n 1p; nf-config --version 2>/dev/null || true
+            pacman -Q mingw-w64-ucrt-x86_64-msmpi 2>/dev/null || true; } > .kernel-toolchain
           cat .kernel-toolchain
 
       - name: Restore release kernels
@@ -283,12 +283,13 @@ jobs:
           # 拷进内核目录的那份改了名，因为 `PATHEXT` 不含 `.x`。
           # 清单用 ldd 加 `ntldd -R` 的并集：netcdf 4.10.1 起依赖树深到 ldd 列不全
           # （见 windows-kernel.yml 同一步的说明）。
+          MSYS_PREFIX="${MSYSTEM_PREFIX:-/ucrt64}"
           for d in kernels/*/; do
             for x in "$d"*.exe; do
               ldd "$x"
               ntldd -R "$x"
             done | grep -io '[^ \\/]*\.dll' | sort -fu | while read -r name; do
-              if [ -f "/mingw64/bin/$name" ]; then cp -n "/mingw64/bin/$name" "$d"; fi
+              if [ -f "$MSYS_PREFIX/bin/$name" ]; then cp -n "$MSYS_PREFIX/bin/$name" "$d"; fi
             done
             echo "$d: $(ls "$d"*.dll | wc -l) DLLs"
           done
