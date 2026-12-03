@@ -46719,3 +46719,29 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 - `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
 - `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。
+
+---
+
+### 第九轮复审 4 项 P1 修复与全量复验（共享读锁跨读取周期、备份成员全检与非破坏性还原、只读重启目录兼容、拒绝新旧历史混算）
+
+1. **启动读取全程持有 `CheckpointReadGuard` 共享锁，防止跨代混读并支持只读重启目录**（[file_lock.rs](crates/colm-case/src/file_lock.rs)、[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：
+   - `colm_case::file_lock` 新增共享读锁 `shared` 与只读文件共享锁 `shared_readonly`。
+   - 单点与空间启动读取路径通过 `prepare_restart_dir_for_read` 返回 `CheckpointReadGuard`，当目录存在未完成事务/镜像时先升至排他锁恢复再重获 `LOCK_SH`，并将该共享锁持续持有至全部主重启、分块、河道重启、CDR 旁车及开放历史窗口侧车读取完毕、启动模拟循环之前，彻底阻塞并发发布介入。
+   - 若启动重启目录为只读挂载/`0o555` 权限，当目录无 `.cdr-publish-txn.json`/`.cdr-publish-txn.tmp`/`.cdr-backup-*` 且只读持有 `.cdr-publish.lock`（或锁文件不存在）时直接放行只读续跑；若只读目录内存在未完成事务或旧版备份则显式报错拒绝读取。
+2. **恢复预检全部备份成员齐全并经临时文件非破坏性还原**（[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：
+   - `recover_incomplete_checkpoint_publish_locked` 在清理或覆写任何文件前，先强制确认非空的 `backed_up_files` 对应的 `.cdr-mirror-*` 目录及其中每一份普通非符号链接备份文件均真实存在（缺一即报错且完整保留 `.cdr-publish-txn.json` 与已有备份），再通过 `.cdr-restore-tmp-*` 硬链接/拷贝并原子重命名还原，全部成功后再删除日志与镜像目录。
+3. **拒绝同一算例混用缺窗口旧格式与带窗口新格式历史文件**（[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：
+   - `build_single_summary` 不再对混合记录做启发式标签偏移反推，若同一算例同时存在缺 `CDR_WINDOW_START_SECONDS`/`CDR_WINDOW_END_SECONDS` 的旧记录和带完整窗口边界的新记录直接显式报错拒算（纯旧格式与纯新格式各自按严格不重叠规则正常核算）。
+
+**第九轮全量实测验证（全部通过，0 警告 / 0 失败）**：
+- `cargo fmt --all --check` & `(cd gui/src-tauri && cargo fmt --all --check)`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 错误、0 工作区警告。
+- `cargo test -p colm-case -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-case` lib：`88 passed; 0 failed`（含 `shared_locks_allow_concurrent_readers_and_block_writers`）。
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`（`drift_co2` 1、`drift_landcover` 1）。
+  - `colm-model` lib：`62 passed; 0 failed`。
+  - `colm-runtime` lib：`296 passed; 0 failed; 2 ignored`；`colm-rs` bin：`15 passed; 0 failed`（含 `cdr_read_guard_blocks_concurrent_publish_and_supports_readonly_dirs_while_missing_backup_fails`）。
+  - `colm-cli`：`929 passed; 0 failed; 1 ignored`（`engine_pack` 1、`remote_operator_stop` 1、`ssh_auth` 2、`study_cli_tuning` 24，含 `cdr_summary_rejects_mixed_legacy_and_windowed_history_formats`）。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。

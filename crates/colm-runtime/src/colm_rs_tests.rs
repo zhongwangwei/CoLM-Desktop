@@ -1075,3 +1075,118 @@ fn cdr_recover_respects_publish_lock_preserves_legacy_backups_and_rejects_path_t
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn cdr_read_guard_blocks_concurrent_publish_and_supports_readonly_dirs_while_missing_backup_fails()
+{
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_read_guard_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    // 1. Holding CheckpointReadGuard across startup reads blocks concurrent publish until released,
+    //    preventing mixed-generation reads.
+    let gen_dir = tmp_dir.join("gen_final");
+    let stage_dir = tmp_dir.join("gen_stage");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    std::fs::create_dir_all(&stage_dir).unwrap();
+    let main_name = "case_restart_2020-01-02_lc2020_b0.nc";
+    let sidecar_name = "case_cdr_restart_2020-01-02_lc2020_b0.nc";
+    std::fs::write(gen_dir.join(main_name), b"gen1-main").unwrap();
+    std::fs::write(gen_dir.join(sidecar_name), b"gen1-sidecar").unwrap();
+    std::fs::write(stage_dir.join(main_name), b"gen2-main").unwrap();
+    std::fs::write(stage_dir.join(sidecar_name), b"gen2-sidecar").unwrap();
+
+    let guard = prepare_restart_dir_for_read(&gen_dir).unwrap();
+    let published = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let published_bg = published.clone();
+    let stage_bg = stage_dir.clone();
+    let gen_bg = gen_dir.clone();
+    let staged_main_bg = stage_dir.join(main_name);
+    let handle = std::thread::spawn(move || {
+        publish_staged_checkpoint_dir(&stage_bg, &gen_bg, &[staged_main_bg], &[]).unwrap();
+        published_bg.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!(
+        !published.load(std::sync::atomic::Ordering::SeqCst),
+        "publish must block while reader holds CheckpointReadGuard"
+    );
+    assert_eq!(
+        std::fs::read(gen_dir.join(main_name)).unwrap(),
+        b"gen1-main"
+    );
+    assert_eq!(
+        std::fs::read(gen_dir.join(sidecar_name)).unwrap(),
+        b"gen1-sidecar"
+    );
+    drop(guard);
+    handle.join().unwrap();
+    assert!(published.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(
+        std::fs::read(gen_dir.join(main_name)).unwrap(),
+        b"gen2-main"
+    );
+    assert_eq!(
+        std::fs::read(gen_dir.join(sidecar_name)).unwrap(),
+        b"gen2-sidecar"
+    );
+
+    // 2. Missing backup member inside mirror dir MUST fail recovery AND keep journal + remaining
+    //    backups intact instead of silently dropping the txn and reporting success.
+    let miss_dir = tmp_dir.join("missing_bak");
+    let miss_mirror = miss_dir.join(format!("{CDR_PUBLISH_MIRROR_PREFIX}miss"));
+    std::fs::create_dir_all(&miss_mirror).unwrap();
+    std::fs::write(miss_mirror.join(main_name), b"old-main-backup").unwrap();
+    std::fs::write(miss_dir.join(main_name), b"partial-main").unwrap();
+    let miss_txn = CdrPublishTxn {
+        backup_dir: format!("{CDR_PUBLISH_MIRROR_PREFIX}miss"),
+        backed_up_files: vec![main_name.to_owned(), sidecar_name.to_owned()],
+        published_files: vec![main_name.to_owned(), sidecar_name.to_owned()],
+    };
+    let miss_txn_path = miss_dir.join(CDR_PUBLISH_TXN_FILE);
+    std::fs::write(&miss_txn_path, serde_json::to_vec(&miss_txn).unwrap()).unwrap();
+    let err_miss = recover_incomplete_checkpoint_publish(&miss_dir).unwrap_err();
+    assert!(
+        format!("{err_miss:#}").contains("missing backup member"),
+        "expected missing backup error, got: {err_miss:#}"
+    );
+    assert!(
+        miss_txn_path.is_file(),
+        "txn journal must stay on disk when recovery fails"
+    );
+    assert_eq!(
+        std::fs::read(miss_mirror.join(main_name)).unwrap(),
+        b"old-main-backup"
+    );
+
+    // 3. Clean read-only restart directory (`0o555`) can resume without write permission, while a
+    //    read-only directory containing an incomplete txn is rejected clearly.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro_dir = tmp_dir.join("readonly_restart");
+        std::fs::create_dir_all(&ro_dir).unwrap();
+        std::fs::write(ro_dir.join(main_name), b"ro-main").unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_guard = prepare_restart_dir_for_read(&ro_dir).unwrap();
+        drop(ro_guard);
+
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            ro_dir.join(CDR_PUBLISH_TXN_FILE),
+            serde_json::to_vec(&miss_txn).unwrap(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_dirty_err = match prepare_restart_dir_for_read(&ro_dir) {
+            Ok(_) => panic!("expected read-only dirty restart dir to fail"),
+            Err(err) => err,
+        };
+        assert!(
+            format!("{ro_dirty_err:#}").contains("read-only restart directory"),
+            "got: {ro_dirty_err:#}"
+        );
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

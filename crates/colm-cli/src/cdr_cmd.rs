@@ -3078,39 +3078,28 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
         return Ok(empty_single_summary());
     }
 
-    // CoLM legacy `time` labels (`minutes since 1900`) are shifted backward from the true window
-    // end by a fixed cadence offset (`colm-hist::schedule::label_shift_minutes`), whereas
-    // `CDR_WINDOW_START_SECONDS` / `CDR_WINDOW_END_SECONDS` are already in unshifted seconds since
-    // 1900-01-01 00:00:00. Normalize everything to 1900-epoch seconds before sorting and checking.
-    let legacy_max_shift_s = |dt: f64| -> f64 {
-        if dt < 3_599.0 {
-            0.0
-        } else if dt <= 3_601.0 {
-            1_800.0
-        } else if dt <= 86_401.0 {
-            43_200.0
-        } else if dt <= 31.0 * 86_400.0 + 1.0 {
-            1_296_000.0
-        } else {
-            15_768_000.0
-        }
-    };
+    let has_windowed = rows
+        .iter()
+        .any(|r| is_valid(r.win_start_raw) && is_valid(r.win_end_raw));
+    let has_legacy = rows
+        .iter()
+        .any(|r| !is_valid(r.win_start_raw) || !is_valid(r.win_end_raw));
+    ensure!(
+        !(has_windowed && has_legacy),
+        "CDR history mixes legacy records (missing CDR_WINDOW_START_SECONDS/CDR_WINDOW_END_SECONDS) with windowed records; refusing to order or integrate ambiguous mixed-format history"
+    );
 
     let row_sort_key = |r: &HistoryRecordRow| -> (f64, f64, f64) {
-        let has_win = is_valid(r.win_start_raw) && is_valid(r.win_end_raw);
-        let start_1900 = if has_win {
-            r.win_start_raw
-        } else if is_valid(r.interval_raw) && r.interval_raw > 0.0 {
-            r.time_s_1900 + legacy_max_shift_s(r.interval_raw) - r.interval_raw
+        if has_windowed {
+            (r.win_start_raw, r.win_end_raw, r.time_s_1900)
         } else {
-            r.time_s_1900
-        };
-        let end_1900 = if has_win {
-            r.win_end_raw
-        } else {
-            r.time_s_1900
-        };
-        (start_1900, end_1900, r.time_s_1900)
+            let start_1900 = if is_valid(r.interval_raw) && r.interval_raw > 0.0 {
+                r.time_s_1900 - r.interval_raw
+            } else {
+                r.time_s_1900
+            };
+            (start_1900, r.time_s_1900, r.time_s_1900)
+        }
     };
     rows.sort_by(|a, b| {
         let ka = row_sort_key(a);
@@ -3127,7 +3116,7 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
         let recorded = rows[i].interval_raw;
         if is_valid(recorded) && recorded > 0.0 {
             step_dt[i] = recorded;
-        } else if is_valid(rows[i].win_start_raw) && is_valid(rows[i].win_end_raw) {
+        } else if has_windowed {
             step_dt[i] = (rows[i].win_end_raw - rows[i].win_start_raw).max(1.0e-6);
         } else if rows.len() >= 2 {
             step_dt[i] = if i == 0 {
@@ -3142,98 +3131,39 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
 
     let tol = 1.0e-3;
     for i in 0..rows.len() {
-        let s_opt = is_valid(rows[i].win_start_raw).then_some(rows[i].win_start_raw);
-        let e_opt = is_valid(rows[i].win_end_raw).then_some(rows[i].win_end_raw);
-        if let (Some(s), Some(e)) = (s_opt, e_opt) {
+        if has_windowed {
+            let s = rows[i].win_start_raw;
+            let e = rows[i].win_end_raw;
             ensure!(
                 e > s,
                 "CDR history record {i} has non-positive accumulation window [{s}, {e}]"
             );
-        }
-        if i > 0 {
-            let prev_s_opt =
-                is_valid(rows[i - 1].win_start_raw).then_some(rows[i - 1].win_start_raw);
-            let prev_e_opt = is_valid(rows[i - 1].win_end_raw).then_some(rows[i - 1].win_end_raw);
-            match ((prev_s_opt, prev_e_opt), (s_opt, e_opt)) {
-                ((Some(_), Some(prev_e)), (Some(cur_s), Some(_))) => {
-                    ensure!(
-                        cur_s >= prev_e - tol,
-                        "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
-                        i,
-                        cur_s,
-                        prev_e
-                    );
-                }
-                ((None, None), (None, None)) => {
-                    ensure!(
-                        rows[i].time_s_1900 > rows[i - 1].time_s_1900,
-                        "CDR history contains duplicate or out-of-order timestamp ({} <= {}); remove stale/overlapping _cdr_hist_*.nc records",
-                        rows[i].time_unix,
-                        rows[i - 1].time_unix
-                    );
-                    let cur_start_s = rows[i].time_s_1900 - step_dt[i];
-                    let prev_end_s = rows[i - 1].time_s_1900;
-                    ensure!(
-                        cur_start_s >= prev_end_s - tol,
-                        "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
-                        i,
-                        cur_start_s,
-                        prev_end_s
-                    );
-                }
-                ((None, None), (Some(cur_s), Some(cur_e))) => {
-                    ensure!(
-                        rows[i].time_s_1900 > rows[i - 1].time_s_1900,
-                        "CDR history contains duplicate or out-of-order timestamp ({} <= {}); remove stale/overlapping _cdr_hist_*.nc records",
-                        rows[i].time_unix,
-                        rows[i - 1].time_unix
-                    );
-                    let shift = if (step_dt[i - 1] - step_dt[i]).abs() <= 1.0 {
-                        (cur_e - rows[i].time_s_1900).clamp(0.0, legacy_max_shift_s(step_dt[i - 1]))
-                    } else if (cur_e - rows[i].time_s_1900).abs() <= 1.0 && step_dt[i] >= 3_600.0 {
-                        0.0
-                    } else {
-                        legacy_max_shift_s(step_dt[i - 1])
-                    };
-                    let prev_est_end = rows[i - 1].time_s_1900 + shift;
-                    ensure!(
-                        cur_s >= prev_est_end - tol,
-                        "CDR history contains overlapping mixed legacy/windowed intervals (record {} starts at {} before previous legacy record ended at {}); refusing to double-count carbon ledger",
-                        i,
-                        cur_s,
-                        prev_est_end
-                    );
-                }
-                ((Some(_), Some(prev_e)), (None, None)) => {
-                    ensure!(
-                        rows[i].time_s_1900 > prev_e - tol,
-                        "CDR history contains overlapping mixed windowed/legacy intervals (legacy record {} at {} falls inside previous window ending at {}); remove stale/overlapping _cdr_hist_*.nc records",
-                        i,
-                        rows[i].time_s_1900,
-                        prev_e
-                    );
-                    let shift = if (step_dt[i - 1] - step_dt[i]).abs() <= 1.0 {
-                        (prev_e - rows[i - 1].time_s_1900).clamp(0.0, step_dt[i])
-                    } else if (prev_e - rows[i - 1].time_s_1900).abs() <= 1.0
-                        && step_dt[i - 1] >= 3_600.0
-                    {
-                        0.0
-                    } else {
-                        legacy_max_shift_s(step_dt[i])
-                    };
-                    let cur_est_start = rows[i].time_s_1900 + shift - step_dt[i];
-                    ensure!(
-                        cur_est_start >= prev_e - tol,
-                        "CDR history contains overlapping mixed windowed/legacy intervals (legacy record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
-                        i,
-                        cur_est_start,
-                        prev_e
-                    );
-                }
-                _ => {
-                    bail!("CDR history record has inconsistent window metadata");
-                }
+            if i > 0 {
+                let prev_e = rows[i - 1].win_end_raw;
+                ensure!(
+                    s >= prev_e - tol,
+                    "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
+                    i,
+                    s,
+                    prev_e
+                );
             }
+        } else if i > 0 {
+            ensure!(
+                rows[i].time_s_1900 > rows[i - 1].time_s_1900,
+                "CDR history contains duplicate or out-of-order timestamp ({} <= {}); remove stale/overlapping _cdr_hist_*.nc records",
+                rows[i].time_unix,
+                rows[i - 1].time_unix
+            );
+            let cur_start_s = rows[i].time_s_1900 - step_dt[i];
+            let prev_end_s = rows[i - 1].time_s_1900;
+            ensure!(
+                cur_start_s >= prev_end_s - tol,
+                "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
+                i,
+                cur_start_s,
+                prev_end_s
+            );
         }
     }
 
@@ -4961,7 +4891,7 @@ mod tests {
     }
 
     #[test]
-    fn cdr_summary_handles_mixed_legacy_and_windowed_history_and_rejects_overlap() {
+    fn cdr_summary_rejects_mixed_legacy_and_windowed_history_formats() {
         let tmp = std::env::temp_dir().join(format!("colm_cdr_mixed_epoch_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
 
@@ -5028,7 +4958,7 @@ mod tests {
         let jan1_00_s = f64::from(jan1_00_min) * 60.0;
         let day_s = 86_400.0;
 
-        // 1. Legacy Day 1 (shifted label at Jan 1 12:00, no CDR_WINDOW_*) + New Day 2 (1900-s).
+        // 1. Legacy file + windowed file -> refused cleanly rather than guessing label shifts.
         let mix_fwd = tmp.join("mix_fwd");
         write_hist_file(
             &mix_fwd,
@@ -5044,58 +4974,48 @@ mod tests {
                 Some((jan1_00_s + day_s, jan1_00_s + 2.0 * day_s)),
             )],
         );
-        let fwd_res = build_single_summary(&mix_fwd).unwrap();
-        assert_eq!(fwd_res.time_unix.len(), 2);
-        assert!(fwd_res.time_unix[0] < fwd_res.time_unix[1]);
+        let fwd_err = build_summary_json(&mix_fwd).unwrap_err();
         assert!(
-            (fwd_res.json["kpis"]["dissolved_rock_t_ha"]
-                .as_f64()
-                .unwrap()
-                - 1.0e-7 * 10.0 * 2.0 * day_s)
-                .abs()
-                < 1.0e-9
+            format!("{fwd_err:#}").contains("mixes legacy records"),
+            "got: {fwd_err:#}"
         );
 
-        // 2. Reverse order: New Day 1 + Legacy Day 2 (previously misordered due to 1900 vs 1970 epoch mismatch!).
+        // 2. Windowed file + legacy 7200s TIMESTEP file (overlapping) -> ALSO refused cleanly!
         let mix_rev = tmp.join("mix_rev");
         write_hist_file(
             &mix_rev,
             "demo_cdr_hist_2020-01-01.nc",
             &[(
-                jan1_00_min + 720,
-                day_s,
-                Some((jan1_00_s, jan1_00_s + day_s)),
+                jan1_00_min + 30,
+                3600.0,
+                Some((jan1_00_s, jan1_00_s + 3600.0)),
             )],
         );
         write_hist_file(
             &mix_rev,
+            "demo_cdr_hist_2020-01-01b.nc",
+            &[(jan1_00_min + 120, 7200.0, None)],
+        );
+        let rev_err = build_summary_json(&mix_rev).unwrap_err();
+        assert!(
+            format!("{rev_err:#}").contains("mixes legacy records"),
+            "got: {rev_err:#}"
+        );
+
+        // 3. Pure legacy multi-file history still works normally.
+        let pure_legacy = tmp.join("pure_legacy");
+        write_hist_file(
+            &pure_legacy,
+            "demo_cdr_hist_2020-01-01.nc",
+            &[(jan1_00_min + 720, day_s, None)],
+        );
+        write_hist_file(
+            &pure_legacy,
             "demo_cdr_hist_2020-01-02.nc",
             &[(jan1_00_min + 1440 + 720, day_s, None)],
         );
-        let rev_res = build_single_summary(&mix_rev).unwrap();
-        assert_eq!(rev_res.time_unix.len(), 2);
-        assert!(rev_res.time_unix[0] < rev_res.time_unix[1]);
-
-        // 3. Overlapping mixed records: Legacy Jan Monthly (31d, shifted +16d) + New Jan 20 Daily -> REJECTED!
-        let mix_overlap = tmp.join("mix_overlap");
-        let mon_s = 31.0 * day_s;
-        let jan20_s = jan1_00_s + 19.0 * day_s;
-        write_hist_file(
-            &mix_overlap,
-            "demo_cdr_hist_2020-01.nc",
-            &[(jan1_00_min + 16 * 1440, mon_s, None)],
-        );
-        write_hist_file(
-            &mix_overlap,
-            "demo_cdr_hist_2020-01-20.nc",
-            &[(
-                jan1_00_min + 19 * 1440 + 720,
-                day_s,
-                Some((jan20_s, jan20_s + day_s)),
-            )],
-        );
-        let err = build_summary_json(&mix_overlap).unwrap_err();
-        assert!(format!("{err:#}").contains("overlapping"), "got: {err:#}");
+        let leg_res = build_single_summary(&pure_legacy).unwrap();
+        assert_eq!(leg_res.time_unix.len(), 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

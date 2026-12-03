@@ -2,25 +2,49 @@
 use anyhow::{Context, Result};
 use std::path::Path;
 
+#[derive(Clone, Copy)]
+enum LockMode {
+    Exclusive,
+    Shared,
+}
+
 /// Blocks until exclusively locked; closing the returned file releases the lock, including on exit.
 pub fn exclusive(path: &Path) -> Result<std::fs::File> {
-    acquire(path, None)
+    acquire(path, None, LockMode::Exclusive, false)
 }
 
 /// Waits at most `timeout` for lock ownership; the file remains locked until closed.
 pub fn exclusive_timeout(path: &Path, timeout: std::time::Duration) -> Result<std::fs::File> {
-    acquire(path, Some(timeout))
+    acquire(path, Some(timeout), LockMode::Exclusive, false)
+}
+
+/// Blocks until a shared (read) lock is acquired, creating the lock file if needed.
+pub fn shared(path: &Path) -> Result<std::fs::File> {
+    acquire(path, None, LockMode::Shared, false)
+}
+
+/// Blocks until a shared (read) lock is acquired on an existing file opened read-only.
+pub fn shared_readonly(path: &Path) -> Result<std::fs::File> {
+    acquire(path, None, LockMode::Shared, true)
 }
 
 #[allow(unsafe_code)]
-fn acquire(path: &Path, timeout: Option<std::time::Duration>) -> Result<std::fs::File> {
+fn acquire(
+    path: &Path,
+    timeout: Option<std::time::Duration>,
+    mode: LockMode,
+    read_only: bool,
+) -> Result<std::fs::File> {
     let began = std::time::Instant::now();
     let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    options.read(true);
+    if !read_only {
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
     }
     let file = options.open(path).context("cannot open file lock")?;
     #[cfg(unix)]
@@ -29,8 +53,18 @@ fn acquire(path: &Path, timeout: Option<std::time::Duration>) -> Result<std::fs:
         extern "C" {
             fn flock(fd: std::ffi::c_int, operation: std::ffi::c_int) -> std::ffi::c_int;
         }
+        let op = match mode {
+            LockMode::Exclusive => 2,
+            LockMode::Shared => 1,
+        };
         loop {
-            if unsafe { flock(file.as_raw_fd(), if timeout.is_some() { 2 | 4 } else { 2 }) } == 0 {
+            if unsafe {
+                flock(
+                    file.as_raw_fd(),
+                    if timeout.is_some() { op | 4 } else { op },
+                )
+            } == 0
+            {
                 break;
             }
             let error = std::io::Error::last_os_error();
@@ -73,11 +107,19 @@ fn acquire(path: &Path, timeout: Option<std::time::Duration>) -> Result<std::fs:
             offset_high: 0,
             event: std::ptr::null_mut(),
         };
+        let lock_flags = match mode {
+            LockMode::Exclusive => 2,
+            LockMode::Shared => 0,
+        };
         loop {
             if unsafe {
                 LockFileEx(
                     file.as_raw_handle(),
-                    if timeout.is_some() { 2 | 1 } else { 2 },
+                    if timeout.is_some() {
+                        lock_flags | 1
+                    } else {
+                        lock_flags
+                    },
                     0,
                     u32::MAX,
                     u32::MAX,
@@ -247,5 +289,23 @@ mod tests {
         ] {
             std::fs::remove_file(file).unwrap();
         }
+    }
+
+    #[test]
+    fn shared_locks_allow_concurrent_readers_and_block_writers() {
+        let path = std::env::temp_dir().join(format!("colm-shared-lock-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let r1 = shared(&path).unwrap();
+        let r2 = shared_readonly(&path).unwrap();
+        let blocked = exclusive_timeout(&path, std::time::Duration::from_millis(50)).unwrap_err();
+        assert_eq!(
+            blocked.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        drop(r1);
+        drop(r2);
+        let w = exclusive_timeout(&path, std::time::Duration::ZERO).unwrap();
+        drop(w);
+        std::fs::remove_file(path).unwrap();
     }
 }
