@@ -1068,6 +1068,7 @@ pub struct CdrHistoryAccumulator {
     cur_ocean_ta_cum: f64,
     cur_ocean_cdr_cum: f64,
     provisional_record: Option<(String, i32)>,
+    river_enabled: bool,
     patch_lon_lat_deg: Option<Vec<(f64, f64)>>,
     river_xy: Option<Vec<(i32, i32)>>,
 }
@@ -1199,6 +1200,7 @@ impl CdrHistoryAccumulator {
             cur_ocean_ta_cum: 0.0,
             cur_ocean_cdr_cum: 0.0,
             provisional_record: None,
+            river_enabled: initial_river.is_some(),
             patch_lon_lat_deg: None,
             river_xy: None,
         };
@@ -1384,6 +1386,7 @@ impl CdrHistoryAccumulator {
         }
 
         if let Some(riv) = river {
+            self.river_enabled = true;
             if !self.riv_baseline_set {
                 self.init_river_baseline(riv);
             }
@@ -1594,19 +1597,37 @@ impl CdrHistoryAccumulator {
         self.net_soil_co2 = snap.net_soil_co2;
         self.leach_ta = snap.leach_ta;
         self.leach_dic = snap.leach_dic;
-        self.n_river_cells = snap.n_river_cells;
-        self.riv_steps = snap.riv_steps;
-        self.riv_ph = snap.riv_ph;
-        self.riv_omega_cal = snap.riv_omega_cal;
-        self.riv_baseline_set = snap.riv_baseline_set;
-        self.base_degas_cum = snap.base_degas_cum;
-        self.base_precip_cum = snap.base_precip_cum;
-        self.base_ocean_ta_cum = snap.base_ocean_ta_cum;
-        self.base_ocean_cdr_cum = snap.base_ocean_cdr_cum;
-        self.cur_degas_cum = snap.cur_degas_cum;
-        self.cur_precip_cum = snap.cur_precip_cum;
-        self.cur_ocean_ta_cum = snap.cur_ocean_ta_cum;
-        self.cur_ocean_cdr_cum = snap.cur_ocean_cdr_cum;
+        if self.river_enabled {
+            self.n_river_cells = snap.n_river_cells;
+            self.riv_steps = snap.riv_steps;
+            self.riv_ph = snap.riv_ph;
+            self.riv_omega_cal = snap.riv_omega_cal;
+            self.riv_baseline_set = snap.riv_baseline_set;
+            self.base_degas_cum = snap.base_degas_cum;
+            self.base_precip_cum = snap.base_precip_cum;
+            self.base_ocean_ta_cum = snap.base_ocean_ta_cum;
+            self.base_ocean_cdr_cum = snap.base_ocean_cdr_cum;
+            self.cur_degas_cum = snap.cur_degas_cum;
+            self.cur_precip_cum = snap.cur_precip_cum;
+            self.cur_ocean_ta_cum = snap.cur_ocean_ta_cum;
+            self.cur_ocean_cdr_cum = snap.cur_ocean_cdr_cum;
+        } else {
+            // River CDR is disabled on this resume; discard any river accumulator carried from the
+            // open checkpoint window so we do not emit stale river fluxes into subsequent history.
+            self.n_river_cells = 0;
+            self.riv_steps = 0;
+            self.riv_ph.clear();
+            self.riv_omega_cal.clear();
+            self.riv_baseline_set = false;
+            self.base_degas_cum = 0.0;
+            self.base_precip_cum = 0.0;
+            self.base_ocean_ta_cum = 0.0;
+            self.base_ocean_cdr_cum = 0.0;
+            self.cur_degas_cum = 0.0;
+            self.cur_precip_cum = 0.0;
+            self.cur_ocean_ta_cum = 0.0;
+            self.cur_ocean_cdr_cum = 0.0;
+        }
         self.provisional_record = snap.provisional_record;
         Ok(())
     }

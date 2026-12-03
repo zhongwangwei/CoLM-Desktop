@@ -697,13 +697,16 @@ if args[0] == 'new' and '--mode' in args and get('--mode') == 'urban':
         files['cdr.toml'] = '[cdr]\nenabled = false\n'
         self.run_action('publish', {'out': str(out), 'token': created['token'], 'files': files})
 
-        # 1. Pre-apply validation failure emits COLM_REMOTE_SYNC_UNCOMMITTED.
+        # 1. Pre-apply validation failure emits COLM_REMOTE_SYNC_UNCOMMITTED on final stderr line
+        #    (preserving it past SSH connection_hint's last-4-lines tail truncation).
         bad_payload = json.dumps({'cli': str(self.cli), 'action': 'sync', 'request': {'out': str(out), 'files': files, 'checks': [{'path': '/missing/input.nc', 'directory': False}]}})
         bad_sync = subprocess.run([sys.executable, str(SCRIPT), bad_payload], capture_output=True, text=True)
         self.assertNotEqual(bad_sync.returncode, 0)
-        self.assertIn('COLM_REMOTE_SYNC_UNCOMMITTED', bad_sync.stderr)
+        bad_lines = bad_sync.stderr.strip().splitlines()
+        self.assertTrue(bad_lines[-1].startswith('COLM_REMOTE_SYNC_UNCOMMITTED: '), bad_sync.stderr)
+        self.assertIn('COLM_REMOTE_SYNC_UNCOMMITTED', '\n'.join(bad_lines[-4:]))
 
-        # 2. Clean rollback after manifest replace error also emits COLM_REMOTE_SYNC_UNCOMMITTED.
+        # 2. Clean rollback after manifest replace error also emits COLM_REMOTE_SYNC_UNCOMMITTED on final stderr line.
         next_files = dict(files)
         next_files['cdr.toml'] = '[cdr]\nenabled = true\n'
         rb_sync = self.run_action_with_injected_replace_failure(
@@ -712,7 +715,20 @@ if args[0] == 'new' and '--mode' in args and get('--mode') == 'urban':
             '.colm-desktop-managed.json',
         )
         self.assertNotEqual(rb_sync.returncode, 0)
-        self.assertIn('COLM_REMOTE_SYNC_UNCOMMITTED', rb_sync.stderr)
+        rb_lines = rb_sync.stderr.strip().splitlines()
+        self.assertTrue(rb_lines[-1].startswith('COLM_REMOTE_SYNC_UNCOMMITTED: '), rb_sync.stderr)
+        self.assertIn('COLM_REMOTE_SYNC_UNCOMMITTED', '\n'.join(rb_lines[-4:]))
+
+        # 2b. Corrupted server identity on sync also emits COLM_REMOTE_SYNC_UNCOMMITTED without traceback tail.
+        owner_file = out / '.colm-desktop-server.json'
+        saved_owner = owner_file.read_text()
+        owner_file.write_text(json.dumps({'schema': 1, 'remote_directory': '/wrong/path'}))
+        id_payload = json.dumps({'cli': str(self.cli), 'action': 'sync', 'request': {'out': str(out), 'files': next_files}})
+        id_sync = subprocess.run([sys.executable, str(SCRIPT), id_payload], capture_output=True, text=True)
+        owner_file.write_text(saved_owner)
+        self.assertNotEqual(id_sync.returncode, 0)
+        id_lines = id_sync.stderr.strip().splitlines()
+        self.assertTrue(id_lines[-1].startswith('COLM_REMOTE_SYNC_UNCOMMITTED: '), id_sync.stderr)
 
         # 3. Normal committed sync never emits COLM_REMOTE_SYNC_UNCOMMITTED.
         ok_payload = json.dumps({'cli': str(self.cli), 'action': 'sync', 'request': {'out': str(out), 'token': created['token'], 'files': next_files}})

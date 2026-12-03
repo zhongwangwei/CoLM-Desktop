@@ -46670,3 +46670,26 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 - `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`（含 `test_sync_marks_uncommitted_errors_only_when_server_is_confirmed_unchanged`）。
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`734 passed; 0 failed; 1 ignored`（含 `classify_remote_sync_error_distinguishes_uncommitted_from_lost_receipt`、`apply_cdr_sync_outcome_keeps_local_on_uncertain_receipt_and_rolls_back_only_on_uncommitted` 及扩展后的 `local_control_result_dir_resolves_runs_subdir_and_rejects_partial_or_unfetched`）。
 - `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`（含 `controlCloneParams` 测试）；`vite build` 打包成功。
+
+---
+
+### 第七轮复审 9 项修复与全量复验（崩溃安全发布事务、历史清洗与排序/摘要内存、对照目录与快照校验、归属前置与 SSH 标记尾行保护）
+
+1. **检查点发布非破坏性镜像 + 事务日志及启动恢复**（[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：`publish_staged_checkpoint_dir` Phase A 改为对既有检查点与待清理旧 `.cdr_hist.nc` 做硬链接/拷贝镜像至 `.cdr-backup-<id>` 并原子写入 `.cdr-publish-txn.json` 后，再在 Phase B 覆盖发布暂存文件，确保任意 `SIGKILL` 中断不删除旧检查点；单点、空间陆面与空间河湖恢复及再次发布前均调用 `recover_incomplete_checkpoint_publish` 自动回滚未提交事务并还原上一可用检查点。
+2. **关闭河道 CDR 续跑时清空开放历史窗残留河道累计器**（[cdr_io.rs](crates/colm-runtime/src/cdr_io.rs)、[cdr_tests.rs](crates/colm-runtime/src/cdr_tests.rs)）：`CdrHistoryAccumulator` 记录本次运行 `river_enabled`（初始河湖快照与 `push_snapshots` 协同维护），`restore_window` 在 `!self.river_enabled` 时显式清空 `n_river_cells`、`riv_steps`、`riv_ph`/`riv_omega_cal` 及基准/累计河道通量，防止把检查点携带的半窗河道状态输出进后续关闭河道的记录。
+3. **历史分组来回切换全局按记录排序与 16 项指标定长掩码哈希**（[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：`build_single_summary` 校验单文件内部时间单调后收集全部 `HistoryRecordRow`，按每条记录真实 `[start_s, time_unix, end_s]` 边界全局排序再执行区间连续性校验，解决如 `*_2020.nc` 含 1/3 月而 `*_2020-02.nc` 含 2 月时的误报重叠；`MetricValidityMasks` 改为以流式分块计算的 32 字节 SHA-256 摘要（`hash_validity_bits`）替代常驻内存的 `Vec<Vec<bool>>`。
+4. **输入目录摘要穿透符号链接与禁止对照克隆回退至可变源元数据**（[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：`dir_contents_digest` 遍历符号链接文件与目录（按分支祖先集检测环路、对损坏符号链接显式报错），避免符号链接隐藏真实数据差异；`cmd_clone_control` 在克隆 `runs/<op>` 快照时不再回退读取运行后可能被改写的 `source_case/.colm-desktop.json`（若 `inputs` 声明了冻结 `.colm-desktop.json` 而文件缺失则显式报错）。
+5. **禁止复制运行目录借用原运行台账成功状态**（[model.rs](gui/src-tauri/src/model.rs)）：`local_control_result_dir_with` 强制核验 `model-run.json` 中的 `run_case` 规范路径等于当前目录，且台账匹配条件由 `id_match || dir_match` 收紧为 `id_match && dir_match`。
+6. **服务器归属校验前置与 SSH 尾行未提交标记保护**（[cdr.rs](gui/src-tauri/src/cdr.rs)、[remote_cases.py](crates/colm-cli/src/remote_cmd/remote_cases.py)、[remote_cases_test.py](crates/colm-cli/src/remote_cmd/remote_cases_test.py)）：`cdr_save_config` 先通过 `server_case_owner` 确认算例归属与可访问性再执行 `cdr-config-set`，归属异常绝不改写本地 `cdr.toml`；`remote_cases.py` 在 `action == 'sync'` 确认未提交错误（含 `.colm-desktop-server.json` 身份校验、预检失败及完整回滚）时将 `COLM_REMOTE_SYNC_UNCOMMITTED: <单行摘要>` 输出在 `stderr` 末行并以 `sys.exit(1)` 退出，避免多行 Python 堆栈被 `colm_remote::ssh::connection_hint` 仅保留末 4 行截断逻辑丢失标记。
+
+**第七轮全量实测验证（全部通过，0 警告 / 0 失败）**：
+- `cargo fmt --all --check` & `(cd gui/src-tauri && cargo fmt --all --check)`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 错误、0 工作区警告。
+- `cargo test -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`（`drift_co2` 1、`drift_landcover` 1）。
+  - `colm-model` lib：`62 passed; 0 failed`。
+  - `colm-runtime` lib：`296 passed; 0 failed; 2 ignored`（含 `cdr_restore_window_clears_stale_river_state_when_resuming_without_river_cdr`）；`colm-rs` bin：`13 passed; 0 failed`（含 `cdr_recover_incomplete_checkpoint_publish_restores_previous_checkpoint_after_sigkill`）。
+  - `colm-cli`：`927 passed; 0 failed; 1 ignored`（`engine_pack` 1、`remote_operator_stop` 1、`ssh_auth` 2、`study_cli_tuning` 24，含更新的 `cdr_summary_orders_switched_grouping_filenames_chronologically_without_false_overlap`、符号链接 `dir_contents_digest` 与快照无回退克隆测试）。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`（校验 `COLM_REMOTE_SYNC_UNCOMMITTED:` 位于 `stderr` 末行及末 4 行窗内）。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`（含 `cdr_save_config_does_not_modify_local_toml_when_owner_check_fails` 及复制目录拒绝断言）。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。

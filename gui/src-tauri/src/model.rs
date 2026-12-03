@@ -1344,6 +1344,17 @@ where
             .map_err(|e| format!("读取对照运行清单 {} 失败：{e}", manifest_path.display()))?;
         let run: colm_model::MaterializedRun = serde_json::from_slice(&manifest_bytes)
             .map_err(|e| format!("对照运行清单 {} 格式无效：{e}", manifest_path.display()))?;
+        let manifest_run_case = run
+            .run_case
+            .canonicalize()
+            .unwrap_or_else(|_| run.run_case.clone());
+        if manifest_run_case != path {
+            return Err(format!(
+                "对照运行清单记录的运行目录 {} 与当前目录 {} 不一致（可能是复制或迁移后的目录），不能借用原运行状态",
+                manifest_run_case.display(),
+                path.display()
+            ));
+        }
         let lookup_source = run
             .source_case
             .canonicalize()
@@ -1360,7 +1371,7 @@ where
                         .unwrap_or_else(|_| PathBuf::from(rc))
                 })
                 .is_some_and(|rc| rc == path);
-            id_match || dir_match
+            id_match && dir_match
         });
         let Some(row) = matching else {
             return Err(format!(
@@ -2003,6 +2014,44 @@ mod tests {
         assert_eq!(
             resolved_direct,
             run_dir.canonicalize().unwrap().to_string_lossy()
+        );
+
+        // 2b. A copied run directory keeping original model-run.json (even with tampered run_case)
+        //     must NOT borrow the original run's succeeded ledger status.
+        let copied_run = root.join("copied_run");
+        let copied_hist = copied_run.join("out").join("ctrl_case").join("history");
+        std::fs::create_dir_all(&copied_hist).unwrap();
+        std::fs::copy(
+            run_dir.join(colm_model::RUN_MANIFEST),
+            copied_run.join(colm_model::RUN_MANIFEST),
+        )
+        .unwrap();
+        std::fs::copy(
+            hist_dir.join("ctrl_case_cdr_hist_2020-01.nc"),
+            copied_hist.join("ctrl_case_cdr_hist_2020-01.nc"),
+        )
+        .unwrap();
+        let copy_err = super::local_control_result_dir_with(copied_run.to_str().unwrap(), |_| {
+            Ok(vec![succeeded_row.clone()])
+        })
+        .unwrap_err();
+        assert!(copy_err.contains("不一致"), "got: {copy_err}");
+
+        let mut tampered_manifest = manifest.clone();
+        tampered_manifest.run_case = copied_run.clone();
+        std::fs::write(
+            copied_run.join(colm_model::RUN_MANIFEST),
+            serde_json::to_vec(&tampered_manifest).unwrap(),
+        )
+        .unwrap();
+        let tampered_err =
+            super::local_control_result_dir_with(copied_run.to_str().unwrap(), |_| {
+                Ok(vec![succeeded_row.clone()])
+            })
+            .unwrap_err();
+        assert!(
+            tampered_err.contains("无已完成的运行记录"),
+            "got: {tampered_err}"
         );
 
         // 3. Running or failed runs (even with CDR .nc files already on disk) are REJECTED on both

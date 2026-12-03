@@ -3837,3 +3837,129 @@ fn cdr_history_soil_only_overwrite_and_append_clears_stale_river_fluxes_with_fil
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cdr_restore_window_clears_stale_river_state_when_resuming_without_river_cdr() {
+    use crate::cdr_io::{cdr_history_path, CdrHistoryAccumulator, CdrPatchHistorySnapshot};
+    use colm_core::cdr::{
+        BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState, RiverCdrState,
+    };
+    use colm_core::CalendarTime;
+    use colm_hist::schedule::{tick_seconds, ScheduledRecord};
+
+    let dir = std::env::temp_dir().join(format!("colm_cdr_restore_noriv_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let t_half_end = CalendarTime {
+        year: 2020,
+        julian_day: 1,
+        seconds: 43_200,
+    };
+    let t_full_tick = tick_seconds(2020, 2, 0).unwrap();
+    let t_full_end = CalendarTime {
+        year: 2020,
+        julian_day: 2,
+        seconds: 0,
+    };
+    let records = vec![ScheduledRecord {
+        record: 0,
+        suffix: "2020-01".to_owned(),
+        write_at_tick: t_full_tick,
+        label_minutes: t_full_tick / 60 - 720,
+        natural_boundary: true,
+    }];
+    let erw = ErwPatchState {
+        layers: (0..SOIL_LAYERS)
+            .map(|_| ErwLayerState {
+                soil_ph_pw: 6.2,
+                soil_ph_lab: 6.0,
+                pco2_atm: 0.004,
+                cec_molc_m2: 10.0,
+                appelo_alpha: 3.4,
+                exch_ca_molc_m2: 5.0,
+                exch_mg_molc_m2: 1.5,
+                exch_nak_molc_m2: 0.5,
+                exch_al_molc_m2: 0.1,
+                exch_h_molc_m2: 2.9,
+                soil_sic_mol_m2: 0.0,
+                soil_amsi_mol_m2: 0.0,
+                beerling_ta_offset_mol_l: 0.0,
+                bins: vec![PsdBinState::default()],
+            })
+            .collect(),
+        applied_rock_cum_kg_m2: 5.0,
+        dissolved_rock_cum_kg_m2: 0.2,
+        cdr_soil_cum_mol_m2: 0.3,
+        baseline_soil_ph_pw: [6.0; SOIL_LAYERS],
+        baseline_divalent_mol_l: [1.0e-3; SOIL_LAYERS],
+        baseline_aq_conc_mol_l: [0.0; 6],
+        last_bgc_diag: BgcCdrDiagnostics::new(SOIL_LAYERS),
+        last_fluxes: ErwStepFluxes {
+            dissolution_kg_m2_s: 1.0e-7,
+            cdr_soil_mol_m2_s: 2.0e-7,
+            ..ErwStepFluxes::default()
+        },
+    };
+    let snap = [CdrPatchHistorySnapshot {
+        soil_dz_m: [0.1; SOIL_LAYERS],
+        erw: Some(&erw),
+        material_step: None,
+    }];
+    let riv0 = RiverCdrState::new(2);
+    let mut riv_mid = RiverCdrState::new(2);
+    riv_mid.degas_cum_mol_c = 15.0;
+    riv_mid.ocean_export_ta_cum_molc = 90.0;
+    riv_mid.ocean_cdr_cum_mol_c = 70.0;
+    riv_mid.last_ph = vec![7.8, 7.9];
+    riv_mid.last_omega_calcite = vec![1.5, 1.6];
+
+    // Segment 1: open window with river CDR enabled, interrupted mid-window.
+    let mut acc1 = CdrHistoryAccumulator::new_with_records(
+        dir.clone(),
+        "demo".to_owned(),
+        records.clone(),
+        [0, 1, 2, 3, 4, 5],
+        false,
+        Some(&riv0),
+    );
+    acc1.push_snapshots(t_half_end, 43_200.0, false, &snap, Some(&riv_mid))
+        .unwrap();
+    let open_snap = acc1
+        .snapshot_window()
+        .expect("mid-window snapshot must exist");
+    assert_eq!(open_snap.riv_steps, 1);
+
+    // Segment 2: resume with river CDR DISABLED (initial_river = None, step river = None).
+    let mut acc2 = CdrHistoryAccumulator::new_with_records(
+        dir.clone(),
+        "demo".to_owned(),
+        records,
+        [0, 1, 2, 3, 4, 5],
+        false,
+        None,
+    );
+    acc2.restore_window(open_snap).unwrap();
+    let written = acc2
+        .push_snapshots(t_full_end, 43_200.0, false, &snap, None)
+        .unwrap()
+        .expect("end of window must flush history file");
+
+    let nc = netcdf::open(cdr_history_path(&dir, "demo", "2020-01")).unwrap();
+    assert_eq!(written, cdr_history_path(&dir, "demo", "2020-01"));
+    for stale_riv in [
+        "CDR_RIV_DEGAS_CO2",
+        "CDR_RIV_CACO3_PRECIP",
+        "CDR_OCEAN_EXPORT_TA",
+        "CDR_OCEAN_NET_CDR",
+        "CDR_RIV_PH",
+        "CDR_RIV_OMEGA_CAL",
+    ] {
+        assert!(
+            nc.variable(stale_riv).is_none(),
+            "resuming with river CDR disabled must not emit {stale_riv}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

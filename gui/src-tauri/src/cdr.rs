@@ -20,35 +20,64 @@ pub async fn cdr_save_config(
 ) -> Result<String, String> {
     let lock_dir = case_dir.clone();
     crate::remote_cases::with_case_sync_lock(&lock_dir, async move {
-        let cdr_path = std::path::PathBuf::from(&case_dir).join("cdr.toml");
-        let previous = match std::fs::read(&cdr_path) {
-            Ok(bytes) => Some(bytes),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            Err(err) => return Err(format!("读取现有 CDR 配置失败：{err}")),
-        };
-        let output = capture_async(vec![
-            "cdr-config-set".into(),
-            case_dir.clone(),
-            "--json".into(),
-            config_json,
-        ])
-        .await?;
-
+        let case_path = std::path::PathBuf::from(&case_dir);
         let owner_dir = case_dir.clone();
-        let is_remote = tauri::async_runtime::spawn_blocking(move || {
-            crate::remote::server_case_owner(&owner_dir)
-        })
+        let local_case = case_dir.clone();
+        let remote_case = case_dir.clone();
+        save_cdr_config_with(
+            &case_path,
+            || async move {
+                tauri::async_runtime::spawn_blocking(move || {
+                    crate::remote::server_case_owner(&owner_dir)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map(|owner| owner.is_some())
+            },
+            || {
+                capture_async(vec![
+                    "cdr-config-set".into(),
+                    local_case,
+                    "--json".into(),
+                    config_json,
+                ])
+            },
+            || async move { crate::remote_cases::sync_case_unlocked(&app, &remote_case).await },
+        )
         .await
-        .map_err(|e| e.to_string())??
-        .is_some();
-
-        if is_remote {
-            let sync_res = crate::remote_cases::sync_case_unlocked(&app, &case_dir).await;
-            apply_cdr_sync_outcome(&cdr_path, previous.as_deref(), sync_res)?;
-        }
-        Ok(output)
     })
     .await
+}
+
+async fn save_cdr_config_with<FOwn, OwnFut, FWrite, WriteFut, FSync, SyncFut>(
+    case_dir: &std::path::Path,
+    owner_check: FOwn,
+    write_local: FWrite,
+    sync_remote: FSync,
+) -> Result<String, String>
+where
+    FOwn: FnOnce() -> OwnFut,
+    OwnFut: std::future::Future<Output = Result<bool, String>>,
+    FWrite: FnOnce() -> WriteFut,
+    WriteFut: std::future::Future<Output = Result<String, String>>,
+    FSync: FnOnce() -> SyncFut,
+    SyncFut: std::future::Future<
+        Output = Result<crate::remote_cases::SyncCommitted, crate::remote_cases::SyncFailure>,
+    >,
+{
+    let is_remote = owner_check().await?;
+    let cdr_path = case_dir.join("cdr.toml");
+    let previous = match std::fs::read(&cdr_path) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(format!("读取现有 CDR 配置失败：{err}")),
+    };
+    let output = write_local().await?;
+    if is_remote {
+        let sync_res = sync_remote().await;
+        apply_cdr_sync_outcome(&cdr_path, previous.as_deref(), sync_res)?;
+    }
+    Ok(output)
 }
 
 fn apply_cdr_sync_outcome(
@@ -166,7 +195,7 @@ pub async fn cdr_summary(
 
 #[cfg(test)]
 mod tests {
-    use super::apply_cdr_sync_outcome;
+    use super::{apply_cdr_sync_outcome, save_cdr_config_with};
     use crate::remote_cases::{SyncCommitted, SyncFailure};
 
     #[test]
@@ -228,6 +257,44 @@ mod tests {
             "confirmed uncommitted sync must roll back local cdr.toml"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdr_save_config_does_not_modify_local_toml_when_owner_check_fails() {
+        let dir = std::env::temp_dir().join(format!("colm-cdr-owner-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cdr_path = dir.join("cdr.toml");
+        let old_bytes = b"[cdr]\nenabled = false\n";
+        std::fs::write(&cdr_path, old_bytes).unwrap();
+
+        let wrote_local = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wrote_local_flag = wrote_local.clone();
+        let cdr_path_for_write = cdr_path.clone();
+
+        let err = tauri::async_runtime::block_on(save_cdr_config_with(
+            &dir,
+            || async { Err("服务器归属校验失败：算例索引损坏".into()) },
+            move || async move {
+                wrote_local_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = std::fs::write(&cdr_path_for_write, b"[cdr]\nenabled = true\n");
+                Ok("{}".into())
+            },
+            || async {
+                Ok(SyncCommitted {
+                    cleanup_warning: None,
+                })
+            },
+        ))
+        .unwrap_err();
+
+        assert!(err.contains("归属校验失败"), "got: {err}");
+        assert!(
+            !wrote_local.load(std::sync::atomic::Ordering::SeqCst),
+            "owner check failure must abort before writing local cdr.toml"
+        );
+        assert_eq!(std::fs::read(&cdr_path).unwrap(), old_bytes);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -201,6 +201,9 @@ fn run() -> Result<()> {
         std::fs::create_dir_all(directory)
             .with_context(|| format!("cannot create {}", directory.display()))?;
     }
+    if let Some(parent) = restarts.initial.parent() {
+        recover_incomplete_checkpoint_publish(parent)?;
+    }
     let files = RestartStateFiles {
         constant: restarts.constant.clone(),
         time: restarts.initial.clone(),
@@ -1342,6 +1345,8 @@ fn run_spatial_segment(
     startup_mark("topology read");
     let start_label = date_label(config.start);
     // 每个分块一份常数重启、一份时间重启；patch 在块内的下标就是它在那两份文件里的行。
+    let start_restart_dir = segment.input.join(&start_label);
+    recover_incomplete_checkpoint_publish(&start_restart_dir)?;
     let block_files = topology
         .blocks
         .iter()
@@ -2043,6 +2048,9 @@ fn run_spatial_segment(
             writer.rest_compress_level =
                 u8::try_from(integer_field(document, "DEF_REST_CompressLevel")?)
                     .context("DEF_REST_CompressLevel must fit 0..=9")?;
+        }
+        if let Some(parent) = river_start.parent() {
+            recover_incomplete_checkpoint_publish(parent)?;
         }
         let river_state = colm_runtime::river::restart::read_river_state(
             &river_start,
@@ -6659,6 +6667,98 @@ fn verify_staged_cdr_checkpoint(
     Ok(())
 }
 
+const CDR_PUBLISH_TXN_FILE: &str = ".cdr-publish-txn.json";
+const CDR_PUBLISH_TXN_TMP: &str = ".cdr-publish-txn.tmp";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CdrPublishTxn {
+    backup_dir: String,
+    backed_up_files: Vec<String>,
+    published_files: Vec<String>,
+}
+
+/// Recover a restart directory from an interrupted `publish_staged_checkpoint_dir` transaction
+/// (e.g. SIGKILL mid-publish), restoring the prior valid checkpoint before any restart read.
+fn recover_incomplete_checkpoint_publish(dir: &Path) -> Result<bool> {
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    let tmp_path = dir.join(CDR_PUBLISH_TXN_TMP);
+    if tmp_path.is_file() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    let txn_path = dir.join(CDR_PUBLISH_TXN_FILE);
+    if txn_path.is_file() {
+        let txn: CdrPublishTxn = serde_json::from_slice(
+            &std::fs::read(&txn_path)
+                .with_context(|| format!("cannot read checkpoint txn {}", txn_path.display()))?,
+        )
+        .with_context(|| format!("invalid checkpoint txn JSON {}", txn_path.display()))?;
+        let bak_root = dir.join(&txn.backup_dir);
+        let backed_set: std::collections::BTreeSet<&str> =
+            txn.backed_up_files.iter().map(String::as_str).collect();
+        for name in &txn.published_files {
+            if !backed_set.contains(name.as_str()) {
+                let dst = dir.join(name);
+                if dst
+                    .symlink_metadata()
+                    .is_ok_and(|m| !m.file_type().is_dir())
+                {
+                    std::fs::remove_file(&dst).with_context(|| {
+                        format!(
+                            "cannot remove uncommitted checkpoint file {}",
+                            dst.display()
+                        )
+                    })?;
+                }
+            }
+        }
+        for name in &txn.backed_up_files {
+            let bak = bak_root.join(name);
+            let orig = dir.join(name);
+            if bak
+                .symlink_metadata()
+                .is_ok_and(|m| !m.file_type().is_dir())
+            {
+                std::fs::rename(&bak, &orig).with_context(|| {
+                    format!(
+                        "cannot restore checkpoint backup {} -> {}",
+                        bak.display(),
+                        orig.display()
+                    )
+                })?;
+            }
+        }
+        std::fs::remove_file(&txn_path)
+            .with_context(|| format!("cannot remove checkpoint txn {}", txn_path.display()))?;
+        if bak_root.is_dir() {
+            std::fs::remove_dir_all(&bak_root).with_context(|| {
+                format!(
+                    "cannot remove checkpoint backup directory {}",
+                    bak_root.display()
+                )
+            })?;
+        }
+        return Ok(true);
+    }
+
+    // No active journal: any leftover `.cdr-backup-*` dirs came from Phase A (non-destructive
+    // hardlink/copy mirror) or post-commit cleanup, so remove them safely.
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(".cdr-backup-"))
+        {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+    Ok(false)
+}
+
 fn publish_staged_checkpoint_dir(
     stage_dir: &Path,
     final_dir: &Path,
@@ -6671,6 +6771,8 @@ fn publish_staged_checkpoint_dir(
             final_dir.display()
         )
     })?;
+    recover_incomplete_checkpoint_publish(final_dir)?;
+
     let main_names: std::collections::BTreeSet<std::ffi::OsString> = staged_mains
         .iter()
         .map(|p| {
@@ -6708,128 +6810,137 @@ fn publish_staged_checkpoint_dir(
     // leaves a main restart file without its matching CDR/material/history sidecar.
     let ordered: Vec<(PathBuf, std::ffi::OsString)> = sidecars.into_iter().chain(mains).collect();
 
-    // Back up every pre-existing destination or stale file before mutating `final_dir`, so any
-    // failure mid-publish rolls back completely without corrupting a previously valid checkpoint.
-    let mut backup_names = std::collections::BTreeSet::new();
+    let mut ordered_names = Vec::with_capacity(ordered.len());
     for (_, name) in &ordered {
+        ordered_names.push(
+            name.to_str()
+                .context("checkpoint filename is not valid UTF-8")?
+                .to_owned(),
+        );
+    }
+
+    let mut backup_names = std::collections::BTreeSet::new();
+    for name in &ordered_names {
         backup_names.insert(name.clone());
     }
     for stale in remove_stale_in_final {
-        backup_names.insert(stale.clone());
+        backup_names.insert(
+            stale
+                .to_str()
+                .context("stale checkpoint filename is not valid UTF-8")?
+                .to_owned(),
+        );
     }
-    let needs_backup = backup_names.iter().any(|name| {
-        final_dir
-            .join(name)
-            .symlink_metadata()
-            .is_ok_and(|m| !m.file_type().is_dir())
-    });
-    let backup_dir = needs_backup.then(|| {
-        final_dir.join(format!(
-            ".cdr-backup-{}",
-            colm_runtime::cdr_io::new_cdr_checkpoint_id()
-        ))
-    });
-    if let Some(bak_root) = backup_dir.as_ref() {
-        std::fs::create_dir_all(bak_root).with_context(|| {
+
+    // Phase A (non-destructive mirror): mirror every pre-existing target via hardlink/copy
+    // WITHOUT removing originals from final_dir first, then atomically record the journal.
+    let backup_dir_name = format!(
+        ".cdr-backup-{}",
+        colm_runtime::cdr_io::new_cdr_checkpoint_id()
+    );
+    let bak_root = final_dir.join(&backup_dir_name);
+    let mut backed_up_files = Vec::new();
+    let existing_backup_targets: Vec<String> = backup_names
+        .iter()
+        .filter(|name| {
+            final_dir
+                .join(name)
+                .symlink_metadata()
+                .is_ok_and(|m| !m.file_type().is_dir())
+        })
+        .cloned()
+        .collect();
+    if !existing_backup_targets.is_empty() {
+        std::fs::create_dir_all(&bak_root).with_context(|| {
             format!(
                 "cannot create checkpoint backup directory {}",
                 bak_root.display()
             )
         })?;
-    }
-
-    let mut backed_up: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut published: Vec<(PathBuf, PathBuf)> = Vec::new();
-
-    let rollback = |backed: &[(PathBuf, PathBuf)],
-                    moved: &[(PathBuf, PathBuf)],
-                    bak_root: Option<&PathBuf>|
-     -> Vec<String> {
-        let mut errs = Vec::new();
-        for (src, dst) in moved.iter().rev() {
-            if let Err(e) = std::fs::rename(dst, src) {
-                errs.push(format!(
-                    "revert {} -> {}: {e}",
-                    dst.display(),
-                    src.display()
-                ));
-            }
-        }
-        for (orig, bak) in backed.iter().rev() {
-            if let Err(e) = std::fs::rename(bak, orig) {
-                errs.push(format!(
-                    "restore {} -> {}: {e}",
-                    bak.display(),
-                    orig.display()
-                ));
-            }
-        }
-        if errs.is_empty() {
-            if let Some(root) = bak_root {
-                let _ = std::fs::remove_dir(root);
-            }
-        }
-        errs
-    };
-
-    if let Some(bak_root) = backup_dir.as_ref() {
-        for name in &backup_names {
+        for name in &existing_backup_targets {
             let orig = final_dir.join(name);
-            let is_replaceable = orig
-                .symlink_metadata()
-                .is_ok_and(|m| !m.file_type().is_dir());
-            if is_replaceable {
-                let bak = bak_root.join(name);
-                if let Err(e) = std::fs::rename(&orig, &bak) {
-                    let rb_errs = rollback(&backed_up, &published, Some(bak_root));
-                    if rb_errs.is_empty() {
-                        return Err(e).with_context(|| {
-                            format!(
-                                "cannot back up existing checkpoint file {} -> {}",
-                                orig.display(),
-                                bak.display()
-                            )
-                        });
-                    }
-                    bail!(
-                        "cannot back up {} -> {}: {e}; rollback errors: {}",
-                        orig.display(),
-                        bak.display(),
-                        rb_errs.join("; ")
-                    );
-                }
-                backed_up.push((orig, bak));
-            }
-        }
-    }
-
-    for (src, name) in ordered {
-        let dst = final_dir.join(name);
-        if let Err(e) = std::fs::rename(&src, &dst) {
-            let rb_errs = rollback(&backed_up, &published, backup_dir.as_ref());
-            if rb_errs.is_empty() {
+            let bak = bak_root.join(name);
+            if let Err(e) =
+                std::fs::hard_link(&orig, &bak).or_else(|_| std::fs::copy(&orig, &bak).map(|_| ()))
+            {
+                let _ = std::fs::remove_dir_all(&bak_root);
                 return Err(e).with_context(|| {
                     format!(
-                        "cannot publish staged checkpoint file {} -> {}",
-                        src.display(),
-                        dst.display()
+                        "cannot mirror existing checkpoint file {} -> {}",
+                        orig.display(),
+                        bak.display()
                     )
                 });
             }
-            bail!(
-                "cannot publish staged checkpoint file {} -> {}: {e}; rollback errors: {}",
-                src.display(),
-                dst.display(),
-                rb_errs.join("; ")
-            );
+            backed_up_files.push(name.clone());
         }
-        published.push((src, dst));
     }
 
-    if let Some(bak_root) = backup_dir.as_ref() {
-        if let Err(e) = std::fs::remove_dir_all(bak_root) {
+    let txn = CdrPublishTxn {
+        backup_dir: backup_dir_name,
+        backed_up_files,
+        published_files: ordered_names.clone(),
+    };
+    let txn_tmp = final_dir.join(CDR_PUBLISH_TXN_TMP);
+    let txn_path = final_dir.join(CDR_PUBLISH_TXN_FILE);
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&txn_tmp)
+            .with_context(|| format!("cannot create checkpoint txn {}", txn_tmp.display()))?;
+        f.write_all(&serde_json::to_vec(&txn)?)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&txn_tmp, &txn_path)
+        .with_context(|| format!("cannot activate checkpoint txn {}", txn_path.display()))?;
+
+    // Phase B: overwrite/remove files in final_dir; any error recovers from the journal.
+    for (src, name) in ordered {
+        let dst = final_dir.join(&name);
+        if let Err(e) = std::fs::rename(&src, &dst) {
+            if let Err(rb_err) = recover_incomplete_checkpoint_publish(final_dir) {
+                bail!(
+                    "cannot publish staged checkpoint file {} -> {}: {e}; recovery failed: {rb_err:#}",
+                    src.display(),
+                    dst.display()
+                );
+            }
+            return Err(e).with_context(|| {
+                format!(
+                    "cannot publish staged checkpoint file {} -> {}",
+                    src.display(),
+                    dst.display()
+                )
+            });
+        }
+    }
+    let ordered_set: std::collections::BTreeSet<std::ffi::OsString> =
+        ordered_names.iter().map(std::ffi::OsString::from).collect();
+    for stale_name in remove_stale_in_final {
+        if !ordered_set.contains(stale_name) {
+            let stale = final_dir.join(stale_name);
+            if stale.is_file() {
+                if let Err(e) = std::fs::remove_file(&stale) {
+                    if let Err(rb_err) = recover_incomplete_checkpoint_publish(final_dir) {
+                        bail!(
+                            "cannot remove stale sidecar {}: {e}; recovery failed: {rb_err:#}",
+                            stale.display()
+                        );
+                    }
+                    return Err(e).with_context(|| {
+                        format!("cannot remove stale sidecar {}", stale.display())
+                    });
+                }
+            }
+        }
+    }
+
+    // Commit point: remove journal first, then backup directory.
+    std::fs::remove_file(&txn_path)
+        .with_context(|| format!("cannot commit checkpoint txn {}", txn_path.display()))?;
+    if bak_root.is_dir() {
+        if let Err(e) = std::fs::remove_dir_all(&bak_root) {
             eprintln!(
-                "warning: checkpoint published cleanly, but failed to clean backup {}: {e}",
+                "warning: checkpoint committed cleanly, but failed to clean backup {}: {e}",
                 bak_root.display()
             );
         }

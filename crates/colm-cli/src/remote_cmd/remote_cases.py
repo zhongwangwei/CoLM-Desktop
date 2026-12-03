@@ -136,12 +136,7 @@ if action in ('publish', 'abort', 'sync'):
         saved = json.load(lock)
         if saved.get('token') != r['token'] or saved.get('files') is not None:
             raise ValueError('server creation may have completed; retry the original settings to recover it')
-    if action == 'sync':
-        owner = out / '.colm-desktop-server.json'
-        identity = json.loads(owner.read_text())
-        if owner.is_symlink() or identity != {'schema': 1, 'remote_directory': str(out)}:
-            raise ValueError('server case identity changed; refusing to modify it')
-    elif marker.is_symlink() or json.loads(marker.read_text())['token'] != r['token']:
+    if action != 'sync' and (marker.is_symlink() or json.loads(marker.read_text())['token'] != r['token']):
         raise ValueError('case creation ownership changed; refusing to modify it')
     if action == 'abort':
         if json.loads(marker.read_text()).get('adopted'):
@@ -156,6 +151,11 @@ if action in ('publish', 'abort', 'sync'):
     else:
         sync_rolled_back = False
         try:
+            if action == 'sync':
+                owner = out / '.colm-desktop-server.json'
+                identity = json.loads(owner.read_text())
+                if owner.is_symlink() or identity != {'schema': 1, 'remote_directory': str(out)}:
+                    raise ValueError('server case identity changed; refusing to modify it')
             files = r['files']
             if 'case.nml' not in files:
                 raise ValueError('case.nml is required')
@@ -256,7 +256,9 @@ if action in ('publish', 'abort', 'sync'):
                 # Only emitted before apply or after a complete rollback so lost SSH receipts on
                 # committed/uncertain states can be distinguished from definite uncommitted errors.
                 if sync_rolled_back or 'applied' not in locals() or not locals().get('applied'):
-                    print('COLM_REMOTE_SYNC_UNCOMMITTED: ' + str(sync_err), file=sys.stderr)
+                    msg = ' '.join(str(sync_err).splitlines()).strip() or type(sync_err).__name__
+                    print('COLM_REMOTE_SYNC_UNCOMMITTED: ' + msg, file=sys.stderr, flush=True)
+                    sys.exit(1)
             raise
         if action == 'publish':
             marker.unlink()

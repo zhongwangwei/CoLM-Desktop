@@ -889,16 +889,12 @@ fn cdr_publish_staged_checkpoint_rolls_back_previous_checkpoint_on_partial_failu
         "expected publish rename error, got: {err:#}"
     );
 
-    // Every pre-existing file & stale sidecar in final_dir must be restored intact, and staged
-    // files must have been rolled back out of final_dir cleanly.
+    // Every pre-existing file & stale sidecar in final_dir must be restored intact, and journal
+    // and backup directories must have been cleaned up.
     assert_eq!(std::fs::read(&final_sidecar).unwrap(), b"old-sidecar-bytes");
     assert_eq!(std::fs::read(&final_hist).unwrap(), b"old-hist-bytes");
     assert!(final_main_dir.is_dir());
-    assert_eq!(
-        std::fs::read(&staged_sidecar).unwrap(),
-        b"new-sidecar-bytes"
-    );
-    assert_eq!(std::fs::read(&staged_main).unwrap(), b"new-main-bytes");
+    assert!(!final_dir.join(CDR_PUBLISH_TXN_FILE).exists());
     let leftovers: Vec<_> = std::fs::read_dir(&final_dir)
         .unwrap()
         .filter_map(|e| e.ok())
@@ -908,6 +904,69 @@ fn cdr_publish_staged_checkpoint_rolls_back_previous_checkpoint_on_partial_failu
         leftovers.is_empty(),
         "backup dirs must be cleaned on rollback"
     );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn cdr_recover_incomplete_checkpoint_publish_restores_previous_checkpoint_after_sigkill() {
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_sigkill_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let final_dir = tmp_dir.join("restart");
+    let bak_dir_name = ".cdr-backup-crash".to_owned();
+    let bak_dir = final_dir.join(&bak_dir_name);
+    std::fs::create_dir_all(&bak_dir).unwrap();
+
+    // Simulate SIGKILL right after Phase B overwrote the sidecar and removed stale hist, while
+    // writing a brand-new extra file and leaving the main restart half-published.
+    let main_name = "case_restart_2020-01-02_lc2020_b0.nc";
+    let sidecar_name = "case_cdr_restart_2020-01-02_lc2020_b0.nc";
+    let hist_name = "case_cdr_hist_restart_2020-01-02_lc2020.nc";
+    let extra_name = "case_extra_new_file.nc";
+
+    std::fs::write(bak_dir.join(main_name), b"intact-old-main").unwrap();
+    std::fs::write(bak_dir.join(sidecar_name), b"intact-old-sidecar").unwrap();
+    std::fs::write(bak_dir.join(hist_name), b"intact-old-hist").unwrap();
+
+    std::fs::write(final_dir.join(sidecar_name), b"partial-new-sidecar").unwrap();
+    std::fs::write(final_dir.join(main_name), b"partial-new-main").unwrap();
+    std::fs::write(final_dir.join(extra_name), b"uncommitted-extra").unwrap();
+
+    let txn = CdrPublishTxn {
+        backup_dir: bak_dir_name,
+        backed_up_files: vec![
+            main_name.to_owned(),
+            sidecar_name.to_owned(),
+            hist_name.to_owned(),
+        ],
+        published_files: vec![
+            sidecar_name.to_owned(),
+            main_name.to_owned(),
+            extra_name.to_owned(),
+        ],
+    };
+    std::fs::write(
+        final_dir.join(CDR_PUBLISH_TXN_FILE),
+        serde_json::to_vec(&txn).unwrap(),
+    )
+    .unwrap();
+
+    assert!(recover_incomplete_checkpoint_publish(&final_dir).unwrap());
+    assert_eq!(
+        std::fs::read(final_dir.join(main_name)).unwrap(),
+        b"intact-old-main"
+    );
+    assert_eq!(
+        std::fs::read(final_dir.join(sidecar_name)).unwrap(),
+        b"intact-old-sidecar"
+    );
+    assert_eq!(
+        std::fs::read(final_dir.join(hist_name)).unwrap(),
+        b"intact-old-hist"
+    );
+    assert!(!final_dir.join(extra_name).exists());
+    assert!(!final_dir.join(CDR_PUBLISH_TXN_FILE).exists());
+    assert!(!bak_dir.exists());
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
