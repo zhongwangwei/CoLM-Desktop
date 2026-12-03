@@ -3111,6 +3111,14 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
 
     // Use exact recorded `CDR_INTERVAL_SECONDS` when available; fall back to exact window width
     // or adjacent 1900-epoch timestamp differences (or 86400 s for single-record legacy files).
+    if !has_windowed && rows.len() >= 2 && cdr_files.len() > 1 {
+        for (i, row) in rows.iter().enumerate() {
+            ensure!(
+                is_valid(row.interval_raw) && row.interval_raw > 0.0,
+                "legacy CDR history across multiple files requires valid positive CDR_INTERVAL_SECONDS on record {i}; migrate to windowed history (CDR_WINDOW_START_SECONDS/CDR_WINDOW_END_SECONDS) or re-run"
+            );
+        }
+    }
     let mut step_dt = vec![0.0_f64; rows.len()];
     for i in 0..rows.len() {
         let recorded = rows[i].interval_raw;
@@ -3164,6 +3172,112 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
                 cur_start_s,
                 prev_end_s
             );
+        }
+    }
+
+    if !has_windowed && rows.len() >= 2 {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum LegacyCadence {
+            Yearly,
+            Monthly,
+            Daily,
+            Hourly,
+            Fixed(i64),
+        }
+
+        let civil_from_seconds_1900 = |sec_1900: i64| -> (i32, u32, u32, i64) {
+            let days_1900 = sec_1900.div_euclid(86_400);
+            let rem_s = sec_1900.rem_euclid(86_400);
+            let z = days_1900 - 25_567 + 719_468;
+            let era = z.div_euclid(146_097);
+            let doe = (z - era * 146_097) as u64;
+            let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+            let y = yoe as i64 + era * 400;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+            let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+            let year = (y + i64::from(m <= 2)) as i32;
+            (year, m, d, rem_s)
+        };
+
+        let classify_legacy_cadence = |idx: usize,
+                                       time_s_1900: f64,
+                                       dt_s: f64|
+         -> Result<(LegacyCadence, Option<(i64, i64)>)> {
+            ensure!(
+                dt_s.is_finite() && dt_s > 0.0,
+                "legacy CDR history record {idx} has non-positive interval {dt_s}"
+            );
+            if (dt_s - 365.0 * 86_400.0).abs() <= 1.0 || (dt_s - 366.0 * 86_400.0).abs() <= 1.0 {
+                let end_s = (time_s_1900 + 262_800.0 * 60.0).round() as i64;
+                let start_s = end_s - dt_s.round() as i64;
+                let (ye, me, de, se) = civil_from_seconds_1900(end_s);
+                let (ys, ms, ds, ss) = civil_from_seconds_1900(start_s);
+                ensure!(
+                        (me, de, se) == (1, 1, 0)
+                            && (ms, ds, ss) == (1, 1, 0)
+                            && ys + 1 == ye,
+                        "legacy CDR history record {idx} has yearly duration ({dt_s} s) without valid YEARLY calendar boundaries"
+                    );
+                return Ok((LegacyCadence::Yearly, Some((start_s, end_s))));
+            }
+            if [28.0, 29.0, 30.0, 31.0]
+                .iter()
+                .any(|&d| (dt_s - d * 86_400.0).abs() <= 1.0)
+            {
+                let end_s = (time_s_1900 + 21_600.0 * 60.0).round() as i64;
+                let start_s = end_s - dt_s.round() as i64;
+                let (ye, me, de, se) = civil_from_seconds_1900(end_s);
+                let (ys, ms, ds, ss) = civil_from_seconds_1900(start_s);
+                let expected_prev = if me == 1 { (ye - 1, 12) } else { (ye, me - 1) };
+                ensure!(
+                        (de, se) == (1, 0)
+                            && (ds, ss) == (1, 0)
+                            && (ys, ms) == expected_prev,
+                        "legacy CDR history record {idx} has monthly duration ({dt_s} s) without valid MONTHLY calendar boundaries"
+                    );
+                return Ok((LegacyCadence::Monthly, Some((start_s, end_s))));
+            }
+            if (dt_s - 86_400.0).abs() <= 1.0 {
+                return Ok((LegacyCadence::Daily, None));
+            }
+            if (dt_s - 3_600.0).abs() <= 1.0 {
+                return Ok((LegacyCadence::Hourly, None));
+            }
+            Ok((LegacyCadence::Fixed((dt_s * 1000.0).round() as i64), None))
+        };
+
+        let mut cadences = Vec::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            cadences.push(classify_legacy_cadence(i, row.time_s_1900, step_dt[i])?);
+        }
+        let expected_cadence = cadences[0].0;
+        for (i, &(cadence, bounds)) in cadences.iter().enumerate().skip(1) {
+            ensure!(
+                cadence == expected_cadence,
+                "legacy CDR history mixes output cadences ({expected_cadence:?} at record 0 vs {cadence:?} at record {i}); strict single-cadence legacy compatibility refuses to mix cadences without CDR_WINDOW_START_SECONDS/CDR_WINDOW_END_SECONDS"
+            );
+            if let (Some((_, prev_end)), Some((cur_start, _))) = (cadences[i - 1].1, bounds) {
+                ensure!(
+                    cur_start >= prev_end,
+                    "legacy CDR history contains overlapping calendar intervals (record {i} starts at {cur_start} before previous ended at {prev_end})"
+                );
+            } else {
+                let delta_s = rows[i].time_s_1900 - rows[i - 1].time_s_1900;
+                let grid = match expected_cadence {
+                    LegacyCadence::Daily => 86_400.0,
+                    LegacyCadence::Hourly => 3_600.0,
+                    _ => step_dt[i],
+                };
+                let rem = delta_s.rem_euclid(grid);
+                ensure!(
+                    rem <= 1.0 || (grid - rem) <= 1.0,
+                    "legacy CDR history has misaligned cadence phase between records {} and {} (delta={delta_s} s not aligned to {grid} s grid); refusing to integrate ambiguous legacy history without CDR_WINDOW_START_SECONDS/CDR_WINDOW_END_SECONDS",
+                    i - 1,
+                    i
+                );
+            }
         }
     }
 
@@ -3639,12 +3753,28 @@ mod tests {
         )
         .unwrap();
 
-        let write_base_vars = |file: &mut netcdf::FileMut, times: &[f64]| {
+        let write_base_vars = |file: &mut netcdf::FileMut,
+                               times: &[f64],
+                               dts: &[f64],
+                               starts: &[f64],
+                               ends: &[f64]| {
             file.add_dimension("time", times.len()).unwrap();
             file.add_dimension("patch", 1).unwrap();
             file.add_variable::<f64>("time", &["time"])
                 .unwrap()
                 .put_values(times, ..)
+                .unwrap();
+            file.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
+                .unwrap()
+                .put_values(dts, ..)
+                .unwrap();
+            file.add_variable::<f64>("CDR_WINDOW_START_SECONDS", &["time"])
+                .unwrap()
+                .put_values(starts, ..)
+                .unwrap();
+            file.add_variable::<f64>("CDR_WINDOW_END_SECONDS", &["time"])
+                .unwrap()
+                .put_values(ends, ..)
                 .unwrap();
             for name in [
                 "CDR_SOIL_PH_PW",
@@ -3668,14 +3798,26 @@ mod tests {
         // File 1: 10-day spacing (14400 min = 864000 s), no river variables.
         {
             let mut f1 = netcdf::create(hist_dir.join("demo_cdr_hist_2025-01.nc")).unwrap();
-            write_base_vars(&mut f1, &[56_802_240.0, 56_816_640.0]);
+            write_base_vars(
+                &mut f1,
+                &[56_802_240.0, 56_816_640.0],
+                &[864_000.0, 864_000.0],
+                &[56_802_240.0 * 60.0 - 864_000.0, 56_802_240.0 * 60.0],
+                &[56_802_240.0 * 60.0, 56_816_640.0 * 60.0],
+            );
         }
-        // File 2: 1-day spacing (1440 min = 86400 s), WITH river variables.
+        // File 2: 10-day followed by 1-day spacing, WITH river variables.
         let dt_file2_first = (56_831_040.0 - 56_816_640.0) * 60.0; // 10 days to step[2]
         let dt_file2_second = (56_832_480.0 - 56_831_040.0) * 60.0; // 1 day to step[3]
         {
             let mut f2 = netcdf::create(hist_dir.join("demo_cdr_hist_2025-02.nc")).unwrap();
-            write_base_vars(&mut f2, &[56_831_040.0, 56_832_480.0]);
+            write_base_vars(
+                &mut f2,
+                &[56_831_040.0, 56_832_480.0],
+                &[dt_file2_first, dt_file2_second],
+                &[56_816_640.0 * 60.0, 56_831_040.0 * 60.0],
+                &[56_831_040.0 * 60.0, 56_832_480.0 * 60.0],
+            );
             for name in [
                 "CDR_RIV_DEGAS_CO2",
                 "CDR_RIV_CACO3_PRECIP",
@@ -5092,6 +5234,201 @@ mod tests {
         write_submin(&bad_dir, 29.5);
         let err = build_summary_json(&bad_dir).unwrap_err();
         assert!(format!("{err:#}").contains("overlapping"), "got: {err:#}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cdr_summary_enforces_strict_single_cadence_for_legacy_history_and_rejects_overlap() {
+        let _guard = crate::netcdf_test_guard();
+        let tmp = std::env::temp_dir().join(format!("colm_cdr_leg_cadence_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let write_legacy_file = |case_dir: &Path, fname: &str, recs: &[(i32, Option<f64>)]| {
+            let hist_dir = case_dir.join("out").join("demo").join("history");
+            std::fs::create_dir_all(&hist_dir).unwrap();
+            std::fs::write(
+                case_dir.join("case.nml"),
+                "&nl_colm\n  DEF_CASE_NAME = 'demo'\n  DEF_dir_output = 'out'\n/\n",
+            )
+            .unwrap();
+            let mut f = netcdf::create(hist_dir.join(fname)).unwrap();
+            f.add_unlimited_dimension("time").unwrap();
+            f.add_dimension("patch", 1).unwrap();
+            let mins: Vec<i32> = recs.iter().map(|r| r.0).collect();
+            let ones = vec![1.0; recs.len()];
+            f.add_variable::<i32>("time", &["time"])
+                .unwrap()
+                .put_values(&mins, ..)
+                .unwrap();
+            if recs.iter().all(|r| r.1.is_some()) {
+                let dts: Vec<f64> = recs.iter().map(|r| r.1.unwrap()).collect();
+                f.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
+                    .unwrap()
+                    .put_values(&dts, ..)
+                    .unwrap();
+            }
+            f.add_variable::<f64>("CDR_APPLIED_ROCK_CUM", &["time", "patch"])
+                .unwrap()
+                .put_values(&ones, ..)
+                .unwrap();
+            for (name, val) in [
+                ("CDR_SOIL_PH_PW", 6.2),
+                ("CDR_SOIL_PH_LAB", 6.0),
+                ("CDR_ROCK_MASS", 1.0),
+                ("CDR_DISS_RATE", 1.0e-7),
+                ("CDR_NET_SOIL_CO2", 0.0),
+                ("CDR_LEACH_TA", 0.0),
+                ("CDR_LEACH_DIC", 0.0),
+                ("CDR_NOX_FLUX", 0.0),
+                ("CDR_NH3_FRAC", 0.0),
+            ] {
+                let vals = vec![val; recs.len()];
+                f.add_variable::<f64>(name, &["time", "patch"])
+                    .unwrap()
+                    .put_values(&vals, ..)
+                    .unwrap();
+            }
+        };
+
+        // 2024-01-01 00:00 in minutes since 1900-01-01 (2024 is leap year):
+        let jan1_min = colm_hist::schedule::tick_seconds(2024, 1, 0).unwrap() / 60;
+        let jan1_min = i32::try_from(jan1_min).unwrap();
+        let monthly_shift = 21_600_i32;
+        let daily_shift = 720_i32;
+        let hourly_shift = 30_i32;
+
+        // 1. All-legacy Monthly Jan (31d, ends 2024-02-01, label 2024-01-17) + Daily Jan 20 (ends Jan 21) -> REJECTED!
+        let mix_mon_day = tmp.join("mix_mon_day");
+        let feb1_label = jan1_min + 31 * 1440 - monthly_shift;
+        let jan21_daily_label = jan1_min + 21 * 1440 - daily_shift;
+        write_legacy_file(
+            &mix_mon_day,
+            "demo_cdr_hist_2024-01.nc",
+            &[(feb1_label, Some(31.0 * 86_400.0))],
+        );
+        write_legacy_file(
+            &mix_mon_day,
+            "demo_cdr_hist_2024-01-20.nc",
+            &[(jan21_daily_label, Some(86_400.0))],
+        );
+        let err_md = build_summary_json(&mix_mon_day).unwrap_err();
+        assert!(
+            format!("{err_md:#}").contains("mixes output cadences"),
+            "got: {err_md:#}"
+        );
+
+        // 2. All-legacy Daily Jan 1 + Hourly Jan 1 18:00 -> REJECTED!
+        let mix_day_hr = tmp.join("mix_day_hr");
+        write_legacy_file(
+            &mix_day_hr,
+            "demo_cdr_hist_2024-01-01a.nc",
+            &[(jan1_min + 1440 - daily_shift, Some(86_400.0))],
+        );
+        write_legacy_file(
+            &mix_day_hr,
+            "demo_cdr_hist_2024-01-01b.nc",
+            &[(jan1_min + 18 * 60 - hourly_shift, Some(3_600.0))],
+        );
+        let err_dh = build_summary_json(&mix_day_hr).unwrap_err();
+        assert!(
+            format!("{err_dh:#}").contains("mixes output cadences"),
+            "got: {err_dh:#}"
+        );
+
+        // 3. Phase-mismatched 86400s TIMESTEP after DAILY (DAILY 12:00 vs TIMESTEP 18:00 -> 18h overlap) -> REJECTED!
+        let phase_bad = tmp.join("phase_bad");
+        write_legacy_file(
+            &phase_bad,
+            "demo_cdr_hist_2024-01-01.nc",
+            &[(jan1_min + 1440 - daily_shift, Some(86_400.0))],
+        );
+        write_legacy_file(
+            &phase_bad,
+            "demo_cdr_hist_2024-01-02.nc",
+            &[(jan1_min + 2 * 1440 - 360, Some(86_400.0))],
+        );
+        let err_phase = build_summary_json(&phase_bad).unwrap_err();
+        assert!(
+            format!("{err_phase:#}").contains("misaligned cadence phase"),
+            "got: {err_phase:#}"
+        );
+
+        // 4. Apr 2024 MONTHLY (30d) + 30d non-calendar TIMESTEP -> REJECTED!
+        let apr_end_min =
+            i32::try_from(colm_hist::schedule::tick_seconds(2024, 122, 0).unwrap() / 60).unwrap(); // May 1 in leap 2024 (doy 31+29+31+30+1=122)
+        let fake_mon = tmp.join("fake_mon");
+        write_legacy_file(
+            &fake_mon,
+            "demo_cdr_hist_2024-04.nc",
+            &[(apr_end_min - monthly_shift, Some(30.0 * 86_400.0))],
+        );
+        write_legacy_file(
+            &fake_mon,
+            "demo_cdr_hist_2024-05.nc",
+            &[(
+                apr_end_min + 30 * 1440 - monthly_shift,
+                Some(30.0 * 86_400.0),
+            )],
+        );
+        let err_fake_mon = build_summary_json(&fake_mon).unwrap_err();
+        assert!(
+            format!("{err_fake_mon:#}").contains("MONTHLY calendar boundaries"),
+            "got: {err_fake_mon:#}"
+        );
+
+        // 5. Multi-file all-legacy missing `CDR_INTERVAL_SECONDS` -> REJECTED!
+        let no_interval = tmp.join("no_interval");
+        write_legacy_file(
+            &no_interval,
+            "demo_cdr_hist_2024-01-01.nc",
+            &[(jan1_min + 1440 - daily_shift, None)],
+        );
+        write_legacy_file(
+            &no_interval,
+            "demo_cdr_hist_2024-01-02.nc",
+            &[(jan1_min + 2 * 1440 - daily_shift, None)],
+        );
+        let err_noint = build_summary_json(&no_interval).unwrap_err();
+        assert!(
+            format!("{err_noint:#}").contains("CDR_INTERVAL_SECONDS"),
+            "got: {err_noint:#}"
+        );
+
+        // 6. Valid pure single-cadence legacy Monthly (2024-01 31d + 2024-02 29d) & Yearly (2024 366d + 2025 365d) -> PASS!
+        let ok_monthly = tmp.join("ok_monthly");
+        let mar1_label = jan1_min + (31 + 29) * 1440 - monthly_shift;
+        write_legacy_file(
+            &ok_monthly,
+            "demo_cdr_hist_2024-01.nc",
+            &[(feb1_label, Some(31.0 * 86_400.0))],
+        );
+        write_legacy_file(
+            &ok_monthly,
+            "demo_cdr_hist_2024-02.nc",
+            &[(mar1_label, Some(29.0 * 86_400.0))],
+        );
+        let res_mon = build_single_summary(&ok_monthly).unwrap();
+        assert_eq!(res_mon.time_unix.len(), 2);
+
+        let ok_yearly = tmp.join("ok_yearly");
+        let yearly_shift = 262_800_i32;
+        let y2025_jan1 =
+            i32::try_from(colm_hist::schedule::tick_seconds(2025, 1, 0).unwrap() / 60).unwrap();
+        let y2026_jan1 =
+            i32::try_from(colm_hist::schedule::tick_seconds(2026, 1, 0).unwrap() / 60).unwrap();
+        write_legacy_file(
+            &ok_yearly,
+            "demo_cdr_hist_2024.nc",
+            &[(y2025_jan1 - yearly_shift, Some(366.0 * 86_400.0))],
+        );
+        write_legacy_file(
+            &ok_yearly,
+            "demo_cdr_hist_2025.nc",
+            &[(y2026_jan1 - yearly_shift, Some(365.0 * 86_400.0))],
+        );
+        let res_yr = build_single_summary(&ok_yearly).unwrap();
+        assert_eq!(res_yr.time_unix.len(), 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -541,7 +541,36 @@ fn run() -> Result<()> {
             None
         }
     };
-    drop(restart_read_guard);
+    let initial_identity = capture_restart_template_identity(
+        &restarts.initial,
+        templates.iter().any(|t| t.pft.is_some()),
+        templates.first().is_some_and(|t| t.bgc.is_some()),
+        templates.iter().any(|t| t.urban.is_some()),
+    )?;
+    let initial_dir = restarts
+        .initial
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let final_out_dir = outputs
+        .restart_out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let initial_overlaps_outputs = same_dir_path(initial_dir, final_out_dir)
+        || outputs
+            .periodic
+            .as_ref()
+            .is_some_and(|p| path_is_under(initial_dir, &p.directory));
+    // 单点平铺布局允许 `restarts.initial` 与输出共享父目录，若在写出阶段仍持读锁会在发布
+    // 互斥锁处自锁；因此仅在目录重叠时提前释放，写入前再通过 `_input_guard + identity`
+    // 二次校验防止跨代混读。
+    let restart_read_guard = if initial_overlaps_outputs {
+        drop(restart_read_guard);
+        None
+    } else {
+        restart_read_guard
+    };
     let mut runtime = PointRuntime::open(config)?;
     if let Some(downscaling) = downscaling {
         runtime = runtime.with_downscaling(downscaling);
@@ -555,6 +584,7 @@ fn run() -> Result<()> {
         &mut runtime,
         &templates,
         &restarts.initial,
+        Some(&initial_identity),
         &outputs.restart_out,
         outputs.periodic.as_ref(),
         session,
@@ -562,6 +592,7 @@ fn run() -> Result<()> {
         run_end,
         cdr_history.as_mut(),
     )?;
+    drop(restart_read_guard);
     println!(
         "colm-rs: {} step(s) on patch(es) {:?}; wrote {}",
         summary.steps,
@@ -2702,7 +2733,20 @@ fn run_spatial_segment(
         }
         _ => None,
     };
-    drop(restart_read_guard);
+    let block_identities = topology
+        .blocks
+        .iter()
+        .zip(&block_files)
+        .map(|((_, patches), files)| {
+            let slice = &templates[patches.clone()];
+            capture_restart_template_identity(
+                &files.time,
+                slice.iter().any(|t| t.pft.is_some()),
+                slice.first().is_some_and(|t| t.bgc.is_some()),
+                slice.iter().any(|t| t.urban.is_some()),
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
     let window_end = clock_style_end(config.end);
     let steps = runtime.run(
         &templates,
@@ -2791,6 +2835,7 @@ fn run_spatial_segment(
                         let staged_land = write_block_restarts(
                             &topology.blocks,
                             &block_files,
+                            &block_identities,
                             &staged_periodic,
                             step.clock.end_time,
                             &templates,
@@ -2897,6 +2942,11 @@ fn run_spatial_segment(
                         }
                         let stage_label_dir = staged_root.join(&label);
                         let final_label_dir = base_dir.join(&label);
+                        ensure!(
+                            !same_dir_path(&final_label_dir, &start_restart_dir),
+                            "refusing to overwrite active input restart directory {}",
+                            start_restart_dir.display()
+                        );
                         publish_staged_checkpoint_dir(
                             &stage_label_dir,
                             &final_label_dir,
@@ -2910,6 +2960,7 @@ fn run_spatial_segment(
                         write_block_restarts(
                             &topology.blocks,
                             &block_files,
+                            &block_identities,
                             &periodic,
                             step.clock.end_time,
                             &templates,
@@ -3030,6 +3081,7 @@ fn run_spatial_segment(
         let staged_land = write_block_restarts(
             &topology.blocks,
             &block_files,
+            &block_identities,
             &staged_finals,
             config.end,
             &templates,
@@ -3130,6 +3182,11 @@ fn run_spatial_segment(
         }
         let stage_label_dir = staged_root.join(&label);
         let final_label_dir = base_dir.join(&label);
+        ensure!(
+            !same_dir_path(&final_label_dir, &start_restart_dir),
+            "refusing to overwrite active input restart directory {}",
+            start_restart_dir.display()
+        );
         publish_staged_checkpoint_dir(
             &stage_label_dir,
             &final_label_dir,
@@ -3147,6 +3204,7 @@ fn run_spatial_segment(
         let written = write_block_restarts(
             &topology.blocks,
             &block_files,
+            &block_identities,
             &finals,
             config.end,
             &templates,
@@ -3207,6 +3265,7 @@ fn run_spatial_segment(
         }
         written
     };
+    drop(restart_read_guard);
     // 逐个列出全部块的重启路径会占满一行，只报个数与目录。多进程时只让 root 打，
     // worker 的日志留给失败诊断。
     if spmd.is_none_or(|plan| plan.is_root()) {
@@ -5314,6 +5373,7 @@ fn river_restart_path(restart: &Path, name: &str, label: &str, year: i64) -> Pat
 fn write_block_restarts(
     blocks: &[(String, std::ops::Range<usize>)],
     files: &[RestartStateFiles],
+    block_identities: &[RestartTemplateIdentity],
     periodic: &[PeriodicRestarts],
     end_time: CalendarTime,
     templates: &[StandardLctRestartTemplate],
@@ -5359,6 +5419,7 @@ fn write_block_restarts(
         .find_map(|t| t.cdr.as_ref().map(|(rt, _)| rt.restart_metadata()));
     let write_block =
         |((_, patches), files): (&(String, std::ops::Range<usize>), &RestartStateFiles),
+         identity: Option<&RestartTemplateIdentity>,
          periodic: &PeriodicRestarts|
          -> Result<PathBuf> {
             let path = periodic.path(end_time);
@@ -5368,6 +5429,7 @@ fn write_block_restarts(
                 &snapshots[patches.clone()],
                 &files.time,
                 &path,
+                identity,
             )?;
             append_material_restart(
                 &templates[patches.clone()],
@@ -5419,16 +5481,22 @@ fn write_block_restarts(
             blocks
                 .par_iter()
                 .zip(files.par_iter())
+                .enumerate()
                 .zip(periodic.par_iter())
-                .map(|((block, files), periodic)| write_block((block, files), periodic))
+                .map(|((idx, (block, files)), periodic)| {
+                    write_block((block, files), block_identities.get(idx), periodic)
+                })
                 .collect::<Result<Vec<_>>>()
         })?
     } else {
         blocks
             .iter()
             .zip(files)
+            .enumerate()
             .zip(periodic)
-            .map(|((block, files), periodic)| write_block((block, files), periodic))
+            .map(|((idx, (block, files)), periodic)| {
+                write_block((block, files), block_identities.get(idx), periodic)
+            })
             .collect::<Result<Vec<_>>>()?
     };
     Ok(written)
@@ -5895,6 +5963,7 @@ fn run_snow(
     runtime: &mut PointRuntime,
     templates: &[StandardLctRestartTemplate],
     restart_in: &Path,
+    restart_in_identity: Option<&RestartTemplateIdentity>,
     restart_out: &Path,
     periodic: Option<&PeriodicRestarts>,
     session: Option<HistorySession>,
@@ -5955,6 +6024,7 @@ fn run_snow(
                         states,
                         &snapshots,
                         restart_in,
+                        restart_in_identity,
                         &path,
                         history_restart,
                         step.clock.end_time,
@@ -5988,6 +6058,7 @@ fn run_snow(
         &states,
         &last,
         restart_in,
+        restart_in_identity,
         restart_out,
         history_restart,
         run_end,
@@ -6006,6 +6077,7 @@ fn write_single_point_checkpoint(
     states: &[StandardLctSnowSoilState],
     snapshots: &[RestartSnapshot],
     restart_in: &Path,
+    restart_in_identity: Option<&RestartTemplateIdentity>,
     restart_out: &Path,
     history_restart: &HistoryRestart,
     end_time: CalendarTime,
@@ -6029,7 +6101,14 @@ fn write_single_point_checkpoint(
         let mut stage =
             StagedCheckpointDir::new(final_parent.join(format!(".cdr-stage-{stage_id}")))?;
         let staged_path = stage.path().join(file_name);
-        write_evolved_restart(templates, states, snapshots, restart_in, &staged_path)?;
+        write_evolved_restart(
+            templates,
+            states,
+            snapshots,
+            restart_in,
+            &staged_path,
+            restart_in_identity,
+        )?;
         append_material_restart(templates, states, &staged_path, None)?;
         mark_history_restart(
             &staged_path,
@@ -6076,7 +6155,14 @@ fn write_single_point_checkpoint(
         let _ = std::fs::remove_dir(&stage_dir);
         stage.disarm();
     } else {
-        write_evolved_restart(templates, states, snapshots, restart_in, restart_out)?;
+        write_evolved_restart(
+            templates,
+            states,
+            snapshots,
+            restart_in,
+            restart_out,
+            restart_in_identity,
+        )?;
         append_material_restart(templates, states, restart_out, None)?;
         mark_history_restart(
             restart_out,
@@ -6692,6 +6778,152 @@ struct CheckpointReadGuard {
     _lock: Option<std::fs::File>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    len: u64,
+    modified_ns: Option<i128>,
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+}
+
+#[derive(Clone, Debug)]
+struct RestartTemplateIdentity {
+    main_path: PathBuf,
+    main_file: FileIdentity,
+    main_cdr_checkpoint_id: Option<String>,
+    pft: Option<(PathBuf, FileIdentity)>,
+    bgc: Option<(PathBuf, FileIdentity)>,
+    urban: Option<(PathBuf, FileIdentity)>,
+}
+
+fn urban_restart_path(path: &Path) -> Result<PathBuf> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("a restart path has no file name")?;
+    Ok(path.with_file_name(name.replacen("_restart_", "_restart_urban_", 1)))
+}
+
+fn capture_file_identity(path: &Path) -> Result<FileIdentity> {
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("cannot inspect restart file {}", path.display()))?;
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i128::try_from(d.as_nanos()).ok());
+    #[cfg(unix)]
+    let dev_ino = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    Ok(FileIdentity {
+        len: meta.len(),
+        modified_ns,
+        #[cfg(unix)]
+        dev_ino,
+    })
+}
+
+fn capture_restart_template_identity(
+    main_path: &Path,
+    needs_pft: bool,
+    needs_bgc: bool,
+    needs_urban: bool,
+) -> Result<RestartTemplateIdentity> {
+    let main_file = capture_file_identity(main_path)?;
+    let main_cdr_checkpoint_id = colm_runtime::cdr_io::read_restart_checkpoint_id(main_path)?;
+    let capture_sub = |needed: bool, resolve: fn(&Path) -> Result<PathBuf>| -> Result<_> {
+        if needed {
+            let path = resolve(main_path)?;
+            let id = capture_file_identity(&path)?;
+            Ok(Some((path, id)))
+        } else {
+            Ok(None)
+        }
+    };
+    let pft = capture_sub(needs_pft, colm_runtime::pft::pft_restart_path)?;
+    let bgc = capture_sub(needs_bgc, colm_runtime::bgc::bgc_time_path)?;
+    let urban = capture_sub(needs_urban, urban_restart_path)?;
+    Ok(RestartTemplateIdentity {
+        main_path: main_path.to_path_buf(),
+        main_file,
+        main_cdr_checkpoint_id,
+        pft,
+        bgc,
+        urban,
+    })
+}
+
+fn verify_restart_template_identity(
+    expected: &RestartTemplateIdentity,
+    main_path: &Path,
+    needs_pft: bool,
+    needs_bgc: bool,
+    needs_urban: bool,
+) -> Result<()> {
+    ensure!(
+        main_path == expected.main_path,
+        "input restart path changed from {} to {}",
+        expected.main_path.display(),
+        main_path.display()
+    );
+    let actual_main = capture_file_identity(main_path)?;
+    ensure!(
+        actual_main == expected.main_file,
+        "input restart file {} changed or was replaced by another checkpoint generation since startup; refusing to mix generations when writing checkpoint",
+        main_path.display()
+    );
+    let actual_ckpt_id = colm_runtime::cdr_io::read_restart_checkpoint_id(main_path)?;
+    ensure!(
+        actual_ckpt_id == expected.main_cdr_checkpoint_id,
+        "input restart {} checkpoint id changed from {:?} to {:?} since startup; refusing to mix generations",
+        main_path.display(),
+        expected.main_cdr_checkpoint_id,
+        actual_ckpt_id
+    );
+    for (label, captured, needed) in [
+        ("PFT", &expected.pft, needs_pft),
+        ("BGC", &expected.bgc, needs_bgc),
+        ("urban", &expected.urban, needs_urban),
+    ] {
+        if let Some((sub_path, expected_sub)) = captured {
+            let actual_sub = capture_file_identity(sub_path)?;
+            ensure!(
+                actual_sub == *expected_sub,
+                "input {label} restart file {} changed or was replaced by another checkpoint generation since startup; refusing to mix generations when writing checkpoint",
+                sub_path.display()
+            );
+        } else if needed {
+            bail!(
+                "template uses {label} subgrid for {}, but startup identity did not capture a {label} restart",
+                main_path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn same_dir_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn path_is_under(path: &Path, root: &Path) -> bool {
+    if path.starts_with(root) {
+        return true;
+    }
+    match (std::fs::canonicalize(path), std::fs::canonicalize(root)) {
+        (Ok(cp), Ok(cr)) => cp.starts_with(&cr),
+        _ => false,
+    }
+}
+
 fn is_read_only_io_err(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         cause
@@ -6703,6 +6935,43 @@ fn is_read_only_io_err(err: &anyhow::Error) -> bool {
                 ) || matches!(io_err.raw_os_error(), Some(1 | 13 | 30))
             })
     })
+}
+
+fn is_rofs_io_err(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io_err| {
+                io_err.kind() == std::io::ErrorKind::ReadOnlyFilesystem
+                    || matches!(io_err.raw_os_error(), Some(30))
+            })
+    })
+}
+
+fn is_lock_timeout_err(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::TimedOut)
+    })
+}
+
+fn is_truly_readonly_restart_dir(dir: &Path, err: &anyhow::Error) -> bool {
+    if is_rofs_io_err(err) {
+        return true;
+    }
+    let Ok(meta) = std::fs::metadata(dir) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o222) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.permissions().readonly()
+    }
 }
 
 fn verify_clean_readonly_restart_dir(dir: &Path) -> Result<()> {
@@ -6757,16 +7026,15 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
         return Ok(CheckpointReadGuard { _lock: None });
     }
     let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
-    for _ in 0..4 {
-        let lock_meta = std::fs::symlink_metadata(&lock_path);
-        if let Ok(meta) = &lock_meta {
+    for _ in 0..64 {
+        if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
             ensure!(
                 !meta.file_type().is_symlink() && !meta.is_dir(),
                 "refusing to lock unsafe checkpoint lock path {}",
                 lock_path.display()
             );
         }
-        match colm_case::file_lock::shared(&lock_path) {
+        match colm_case::file_lock::shared_readable(&lock_path) {
             Ok(sh_lock) => {
                 if !dir_needs_checkpoint_recovery_or_sweep(dir)? {
                     return Ok(CheckpointReadGuard {
@@ -6774,12 +7042,26 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
                     });
                 }
                 drop(sh_lock);
-                let ex_lock = acquire_checkpoint_publish_lock(dir)?;
-                let _ = recover_incomplete_checkpoint_publish_locked(dir)?;
-                drop(ex_lock);
+                match try_acquire_checkpoint_publish_lock(
+                    dir,
+                    std::time::Duration::from_millis(100),
+                ) {
+                    Ok(ex_lock) => {
+                        let _ = recover_incomplete_checkpoint_publish_locked(dir)?;
+                        drop(ex_lock);
+                    }
+                    Err(err) if is_lock_timeout_err(&err) => {
+                        // Another rank/reader already owns LOCK_EX to recover or already
+                        // transitioned back to LOCK_SH (e.g. SPMD barrier): re-enter the shared
+                        // lock path instead of deadlocking on a blocking LOCK_EX upgrade.
+                        std::thread::yield_now();
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                }
             }
-            Err(err) if is_read_only_io_err(&err) => {
-                if let Ok(meta) = lock_meta {
+            Err(err) if is_read_only_io_err(&err) => match std::fs::symlink_metadata(&lock_path) {
+                Ok(meta) => {
                     ensure!(
                         !meta.file_type().is_symlink() && meta.is_file(),
                         "refusing to lock unsafe checkpoint lock path {}",
@@ -6792,9 +7074,35 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
                         _lock: Some(sh_lock),
                     });
                 }
-                verify_clean_readonly_restart_dir(dir)?;
-                return Ok(CheckpointReadGuard { _lock: None });
-            }
+                Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
+                    ensure!(
+                            is_truly_readonly_restart_dir(dir, &err),
+                            "cannot acquire checkpoint lock {} and directory {} is not strictly read-only; refusing to bypass publish lock",
+                            lock_path.display(),
+                            dir.display()
+                        );
+                    verify_clean_readonly_restart_dir(dir)?;
+                    match std::fs::symlink_metadata(&lock_path) {
+                        Err(recheck) if recheck.kind() == std::io::ErrorKind::NotFound => {
+                            return Ok(CheckpointReadGuard { _lock: None });
+                        }
+                        Ok(_) => {
+                            std::thread::yield_now();
+                            continue;
+                        }
+                        Err(recheck) => {
+                            return Err(recheck).with_context(|| {
+                                format!("cannot inspect checkpoint lock {}", lock_path.display())
+                            });
+                        }
+                    }
+                }
+                Err(meta_err) => {
+                    return Err(meta_err).with_context(|| {
+                        format!("cannot inspect checkpoint lock {}", lock_path.display())
+                    });
+                }
+            },
             Err(err) => return Err(err),
         }
     }
@@ -6813,7 +7121,23 @@ fn acquire_checkpoint_publish_lock(dir: &Path) -> Result<std::fs::File> {
             lock_path.display()
         );
     }
-    colm_case::file_lock::exclusive(&lock_path)
+    colm_case::file_lock::exclusive_shared_readable(&lock_path)
+        .with_context(|| format!("cannot acquire checkpoint lock {}", lock_path.display()))
+}
+
+fn try_acquire_checkpoint_publish_lock(
+    dir: &Path,
+    timeout: std::time::Duration,
+) -> Result<std::fs::File> {
+    let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
+    if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
+        ensure!(
+            !meta.file_type().is_symlink() && !meta.is_dir(),
+            "refusing to lock unsafe checkpoint lock path {}",
+            lock_path.display()
+        );
+    }
+    colm_case::file_lock::exclusive_timeout_shared_readable(&lock_path, timeout)
         .with_context(|| format!("cannot acquire checkpoint lock {}", lock_path.display()))
 }
 
@@ -7799,17 +8123,37 @@ fn write_evolved_restart(
     snapshots: &[RestartSnapshot],
     restart_in: &Path,
     restart_out: &Path,
+    expected_identity: Option<&RestartTemplateIdentity>,
 ) -> Result<()> {
     ensure!(
         templates.len() == states.len() && templates.len() == snapshots.len(),
         "every written patch needs a template, a state, and a snapshot"
     );
-    let source = colm_init::RestartFile::open(restart_in)?;
+    let in_dir = restart_in.parent().filter(|p| !p.as_os_str().is_empty());
+    let _input_guard = in_dir.map(prepare_restart_dir_for_read).transpose()?;
     let pft_in = colm_runtime::pft::pft_restart_path(restart_in)?;
+    let needs_pft = templates.iter().any(|template| template.pft.is_some());
+    let _pft_guard = if needs_pft || expected_identity.is_some_and(|id| id.pft.is_some()) {
+        pft_in
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .filter(|p| in_dir.is_none_or(|d| !same_dir_path(p, d)))
+            .map(prepare_restart_dir_for_read)
+            .transpose()?
+    } else {
+        None
+    };
+    if let Some(expected) = expected_identity {
+        let needs_bgc = states.first().is_some_and(|s| s.bgc.is_some());
+        let needs_urban = templates
+            .iter()
+            .zip(states)
+            .any(|(t, s)| t.urban.is_some() && s.urban.is_some());
+        verify_restart_template_identity(expected, restart_in, needs_pft, needs_bgc, needs_urban)?;
+    }
+    let source = colm_init::RestartFile::open(restart_in)?;
     // 空间算例的第一个 patch 不一定是土壤 patch：只要有一个 patch 带 PFT 就有 PFT 重启。
-    let pft_source = templates
-        .iter()
-        .any(|template| template.pft.is_some())
+    let pft_source = needs_pft
         .then(|| colm_init::RestartFile::open(&pft_in))
         .transpose()?;
     let slots = templates
@@ -7923,7 +8267,7 @@ fn write_evolved_restart(
         )?;
     }
     // BGC 的 patch 级时间变量另有一份（`<case>_restart_bgc_<date>_…nc`）。
-    if states[0].bgc.is_some() {
+    if states.first().is_some_and(|s| s.bgc.is_some()) {
         let bgc_in = colm_runtime::bgc::bgc_time_path(restart_in)?;
         let bgc_source = colm_init::RestartFile::open(&bgc_in)?;
         let lists = states
@@ -7959,15 +8303,8 @@ fn write_evolved_restart(
         })
         .collect::<Vec<_>>();
     if !urban_patches.is_empty() {
-        let urban_path = |path: &Path| -> Result<std::path::PathBuf> {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .context("a restart path has no file name")?;
-            Ok(path.with_file_name(name.replacen("_restart_", "_restart_urban_", 1)))
-        };
         let urban_count =
-            colm_init::RestartFile::open(&urban_path(restart_in)?)?.dimension("urban")?;
+            colm_init::RestartFile::open(&urban_restart_path(restart_in)?)?.dimension("urban")?;
         let mut merged: Option<Vec<colm_init::RestartOverride>> = None;
         for (template, state, urban_template, urban, masked) in urban_patches {
             // `UrbanLAI_readin` 同时写 `urb_lai(u)` 与 `tlai(npatch)`（两者恒等），所以装了城市月度
@@ -8002,8 +8339,8 @@ fn write_evolved_restart(
             }
         }
         write_restart(
-            &urban_path(restart_in)?,
-            &urban_path(restart_out)?,
+            &urban_restart_path(restart_in)?,
+            &urban_restart_path(restart_out)?,
             merged.expect("at least one urban patch").as_slice(),
         )?;
     }

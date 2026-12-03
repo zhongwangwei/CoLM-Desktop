@@ -1190,3 +1190,295 @@ fn cdr_read_guard_blocks_concurrent_publish_and_supports_readonly_dirs_while_mis
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn cdr_prepare_restart_dir_concurrent_recovery_does_not_deadlock_spmd_barrier() {
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_spmd_rec_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let dir = tmp_dir.join("restart");
+    let mirror_name = format!("{CDR_PUBLISH_MIRROR_PREFIX}spmd");
+    let mirror_dir = dir.join(&mirror_name);
+    std::fs::create_dir_all(&mirror_dir).unwrap();
+
+    let main_name = "case_restart_2020-01-02_lc2020_b0.nc";
+    std::fs::write(mirror_dir.join(main_name), b"intact-old-main").unwrap();
+    std::fs::write(dir.join(main_name), b"partial-new-main").unwrap();
+    let txn = CdrPublishTxn {
+        backup_dir: mirror_name,
+        backed_up_files: vec![main_name.to_owned()],
+        published_files: vec![main_name.to_owned()],
+    };
+    std::fs::write(
+        dir.join(CDR_PUBLISH_TXN_FILE),
+        serde_json::to_vec(&txn).unwrap(),
+    )
+    .unwrap();
+
+    let n_ranks = 4;
+    let start_barrier = std::sync::Arc::new(std::sync::Barrier::new(n_ranks));
+    let spmd_barrier = std::sync::Arc::new(std::sync::Barrier::new(n_ranks));
+    let (tx, rx) = std::sync::mpsc::channel();
+
+    let handles: Vec<_> = (0..n_ranks)
+        .map(|rank| {
+            let dir_c = dir.clone();
+            let sb = start_barrier.clone();
+            let eb = spmd_barrier.clone();
+            let tx_c = tx.clone();
+            std::thread::spawn(move || {
+                sb.wait();
+                let guard = prepare_restart_dir_for_read(&dir_c).unwrap();
+                // Simulate holding `restart_read_guard` across SPMD collective `exchange` at L1777.
+                eb.wait();
+                let bytes = std::fs::read(dir_c.join(main_name)).unwrap();
+                assert_eq!(bytes, b"intact-old-main", "rank {rank} saw wrong content");
+                drop(guard);
+                tx_c.send(rank).unwrap();
+            })
+        })
+        .collect();
+    drop(tx);
+
+    for _ in 0..n_ranks {
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("concurrent prepare_restart_dir_for_read + SPMD barrier deadlocked");
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert!(!dir.join(CDR_PUBLISH_TXN_FILE).exists());
+    assert!(!mirror_dir.exists());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn cdr_readonly_fallback_refuses_lock_bypass_on_writable_or_unreadable_lock_dirs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_ro_bypass_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let main_name = "case_restart_2020-01-02_lc2020_b0.nc";
+
+    // 1. Existing `.cdr-publish.lock` that cannot be opened read-only (e.g. peer's `0o600` or
+    //    `0o000`) MUST fail instead of silently returning `CheckpointReadGuard { _lock: None }`.
+    let unred_dir = tmp_dir.join("unreadable_lock");
+    std::fs::create_dir_all(&unred_dir).unwrap();
+    std::fs::write(unred_dir.join(main_name), b"main").unwrap();
+    let unred_lock = unred_dir.join(CDR_PUBLISH_LOCK_FILE);
+    std::fs::write(&unred_lock, b"").unwrap();
+    std::fs::set_permissions(&unred_lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let err_unred = match prepare_restart_dir_for_read(&unred_dir) {
+        Ok(_) => panic!("must refuse to bypass unreadable .cdr-publish.lock"),
+        Err(err) => err,
+    };
+    assert!(
+        format!("{err_unred:#}").contains("cannot lock"),
+        "got: {err_unred:#}"
+    );
+    std::fs::set_permissions(&unred_lock, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    // 2. Existing `0o444` `.cdr-publish.lock` triggers PermissionDenied on `shared_readable`,
+    //    then acquires a REAL `LOCK_SH` via `shared_readonly` that still blocks writers.
+    let ro_lock_dir = tmp_dir.join("ro_lock_file");
+    std::fs::create_dir_all(&ro_lock_dir).unwrap();
+    std::fs::write(ro_lock_dir.join(main_name), b"main").unwrap();
+    let ro_lock = ro_lock_dir.join(CDR_PUBLISH_LOCK_FILE);
+    std::fs::write(&ro_lock, b"").unwrap();
+    std::fs::set_permissions(&ro_lock, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let ro_lock_guard = prepare_restart_dir_for_read(&ro_lock_dir).unwrap();
+    // Restore write bit so writer can open the file, without dropping `ro_lock_guard`'s inode lock:
+    std::fs::set_permissions(&ro_lock, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let writer_blocked =
+        try_acquire_checkpoint_publish_lock(&ro_lock_dir, std::time::Duration::from_millis(40))
+            .unwrap_err();
+    assert!(is_lock_timeout_err(&writer_blocked));
+    drop(ro_lock_guard);
+    let writer_ok =
+        try_acquire_checkpoint_publish_lock(&ro_lock_dir, std::time::Duration::from_millis(40))
+            .unwrap();
+    drop(writer_ok);
+
+    // 3. Non-strictly-read-only directory (`0o575`, writable by another user/group) without a
+    //    lock file must refuse `_lock: None` bypass.
+    let peer_writable_dir = tmp_dir.join("peer_writable");
+    std::fs::create_dir_all(&peer_writable_dir).unwrap();
+    std::fs::write(peer_writable_dir.join(main_name), b"main").unwrap();
+    std::fs::set_permissions(&peer_writable_dir, std::fs::Permissions::from_mode(0o575)).unwrap();
+    let err_non_ro = match prepare_restart_dir_for_read(&peer_writable_dir) {
+        Ok(_) => panic!("must refuse lockless bypass on 0o575 group-writable dir"),
+        Err(err) => err,
+    };
+    assert!(
+        format!("{err_non_ro:#}").contains("not strictly read-only"),
+        "got: {err_non_ro:#}"
+    );
+    std::fs::set_permissions(&peer_writable_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 4. Strictly read-only `0o555` directory without `.cdr-publish.lock` still succeeds.
+    let strict_ro = tmp_dir.join("strict_ro");
+    std::fs::create_dir_all(&strict_ro).unwrap();
+    std::fs::write(strict_ro.join(main_name), b"main").unwrap();
+    std::fs::set_permissions(&strict_ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let strict_guard = prepare_restart_dir_for_read(&strict_ro).unwrap();
+    drop(strict_guard);
+    std::fs::set_permissions(&strict_ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn cdr_write_evolved_restart_locks_input_and_rejects_replaced_main_or_pft_generation() {
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_tmpl_gen_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let in_dir = tmp_dir.join("in_ckpt");
+    let out_dir = tmp_dir.join("out_ckpt");
+    std::fs::create_dir_all(&in_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let restart_in = in_dir.join("case_restart_2020-01-01-00000_lc2020_w180_s90.nc");
+    let pft_in = colm_runtime::pft::pft_restart_path(&restart_in).unwrap();
+    let bgc_in = colm_runtime::bgc::bgc_time_path(&restart_in).unwrap();
+    let urban_in = urban_restart_path(&restart_in).unwrap();
+    {
+        let mut f = netcdf::create(&restart_in).unwrap();
+        f.add_attribute("cdr_checkpoint_id", "gen1").unwrap();
+        let mut fp = netcdf::create(&pft_in).unwrap();
+        fp.add_attribute("tag", "pft-gen1").unwrap();
+        let mut fb = netcdf::create(&bgc_in).unwrap();
+        fb.add_attribute("tag", "bgc-gen1").unwrap();
+        let mut fu = netcdf::create(&urban_in).unwrap();
+        fu.add_attribute("tag", "urban-gen1").unwrap();
+    }
+
+    let id_gen1 = capture_restart_template_identity(&restart_in, true, true, true).unwrap();
+
+    // 1. Active publish lock on `restart_in`'s directory blocks `write_evolved_restart`.
+    let pub_lock = acquire_checkpoint_publish_lock(&in_dir).unwrap();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_bg = done.clone();
+    let rin_bg = restart_in.clone();
+    let rout_bg = out_dir.join("out.nc");
+    let id_bg = id_gen1.clone();
+    let handle = std::thread::spawn(move || {
+        let err =
+            write_evolved_restart(&[], &[], &[], &rin_bg, &rout_bg, Some(&id_bg)).unwrap_err();
+        done_bg.store(true, std::sync::atomic::Ordering::SeqCst);
+        format!("{err:#}")
+    });
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!(
+        !done.load(std::sync::atomic::Ordering::SeqCst),
+        "write_evolved_restart must acquire input read lock before inspecting/reading templates"
+    );
+    drop(pub_lock);
+    let msg = handle.join().unwrap();
+    assert!(
+        msg.contains("every written patch needs its own overrides"),
+        "expected identity verification to pass and fail only on empty slices, got: {msg}"
+    );
+
+    // 2. Replace main restart across generations (`gen1` -> `gen2`): identity check rejects it.
+    let stage1 = tmp_dir.join(".stage1");
+    std::fs::create_dir_all(&stage1).unwrap();
+    let staged_main = stage1.join(restart_in.file_name().unwrap());
+    {
+        let mut f = netcdf::create(&staged_main).unwrap();
+        f.add_attribute("cdr_checkpoint_id", "gen2-replaced")
+            .unwrap();
+        f.add_attribute("extra_gen2", "different-bytes").unwrap();
+    }
+    publish_staged_checkpoint_dir(&stage1, &in_dir, &[staged_main], &[]).unwrap();
+
+    let err_main = write_evolved_restart(
+        &[],
+        &[],
+        &[],
+        &restart_in,
+        &out_dir.join("out.nc"),
+        Some(&id_gen1),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err_main:#}")
+            .contains("changed or was replaced by another checkpoint generation"),
+        "got: {err_main:#}"
+    );
+
+    // 3. Re-capture after main update, then replace ONLY `pft_in`, `bgc_in`, or `urban_in`: each swap is rejected.
+    let id_gen2 = capture_restart_template_identity(&restart_in, true, true, true).unwrap();
+    let stage2 = tmp_dir.join(".stage2");
+    std::fs::create_dir_all(&stage2).unwrap();
+    let staged_pft = stage2.join(pft_in.file_name().unwrap());
+    {
+        let mut fp = netcdf::create(&staged_pft).unwrap();
+        fp.add_attribute("tag", "pft-gen2-swapped-with-longer-attr")
+            .unwrap();
+    }
+    publish_staged_checkpoint_dir(&stage2, &in_dir, &[staged_pft], &[]).unwrap();
+
+    let err_pft = write_evolved_restart(
+        &[],
+        &[],
+        &[],
+        &restart_in,
+        &out_dir.join("out.nc"),
+        Some(&id_gen2),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err_pft:#}").contains("input PFT restart file"),
+        "got: {err_pft:#}"
+    );
+
+    let id_gen3 = capture_restart_template_identity(&restart_in, true, true, true).unwrap();
+    let stage3 = tmp_dir.join(".stage3");
+    std::fs::create_dir_all(&stage3).unwrap();
+    let staged_bgc = stage3.join(bgc_in.file_name().unwrap());
+    {
+        let mut fb = netcdf::create(&staged_bgc).unwrap();
+        fb.add_attribute("tag", "bgc-gen3-swapped-with-longer-attr")
+            .unwrap();
+    }
+    publish_staged_checkpoint_dir(&stage3, &in_dir, &[staged_bgc], &[]).unwrap();
+    let err_bgc = write_evolved_restart(
+        &[],
+        &[],
+        &[],
+        &restart_in,
+        &out_dir.join("out.nc"),
+        Some(&id_gen3),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err_bgc:#}").contains("input BGC restart file"),
+        "got: {err_bgc:#}"
+    );
+
+    let id_gen4 = capture_restart_template_identity(&restart_in, true, true, true).unwrap();
+    let stage4 = tmp_dir.join(".stage4");
+    std::fs::create_dir_all(&stage4).unwrap();
+    let staged_urban = stage4.join(urban_in.file_name().unwrap());
+    {
+        let mut fu = netcdf::create(&staged_urban).unwrap();
+        fu.add_attribute("tag", "urban-gen4-swapped-with-longer-attr")
+            .unwrap();
+    }
+    publish_staged_checkpoint_dir(&stage4, &in_dir, &[staged_urban], &[]).unwrap();
+    let err_urban = write_evolved_restart(
+        &[],
+        &[],
+        &[],
+        &restart_in,
+        &out_dir.join("out.nc"),
+        Some(&id_gen4),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err_urban:#}").contains("input urban restart file"),
+        "got: {err_urban:#}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

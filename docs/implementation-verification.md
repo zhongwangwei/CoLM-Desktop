@@ -46745,3 +46745,30 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 - `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
 - `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。
+
+---
+
+### 第十轮复审 4 项 P1 修复与全量复验（多进程/SPMD 启动防死锁、写出模板代际锁护、只读回退防绕锁、纯旧格式严格单一频率兼容）
+
+1. **限时退避锁升级消除多进程/SPMD 启动屏障死锁**（[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：
+   - `prepare_restart_dir_for_read` 在检测到目录需恢复/清扫时不再调用无限阻塞的 `acquire_checkpoint_publish_lock`，改为在 64 轮退避循环中先释放 `LOCK_SH`，再以 100 ms 上限尝试 `try_acquire_checkpoint_publish_lock`（底层 `colm_case::file_lock::exclusive_timeout_shared_readable`）；若超时则主动退回并重新竞争 `shared_readable`，避免一 rank 恢复后立即 reacquire `LOCK_SH` 并停在 `exchange`（SPMD 屏障）而另一 rank 永远卡死在阻塞 `LOCK_EX` 升级。
+2. **续跑写出全程保护输入模板与禁止跨代混用**（[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：
+   - 新增 `FileIdentity` 与 `RestartTemplateIdentity`（校验长度、`modified`、Unix `(dev, ino)`、`cdr_checkpoint_id` 以及 `pft`/`bgc`/`urban` 伴随模板重启文件），并在启动读取期间捕获基准指纹；`write_evolved_restart` 在重新打开磁盘输入模板前对输入目录持 `prepare_restart_dir_for_read` 共享读锁并强制通过 `verify_restart_template_identity` 校验未被并发替换为不同代（单点仅在输入与输出目录重叠时提前释放启动读锁以免自锁，由写入前二次持锁+身份校验防混代；空间路径将 `restart_read_guard` 持有至末次分块检查点写出完毕，并在空间发布前断言输出标签目录不等于输入目录）。
+3. **只读回退零 TOCTOU 与严格权限门禁、锁文件共享可读**（[file_lock.rs](crates/colm-case/src/file_lock.rs)、[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：
+   - `colm_case::file_lock` 新增 `exclusive_shared_readable` / `exclusive_timeout_shared_readable` / `shared_readable`（以 `0o644` 创建并受进程 umask 约束），既保留 `colm-agent::secrets` 等私有锁 `0o600` 隔离，又使只读协作者能通过 `shared_readonly` 真正持 `LOCK_SH`。
+   - `prepare_restart_dir_for_read` 的只读异常分支不再复用锁前缓存的 `lock_meta`，而是实时 `symlink_metadata(&lock_path)`：若锁文件存在则必须通过 `shared_readonly` 持锁成功（即使因 `0o600` 无权限打开也显式失败而不降级 `_lock: None`）；若锁文件 `NotFound`，仅当 `EROFS` 或目录权限位严格不可写（Unix `mode & 0o222 == 0`）且清理核验后复查锁文件仍 `NotFound` 时方允许无锁只读。
+4. **纯旧格式历史严格单一频率兼容，拦截隐式跨频率/相位漂移重复核算**（[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：
+   - 按方案 4A 在 `build_single_summary` 对纯旧格式（无 `CDR_WINDOW_START_SECONDS`/`CDR_WINDOW_END_SECONDS`）多记录场景收紧兼容规则：多文件旧历史必须每条均含正有限 `CDR_INTERVAL_SECONDS`（禁止由时间戳差分自证步长），按 `Yearly` / `Monthly` / `Daily` / `Hourly` / `Fixed` 分类并要求全域严格一致（其中 `YEARLY`/`MONTHLY` 逆推偏移后校验真实自然日历边界，`DAILY`/`HOURLY`/`FIXED` 校验步长网格相位对齐），同步将 `cdr_summary_aligns_river_series_when_earlier_file_omits_river_vars` 更新为带完整窗口变量的多频率测试用例。
+
+**第十轮全量实测验证（全部通过，0 警告 / 0 失败）**：
+- `cargo fmt --all --check` & `(cd gui/src-tauri && cargo fmt --all --check)`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 错误、0 工作区警告。
+- `cargo test -p colm-case -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-case` lib：`89 passed; 0 failed`（含 `shared_readable_locks_allow_readonly_shared_and_timeout_on_contention`）。
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`；集成测试 `drift_co2` `1 passed`、`drift_landcover` `1 passed`。
+  - `colm-model` lib：`62 passed; 0 failed`。
+  - `colm-runtime` lib：`296 passed; 0 failed; 2 ignored`；`colm-rs` bin：`18 passed; 0 failed`（含 `cdr_prepare_restart_dir_concurrent_recovery_does_not_deadlock_spmd_barrier`、`cdr_readonly_fallback_refuses_lock_bypass_on_writable_or_unreadable_lock_dirs` 及扩展覆盖 `pft`/`bgc`/`urban` 的 `cdr_write_evolved_restart_locks_input_and_rejects_replaced_main_or_pft_generation`）。
+  - `colm-cli`：`930 passed; 0 failed; 1 ignored` + `engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`（含 `cdr_summary_enforces_strict_single_cadence_for_legacy_history_and_rejects_overlap`）。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。

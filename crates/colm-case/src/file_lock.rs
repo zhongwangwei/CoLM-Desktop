@@ -10,22 +10,43 @@ enum LockMode {
 
 /// Blocks until exclusively locked; closing the returned file releases the lock, including on exit.
 pub fn exclusive(path: &Path) -> Result<std::fs::File> {
-    acquire(path, None, LockMode::Exclusive, false)
+    acquire(path, None, LockMode::Exclusive, false, 0o600)
 }
 
 /// Waits at most `timeout` for lock ownership; the file remains locked until closed.
 pub fn exclusive_timeout(path: &Path, timeout: std::time::Duration) -> Result<std::fs::File> {
-    acquire(path, Some(timeout), LockMode::Exclusive, false)
+    acquire(path, Some(timeout), LockMode::Exclusive, false, 0o600)
 }
 
 /// Blocks until a shared (read) lock is acquired, creating the lock file if needed.
 pub fn shared(path: &Path) -> Result<std::fs::File> {
-    acquire(path, None, LockMode::Shared, false)
+    acquire(path, None, LockMode::Shared, false, 0o600)
 }
 
 /// Blocks until a shared (read) lock is acquired on an existing file opened read-only.
 pub fn shared_readonly(path: &Path) -> Result<std::fs::File> {
-    acquire(path, None, LockMode::Shared, true)
+    acquire(path, None, LockMode::Shared, true, 0o600)
+}
+
+/// Blocks until exclusively locked, creating new lock files as `0o644` (subject to umask) so
+/// read-only peers can open them for `shared_readonly`.
+pub fn exclusive_shared_readable(path: &Path) -> Result<std::fs::File> {
+    acquire(path, None, LockMode::Exclusive, false, 0o644)
+}
+
+/// Waits at most `timeout` for exclusive lock ownership, creating new lock files as `0o644`
+/// (subject to umask) so read-only peers can open them for `shared_readonly`.
+pub fn exclusive_timeout_shared_readable(
+    path: &Path,
+    timeout: std::time::Duration,
+) -> Result<std::fs::File> {
+    acquire(path, Some(timeout), LockMode::Exclusive, false, 0o644)
+}
+
+/// Blocks until a shared (read) lock is acquired, creating new lock files as `0o644` (subject to
+/// umask) so read-only peers can open them for `shared_readonly`.
+pub fn shared_readable(path: &Path) -> Result<std::fs::File> {
+    acquire(path, None, LockMode::Shared, false, 0o644)
 }
 
 #[allow(unsafe_code)]
@@ -34,16 +55,18 @@ fn acquire(
     timeout: Option<std::time::Duration>,
     mode: LockMode,
     read_only: bool,
+    unix_create_mode: u32,
 ) -> Result<std::fs::File> {
     let began = std::time::Instant::now();
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
+    let _ = unix_create_mode;
     if !read_only {
         options.write(true).create(true).truncate(false);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            options.mode(unix_create_mode);
         }
     }
     let file = options.open(path).context("cannot open file lock")?;
@@ -306,6 +329,54 @@ mod tests {
         drop(r2);
         let w = exclusive_timeout(&path, std::time::Duration::ZERO).unwrap();
         drop(w);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn shared_readable_locks_allow_readonly_shared_and_timeout_on_contention() {
+        let path =
+            std::env::temp_dir().join(format!("colm-shared-readable-lock-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let ex = exclusive_shared_readable(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(
+                mode & 0o022,
+                0,
+                "lock file must not be group/world writable: {mode:#o}"
+            );
+            assert_eq!(
+                mode & 0o600,
+                0o600,
+                "lock file must keep owner rw: {mode:#o}"
+            );
+        }
+        let blocked =
+            exclusive_timeout_shared_readable(&path, std::time::Duration::from_millis(50))
+                .unwrap_err();
+        assert_eq!(
+            blocked.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        drop(ex);
+
+        let r1 = shared_readable(&path).unwrap();
+        let r2 = shared_readonly(&path).unwrap();
+        let blocked_writer =
+            exclusive_timeout_shared_readable(&path, std::time::Duration::from_millis(50))
+                .unwrap_err();
+        assert_eq!(
+            blocked_writer
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        drop(r1);
+        drop(r2);
+
         std::fs::remove_file(path).unwrap();
     }
 }
