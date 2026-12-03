@@ -1056,6 +1056,13 @@ fn copy_case(
                 );
                 fs::write(destination.join(&name).join(item.file_name()), bytes)?;
             }
+        } else if name == "cdr.toml" {
+            ensure!(
+                entry.file_type()?.is_file(),
+                "configuration must be a regular file: {}",
+                path.display()
+            );
+            copy_cdr_toml_and_assets(source, destination, Some(inputs))?;
         } else if path.extension().and_then(|s| s.to_str()) == Some("nml") || name == CASE_DATA_FILE
         {
             ensure!(
@@ -1068,6 +1075,85 @@ fn copy_case(
             fs::write(destination.join(name), bytes)?;
         }
     }
+    Ok(())
+}
+
+/// Copy `cdr.toml` and any case-local regular files it references (`psd_csv`, etc.),
+/// rewriting outside-case relative paths or relative directories to canonical absolute paths.
+pub fn copy_cdr_toml_and_assets(
+    source: &Path,
+    destination: &Path,
+    mut inputs: Option<&mut BTreeMap<String, String>>,
+) -> Result<()> {
+    let cdr_src = source.join("cdr.toml");
+    let raw_bytes = fs::read(&cdr_src)?;
+    let raw_text = std::str::from_utf8(&raw_bytes).context("cdr.toml must be valid UTF-8")?;
+    let mut parsed: toml::Value = toml::from_str(raw_text).context("cannot parse cdr.toml")?;
+    let canonical_source = source.canonicalize()?;
+    let mut modified = false;
+
+    for (section_chain, field) in [
+        (&["erw", "feedstock"][..], "psd_csv"),
+        (&["erw", "application"][..], "application_map_file"),
+        (&["erw", "soil"][..], "soilgrids_dir"),
+        (&["erw", "soil"][..], "soil_ph_file"),
+        (&["erw", "soil"][..], "cec_file"),
+        (&["erw", "river"][..], "background_file"),
+    ] {
+        let mut cursor = Some(&mut parsed);
+        for seg in section_chain {
+            cursor = cursor.and_then(|val| val.get_mut(*seg));
+        }
+        let Some(entry_val) = cursor.and_then(|val| val.get_mut(field)) else {
+            continue;
+        };
+        let Some(raw) = entry_val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
+            continue;
+        }
+        let rel_path = Path::new(raw);
+        if rel_path.is_absolute() {
+            continue;
+        }
+        let joined = source.join(rel_path);
+        if !joined.exists() {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&joined)?;
+        let safe_normal = rel_path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        let canonical_target = joined.canonicalize()?;
+        if safe_normal && meta.is_file() && canonical_target.starts_with(&canonical_source) {
+            let rel_posix = rel_path.to_string_lossy().replace('\\', "/");
+            let dest_asset = destination.join(rel_path);
+            if let Some(parent) = dest_asset.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let asset_bytes = fs::read(&joined)?;
+            if let Some(map) = inputs.as_deref_mut() {
+                map.insert(rel_posix, digest(&asset_bytes));
+            }
+            fs::write(&dest_asset, asset_bytes)?;
+        } else {
+            *entry_val = toml::Value::String(canonical_target.to_string_lossy().into_owned());
+            modified = true;
+        }
+    }
+
+    let out_bytes = if modified {
+        toml::to_string_pretty(&parsed)
+            .context("cannot format cdr.toml")?
+            .into_bytes()
+    } else {
+        raw_bytes
+    };
+    if let Some(map) = inputs {
+        map.insert("cdr.toml".into(), digest(&out_bytes));
+    }
+    fs::write(destination.join("cdr.toml"), out_bytes)?;
     Ok(())
 }
 fn rewrite_case_paths(

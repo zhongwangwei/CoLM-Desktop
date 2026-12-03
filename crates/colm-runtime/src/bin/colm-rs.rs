@@ -3,7 +3,7 @@
 //! ```text
 //! colm-rs <case-dir|case.nml> --land-cover igbp|usgs --restart-out <path> \
 //!         [--patch N] [--history-dir <dir>] [--history-stem <stem>] \
-//!         [--allow-unported-branches]
+//!         [--cdr <cdr.toml>] [--allow-unported-branches]
 //! colm-rs <case-dir|case.nml> --land-cover igbp|usgs --case-outputs [--preflight]
 //! colm-rs <case-dir|case.nml> --land-cover igbp|usgs --case-outputs --spmd-check \
 //!         [--rank I --ranks N]
@@ -95,12 +95,20 @@ fn run() -> Result<()> {
         Some(HybridMode::Apply(hybrid)) => Some(hybrid.fingerprint()?),
         _ => None,
     });
+    let cdr_loaded = resolve_cdr_config(&arguments)?;
     if colm_case::is_spatial_case(&case_nml)? {
         ensure!(
             !colm_case::spinup_replay_enabled(&arguments.case_directory)?,
             "spinup replay is supported only for POINT cases"
         );
-        return run_spatial(&arguments, &layout, &name, &case_nml, hybrid.as_ref());
+        return run_spatial(
+            &arguments,
+            &layout,
+            &name,
+            &case_nml,
+            hybrid.as_ref(),
+            cdr_loaded.as_ref(),
+        );
     }
 
     ensure!(
@@ -171,6 +179,9 @@ fn run() -> Result<()> {
         }
     }
     check_monthly_lai(&document, true)?;
+    if cdr_loaded.is_some() {
+        let _ = colm_runtime::material::MaterialRuntime::from_document_with_cdr(&document, true)?;
+    }
     if arguments.preflight {
         println!("colm-rs preflight: ok");
         return Ok(());
@@ -306,27 +317,49 @@ fn run() -> Result<()> {
     // `land_material_init`（`CoLM.F90:339`）：注册材料；有输运材料时读续跑里的材料事务，
     // 读不到（冷启动重启只有空事务）就按水量冷启动。
     // `material_forcing_init`：POINT 不支持材料强迫变量（`MOD_Material_Forcing.F90`）。
-    let material_runtime = colm_runtime::material::MaterialRuntime::from_document(&document)?
-        .map(|mut material| -> Result<_> {
-            // 泥沙是河网汇流上的材料，单点内核不编进 `GridRiverLakeFlow`，上游没有它的 provider。
-            ensure!(
-                !material
-                    .set
-                    .materials
-                    .iter()
-                    .any(colm_runtime::river::sediment::is_sediment_material),
-                "SEDIMENT needs GridRiverLakeFlow, which single-point kernels do not build"
-            );
-            material.configure_forcing(None)?;
-            Ok(std::sync::Arc::new(material))
-        })
-        .transpose()?;
+    let mut cdr_solute_indices = None;
+    let material_runtime = colm_runtime::material::MaterialRuntime::from_document_with_cdr(
+        &document,
+        cdr_loaded.is_some(),
+    )?
+    .map(|(mut material, cdr_indices)| -> Result<_> {
+        cdr_solute_indices = cdr_indices;
+        // 泥沙是河网汇流上的材料，单点内核不编进 `GridRiverLakeFlow`，上游没有它的 provider。
+        ensure!(
+            !material
+                .set
+                .materials
+                .iter()
+                .any(colm_runtime::river::sediment::is_sediment_material),
+            "SEDIMENT needs GridRiverLakeFlow, which single-point kernels do not build"
+        );
+        material.configure_forcing(None)?;
+        Ok(std::sync::Arc::new(material))
+    })
+    .transpose()?;
+    let mut point_cdr_runtime = None;
     if let Some(material) = material_runtime
         .as_ref()
         .filter(|material| material.has_transport())
     {
         let restart = colm_init::RestartFile::open(&files.time)?;
+        let seed_cdr_aqueous = !colm_runtime::material::land_material_restart_loadable(
+            &restart,
+            &material.set,
+        );
         templates = attach_land_materials(material, templates, &restart, patch_count)?;
+        if let (Some(loaded), Some(indices)) = (&cdr_loaded, cdr_solute_indices) {
+            let cdr_runtime =
+                std::sync::Arc::new(colm_runtime::cdr::CdrRuntime::from_loaded(loaded, indices)?);
+            templates = attach_land_cdr(
+                &cdr_runtime,
+                templates,
+                Some(&files.time),
+                seed_cdr_aqueous,
+                400.0e-6,
+            )?;
+            point_cdr_runtime = Some(cdr_runtime);
+        }
     }
     // `read_history_acc_restart`（`CoLM.F90:376`）：先判重启点上的历史窗口是否完整 ——
     // 完整窗口丢弃、首窗口从重启开始，只有不完整窗口才续接；材料历史跟同一判决。
@@ -456,6 +489,17 @@ fn run() -> Result<()> {
         };
     // `run_snow` 写终点续跑时要用终点日期判断历史窗口是否已经完整。
     let run_end = config.end;
+    let mut cdr_history = match (&point_cdr_runtime, &outputs.history_directory) {
+        (Some(cdr_rt), Some(hist_dir)) => Some(colm_runtime::cdr_io::CdrHistoryAccumulator::new(
+            hist_dir.clone(),
+            outputs.history_stem.clone(),
+            &config,
+            cdr_rt.solute_indices,
+            cdr_rt.write_layered_diagnostics,
+            None,
+        )?),
+        _ => None,
+    };
     let mut runtime = PointRuntime::open(config)?;
     if let Some(downscaling) = downscaling {
         runtime = runtime.with_downscaling(downscaling);
@@ -474,6 +518,7 @@ fn run() -> Result<()> {
         session,
         &history_restart,
         run_end,
+        cdr_history.as_mut(),
     )?;
     println!(
         "colm-rs: {} step(s) on patch(es) {:?}; wrote {}",
@@ -611,6 +656,7 @@ fn run_spatial(
     name: &str,
     case_nml: &Path,
     hybrid: Option<&HybridMode>,
+    cdr: Option<&colm_runtime::cdr::LoadedCdrConfig>,
 ) -> Result<()> {
     use colm_runtime::spatial::runtime::SpatialRuntimeConfig;
     ensure!(
@@ -727,6 +773,17 @@ fn run_spatial(
         "Regional unit catchment requires GridRiverLakeFlow without LULCC (upstream stops too)"
     );
     let lulcc = logical_field(&document, "DEF_USE_LULCC")?;
+    if cdr.is_some() {
+        ensure!(
+            !arguments.catchment,
+            "CDR ERW supports GridRiverLakeFlow only (not --catchment)"
+        );
+        ensure!(
+            !lulcc,
+            "CDR ERW does not support DEF_USE_LULCC yet"
+        );
+        let _ = colm_runtime::material::MaterialRuntime::from_document_with_cdr(&document, true)?;
+    }
     if lulcc {
         check_spatial_lulcc(&document, &config, arguments.land_cover)?;
     }
@@ -843,6 +900,7 @@ fn run_spatial(
         vector_history,
         catchment: arguments.catchment,
         hybrid,
+        cdr,
         spmd: spmd_plan.clone(),
     };
     let restart_root = out.join("restart");
@@ -1091,6 +1149,8 @@ struct SpatialCase<'a> {
     catchment: bool,
     /// 混合模型插槽（`--hybrid`）。
     hybrid: Option<&'a HybridMode>,
+    /// Carbon CDR / ERW 配置（`cdr.toml` / `--cdr`）。
+    cdr: Option<&'a colm_runtime::cdr::LoadedCdrConfig>,
     /// 多进程分片表；`None` 是单进程路径（行为与以前完全相同）。
     spmd: Option<colm_runtime::spmd::SpmdPlan>,
 }
@@ -1430,22 +1490,37 @@ fn run_spatial_segment(
     let mut material_forcing_config = None;
     if spmd.is_some() {
         ensure!(
-            colm_runtime::material::MaterialRuntime::from_document(document)?.is_none(),
+            colm_runtime::material::MaterialRuntime::from_document_with_cdr(
+                document,
+                case.cdr.is_some()
+            )?
+            .is_none(),
             "multi-process spatial runs do not support materials yet"
         );
     }
-    let material_runtime = colm_runtime::material::MaterialRuntime::from_document(document)?
-        .map(|mut material| -> Result<_> {
-            let totals =
-                colm_runtime::spatial::material_forcing::MainTotals::from_config(&config.forcing);
-            material_forcing_config = Some(material.configure_forcing(Some(&totals))?);
-            Ok(std::sync::Arc::new(material))
-        })
-        .transpose()?;
+    let mut cdr_solute_indices = None;
+    let material_runtime = colm_runtime::material::MaterialRuntime::from_document_with_cdr(
+        document,
+        case.cdr.is_some(),
+    )?
+    .map(|(mut material, cdr_indices)| -> Result<_> {
+        cdr_solute_indices = cdr_indices;
+        let totals =
+            colm_runtime::spatial::material_forcing::MainTotals::from_config(&config.forcing);
+        material_forcing_config = Some(material.configure_forcing(Some(&totals))?);
+        Ok(std::sync::Arc::new(material))
+    })
+    .transpose()?;
     let empty_land_material = material_runtime
         .as_ref()
         .filter(|material| !material.has_transport())
         .map(|material| material.aquifer_mixing_water_mm);
+    let cdr_runtime = match (case.cdr, cdr_solute_indices) {
+        (Some(loaded), Some(indices)) => Some(std::sync::Arc::new(
+            colm_runtime::cdr::CdrRuntime::from_loaded(loaded, indices)?,
+        )),
+        _ => None,
+    };
     if let Some(material) = material_runtime
         .as_ref()
         .filter(|material| material.has_transport())
@@ -1455,12 +1530,21 @@ fn run_spatial_segment(
         for ((_, patches), files) in topology.blocks.iter().zip(&block_files) {
             let block: Vec<_> = rest.by_ref().take(patches.len()).collect();
             let restart = colm_init::RestartFile::open(&files.time)?;
-            attached.extend(attach_land_materials(
-                material,
-                block,
+            let seed_cdr_aqueous = !colm_runtime::material::land_material_restart_loadable(
                 &restart,
-                patches.len(),
-            )?);
+                &material.set,
+            );
+            let mut block = attach_land_materials(material, block, &restart, patches.len())?;
+            if let Some(cdr_runtime) = &cdr_runtime {
+                block = attach_land_cdr(
+                    cdr_runtime,
+                    block,
+                    Some(&files.time),
+                    seed_cdr_aqueous,
+                    400.0e-6,
+                )?;
+            }
+            attached.extend(block);
         }
         templates = attached;
     }
@@ -1985,6 +2069,37 @@ fn run_spatial_segment(
                 );
             }
             river = river.with_materials(materials)?;
+            if let Some(cdr_runtime) = cdr_runtime.as_ref() {
+                if cdr_runtime.config.river.enabled {
+                    river = river.with_cdr(
+                        cdr_runtime.config.river.clone(),
+                        cdr_runtime.solute_indices,
+                    )?;
+                    if let Some(bg_path) = cdr_runtime.river_background_file.as_deref() {
+                        river = river.with_cdr_background(bg_path)?;
+                    }
+                    let cdr_river_sidecar =
+                        colm_runtime::cdr_io::cdr_river_restart_sidecar_path(&river_start)?;
+                    if cdr_river_sidecar.is_file() {
+                        let loaded_cdr =
+                            colm_runtime::cdr_io::read_cdr_restart(&cdr_river_sidecar)?;
+                        if let (Some(riv_data), Some(cdr_state)) =
+                            (loaded_cdr.river, river.cdr.as_mut())
+                        {
+                            ensure!(
+                                riv_data.state.river_caco3_bed_mol.len() == river.network.len(),
+                                "river CDR sidecar {} has {} cells, expected {}",
+                                cdr_river_sidecar.display(),
+                                riv_data.state.river_caco3_bed_mol.len(),
+                                river.network.len()
+                            );
+                            cdr_state.state = riv_data.state;
+                            cdr_state.air_temp_k = riv_data.air_temp_k;
+                            cdr_state.atm_pco2_atm = riv_data.atm_pco2_atm;
+                        }
+                    }
+                }
+            }
         }
         // `grid_riverlake_flow_init`：回馈打开时立刻按读回的状态发布一次（Rust 不在 spinup 里汇流）。
         // 上游在河湖材料初始化之后才分配回馈、发布，所以排在材料后面。
@@ -2384,6 +2499,23 @@ fn run_spatial_segment(
         || runtime.river().is_some()
         || logical_field(document, "DEF_Optimize_Baseflow")?;
     runtime = runtime.with_patch_outputs_required(patch_outputs_required);
+    let mut spatial_cdr_history = match (
+        cdr_runtime.as_ref(),
+        writes_history && spmd.is_none_or(|plan| plan.is_root()),
+    ) {
+        (Some(cdr_rt), true) => Some(colm_runtime::cdr_io::CdrHistoryAccumulator::from_window_spec(
+            out.join("history"),
+            name.to_owned(),
+            &config.history_window(),
+            cdr_rt.solute_indices,
+            cdr_rt.write_layered_diagnostics,
+            runtime
+                .river()
+                .and_then(|r| r.cdr.as_ref())
+                .map(|c| &c.state),
+        )?),
+        _ => None,
+    };
     let window_end = clock_style_end(config.end);
     let steps = runtime.run(
         &templates,
@@ -2467,6 +2599,7 @@ fn run_spatial_segment(
                             if let Some(sediment) = river.sediment.as_ref() {
                                 sediment.write_restart(&path, &river.network, rest_compression)?;
                             }
+                            write_river_cdr_restart_if_active(&path, river)?;
                         }
                     }
                     if let Some(lateral) = lateral {
@@ -2482,6 +2615,16 @@ fn run_spatial_segment(
                         )?;
                     }
                 }
+            }
+            if let Some(cdr_hist) = spatial_cdr_history.as_mut() {
+                cdr_hist.push_step(
+                    step.clock.end_time,
+                    config.timestep_seconds,
+                    step.clock.is_spinup,
+                    &templates,
+                    states,
+                    river.and_then(|r| r.cdr.as_ref()).map(|c| &c.state),
+                )?;
             }
             if step.clock.end_time == window_end {
                 last = snapshots;
@@ -2565,6 +2708,7 @@ fn run_spatial_segment(
         if let Some(sediment) = river.sediment.as_ref() {
             sediment.write_restart(&path, &river.network, rest_compression)?;
         }
+        write_river_cdr_restart_if_active(&path, river)?;
     }
     // 逐个列出全部块的重启路径会占满一行，只报个数与目录。多进程时只让 root 打，
     // worker 的日志留给失败诊断。
@@ -4745,6 +4889,7 @@ fn write_block_restarts(
                 sidecar_materials(&templates[patches.clone()], &states[patches.clone()])?.as_ref(),
                 end_time,
             )?;
+            write_land_cdr_restart_if_active(&path, &states[patches.clone()])?;
             Ok(path)
         };
     // 无限制并行写（每 rank 64 线程）实测比串行更慢；但每 rank 4 个写线程在
@@ -5246,7 +5391,11 @@ fn run_snow(
     session: Option<HistorySession>,
     history_restart: &HistoryRestart,
     run_end: CalendarTime,
+    mut cdr_history: Option<&mut colm_runtime::cdr_io::CdrHistoryAccumulator>,
 ) -> Result<RunSummary> {
+    let dt_s = templates
+        .first()
+        .map_or(1800.0, |template| template.physics.timestep_seconds);
     let mut states: Vec<StandardLctSnowSoilState> = templates
         .iter()
         .map(StandardLctRestartTemplate::snow_state)
@@ -5287,10 +5436,21 @@ fn run_snow(
                         sidecar_materials(templates, states)?.as_ref(),
                         step.clock.end_time,
                     )?;
+                    write_land_cdr_restart_if_active(&path, states)?;
                 }
             }
         }
         last = Some(snapshots);
+        if let Some(cdr_hist) = cdr_history.as_deref_mut() {
+            cdr_hist.push_step(
+                step.clock.end_time,
+                dt_s,
+                step.clock.is_spinup,
+                templates,
+                states,
+                None,
+            )?;
+        }
         Ok(())
     };
     let (steps, history_files) = match session {
@@ -5317,6 +5477,7 @@ fn run_snow(
         sidecar_materials(templates, &states)?.as_ref(),
         run_end,
     )?;
+    write_land_cdr_restart_if_active(restart_out, &states)?;
     Ok(RunSummary {
         steps,
         history_files,
@@ -5364,6 +5525,121 @@ fn attach_land_materials(
             template.with_material(std::sync::Arc::clone(material), initial)
         })
         .collect()
+}
+
+fn attach_land_cdr(
+    cdr_runtime: &std::sync::Arc<colm_runtime::cdr::CdrRuntime>,
+    templates: Vec<StandardLctRestartTemplate>,
+    restart_path: Option<&Path>,
+    seed_aqueous_pools: bool,
+    atm_pco2_atm: f64,
+) -> Result<Vec<StandardLctRestartTemplate>> {
+    let mut restored_land = match restart_path {
+        Some(path) => {
+            let sidecar = colm_runtime::cdr_io::cdr_restart_sidecar_path(path)?;
+            if sidecar.is_file() {
+                let data = colm_runtime::cdr_io::read_cdr_restart(&sidecar)?;
+                if let Some(land) = &data.land {
+                    ensure!(
+                        land.len() == templates.len(),
+                        "CDR sidecar {} holds {} patches, expected {}",
+                        sidecar.display(),
+                        land.len(),
+                        templates.len()
+                    );
+                }
+                data.land
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+
+    templates
+        .into_iter()
+        .enumerate()
+        .map(|(idx, mut template)| {
+            if template.patch_type != 0 {
+                return Ok(template);
+            }
+            let (mat_rt, mut mat_state) = template
+                .material
+                .take()
+                .context("CDR patch needs attached material state")?;
+            let erw_state = match restored_land
+                .as_mut()
+                .and_then(|patches| patches.get_mut(idx))
+                .and_then(Option::take)
+            {
+                Some(restored) => restored,
+                None => colm_runtime::cdr::init_patch_cdr_and_seed_material(
+                    cdr_runtime,
+                    &template,
+                    &mut mat_state,
+                    atm_pco2_atm,
+                    seed_aqueous_pools,
+                )?,
+            };
+            template.material = Some((mat_rt, mat_state));
+            template.with_cdr(std::sync::Arc::clone(cdr_runtime), erw_state)
+        })
+        .collect()
+}
+
+fn write_land_cdr_restart_if_active(
+    restart_path: &Path,
+    states: &[StandardLctSnowSoilState],
+) -> Result<()> {
+    if !states.iter().any(|state| state.cdr.is_some()) {
+        return Ok(());
+    }
+    let land: Vec<Option<colm_core::cdr::ErwPatchState>> = states
+        .iter()
+        .map(|state| state.cdr.as_deref().cloned())
+        .collect();
+    let sidecar = colm_runtime::cdr_io::cdr_restart_sidecar_path(restart_path)?;
+    colm_runtime::cdr_io::write_cdr_restart(&sidecar, Some(&land), None)
+}
+
+fn write_river_cdr_restart_if_active(
+    river_restart: &Path,
+    river: &colm_runtime::river::RiverModel,
+) -> Result<()> {
+    let Some(cdr) = river.cdr.as_ref() else {
+        return Ok(());
+    };
+    let sidecar = colm_runtime::cdr_io::cdr_river_restart_sidecar_path(river_restart)?;
+    let riv_restart = colm_runtime::cdr_io::CdrRiverRestartState {
+        state: cdr.state.clone(),
+        air_temp_k: cdr.air_temp_k.clone(),
+        atm_pco2_atm: cdr.atm_pco2_atm,
+    };
+    colm_runtime::cdr_io::write_cdr_restart(&sidecar, None, Some(&riv_restart))
+}
+
+fn resolve_cdr_config(
+    arguments: &Arguments,
+) -> Result<Option<colm_runtime::cdr::LoadedCdrConfig>> {
+    let path = if let Some(explicit) = &arguments.cdr {
+        ensure!(
+            explicit.is_file(),
+            "--cdr file does not exist: {}",
+            explicit.display()
+        );
+        explicit.clone()
+    } else {
+        let default_path = arguments.case_directory.join("cdr.toml");
+        if !default_path.is_file() {
+            return Ok(None);
+        }
+        default_path
+    };
+    let loaded = colm_runtime::cdr::load_cdr_config(&path)?;
+    if !loaded.config.enabled {
+        return Ok(None);
+    }
+    Ok(Some(loaded))
 }
 
 /// CH4 `core` history 要不要累加与写出：模板上有 CH4 provider 时看它的
@@ -6484,6 +6760,8 @@ struct Arguments {
     catchment: bool,
     /// `--hybrid <hybrid.toml>`：混合模型插槽（docs/design-hybrid.md）。
     hybrid: Option<PathBuf>,
+    /// `--cdr <cdr.toml>`：Carbon CDR / ERW 配置（缺省自动探测 `<case-dir>/cdr.toml`）。
+    cdr: Option<PathBuf>,
     /// `--hybrid-tap <out.csv>`：只抓取插槽的特征与物理值、不改参数（训练前准备数据）。
     hybrid_tap: Option<PathBuf>,
     /// `--hybrid-dry-run`：加载模型、取特征并推理，打印各插槽的汇总（JSON）后退出，不模拟。
@@ -6514,6 +6792,7 @@ impl Arguments {
         let mut unstructured = false;
         let mut catchment = false;
         let mut hybrid = None;
+        let mut cdr = None;
         let mut hybrid_tap = None;
         let mut hybrid_dry_run = false;
         let mut hybrid_climate = false;
@@ -6553,6 +6832,7 @@ impl Arguments {
                 "--unstructured" => unstructured = true,
                 "--catchment" => catchment = true,
                 "--hybrid" => hybrid = Some(PathBuf::from(value("--hybrid")?)),
+                "--cdr" => cdr = Some(PathBuf::from(value("--cdr")?)),
                 "--hybrid-tap" => hybrid_tap = Some(PathBuf::from(value("--hybrid-tap")?)),
                 "--hybrid-dry-run" => hybrid_dry_run = true,
                 "--hybrid-climate" => hybrid_climate = true,
@@ -6656,6 +6936,7 @@ impl Arguments {
             unstructured,
             catchment,
             hybrid,
+            cdr,
             hybrid_tap,
             hybrid_dry_run,
             hybrid_climate,

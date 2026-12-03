@@ -388,6 +388,55 @@ impl MaterialSet {
             .map(MaterialDescriptor::identity)
             .collect()
     }
+
+    /// Mount the six internal CDR/ERW dissolved tracers onto `self` without editing
+    /// `DEF_SOLUTE_NAMES`. Returns their `[ca, mg, nak, acid, dic, si]` material indices.
+    pub fn append_cdr_solutes(&mut self) -> Result<[usize; 6]> {
+        const CDR_MOL_WEIGHTS: [f64; 6] = [40.078, 24.305, 23.0, 1.008, 12.011, 28.085];
+        const CDR_CHARGES: [i32; 6] = [2, 2, 1, -1, 0, 0];
+
+        if let Some(existing) = self.materials.iter().find(|m| is_cdr_solute(m)) {
+            bail!(
+                "CDR solute \"{}\" is already declared in DEF_SOLUTE_NAMES; remove CDR_* \
+                 tokens from DEF_SOLUTE_NAMES because cdr.toml mounts them automatically",
+                existing.name.trim()
+            );
+        }
+
+        let mut indices = [0_usize; 6];
+        for (k, &name) in crate::cdr::CDR_SOLUTE_NAMES.iter().enumerate() {
+            let mut material = MaterialDescriptor {
+                name: name.to_owned(),
+                category: "solute".to_owned(),
+                family: MaterialFamily::Solute,
+                state_owner: StateOwner::GenericWater,
+                reaction_mode: ReactionMode::Provider,
+                unit_kind: "material_per_water".to_owned(),
+                mol_weight: CDR_MOL_WEIGHTS[k],
+                ref_ratio: 1.0,
+                init_delta: 0.0,
+                init_conc: 0.0,
+                precip_default_conc: 0.0,
+                vapor_default_conc: 0.0,
+                max_dissolved_conc: HUGE,
+                reactive_decay_rate: 0.0,
+                n2o_ef5: 0.0,
+                charge: CDR_CHARGES[k],
+            };
+            validate(&mut material, false)?;
+            indices[k] = self.materials.len();
+            self.materials.push(material);
+        }
+        Ok(indices)
+    }
+}
+
+/// Returns `true` when `material` is one of the six internal `CDR_*` ERW solutes.
+pub fn is_cdr_solute(material: &MaterialDescriptor) -> bool {
+    let trimmed = material.name.trim();
+    crate::cdr::CDR_SOLUTE_NAMES
+        .iter()
+        .any(|&name| trimmed.eq_ignore_ascii_case(name))
 }
 
 impl MaterialDescriptor {

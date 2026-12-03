@@ -81,6 +81,68 @@ pub fn decomp_rate_constants_bgc(s: &mut BgcState, p: &BgcPhysics) {
     }
 }
 
+/// CDR-coupled `decomp_rate_constants_bgc` (C-ROCK framework).
+///
+/// Runs baseline [`decomp_rate_constants_bgc`] verbatim first, then optionally modulates all 7 pools
+/// by baseline-normalized porewater pH (`f_pH_decomp`) and slow/passive mineral-associated pools
+/// (`i_soil2`, `i_soil3`) by divalent cation stabilization (`f_Ca_stab`). When both switches are
+/// false, `decomp_k` remains bitwise-identical to baseline.
+pub fn decomp_rate_constants_bgc_cdr(
+    s: &mut BgcState,
+    p: &BgcPhysics,
+    cdr: &mut crate::cdr::BgcCdrCoupling<'_>,
+) {
+    decomp_rate_constants_bgc(s, p);
+
+    let nl = s.dims.nl_soil;
+    let full = s.dims.nl_soil_full;
+    cdr.diag.ensure_len(nl);
+
+    let c = &s.constants;
+    let all_pools = [
+        pool(c.i_met_lit),
+        pool(c.i_cel_lit),
+        pool(c.i_lig_lit),
+        pool(c.i_soil1),
+        pool(c.i_soil2),
+        pool(c.i_soil3),
+        pool(c.i_cwd),
+    ];
+    let maom_pools = [pool(c.i_soil2), pool(c.i_soil3)];
+
+    for j in 0..nl {
+        let ph = cdr.soil_ph.get(j).copied().unwrap_or(6.5);
+        let ph0 = cdr.baseline_soil_ph.get(j).copied().unwrap_or(ph);
+        let div = cdr.divalent_mol_l.get(j).copied().unwrap_or(0.0);
+        let div0 = cdr.baseline_divalent_mol_l.get(j).copied().unwrap_or(div);
+
+        let f_ph = if cdr.config.enable_soc_ph_scaling {
+            crate::cdr::soc_ph_decomp_scalar(ph, ph0, &cdr.config)
+        } else {
+            1.0
+        };
+        let f_ca = if cdr.config.enable_soc_ca_stabilization {
+            crate::cdr::soc_ca_stabilization_scalar(div, div0, &cdr.config)
+        } else {
+            1.0
+        };
+
+        cdr.diag.decomp_ph_scalar_vr[j] = f_ph;
+        cdr.diag.decomp_ca_stab_scalar_vr[j] = f_ca;
+
+        if cdr.config.enable_soc_ph_scaling {
+            for &l in &all_pools {
+                s.patch.decomp_k[j + full * l] *= f_ph;
+            }
+        }
+        if cdr.config.enable_soc_ca_stabilization {
+            for &l in &maom_pools {
+                s.patch.decomp_k[j + full * l] *= f_ca;
+            }
+        }
+    }
+}
+
 /// `SoilBiogeochemPotential`：潜在分解通量、潜在矿化/固持与潜在异养呼吸。
 ///
 /// `p_decomp_cpool_loss = (C·k)·pathfrac`；`pmnf = (loss·((1 − rf) − ratio))/cn_receiver`；

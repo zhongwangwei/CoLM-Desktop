@@ -240,6 +240,8 @@ pub struct BgcStep<'a> {
     pub switches: BgcSwitches,
     /// `DEF_USE_IRRIGATION`（CROP）：`CalIrrigationNeeded` 读写的灌溉状态与地下水；关闭时 `None`。
     pub irrigation: Option<BgcIrrigation<'a>>,
+    /// ERW–BGC coupling bridge (`cdr.toml` enabled); `None` leaves BGC bitwise identical.
+    pub cdr: Option<crate::cdr::BgcCdrCoupling<'a>>,
 }
 
 /// `CalIrrigationNeeded` 要的、不在 [`BgcPhysics`] 里的量。土壤液态水走 `physics.wliq_soisno`
@@ -326,7 +328,11 @@ pub fn run_stage(stage: &str, step: &mut BgcStep<'_>) -> Result<()> {
         "CNNFixation" => crate::bgc_n_dynamics::cn_n_fixation(step.state, step.physics.idate),
         "CNMResp" => crate::bgc_resp::cn_m_resp(step.state, step.physics, step.pft),
         "decomp_rate_constants_bgc" => {
-            crate::bgc_decomp::decomp_rate_constants_bgc(step.state, step.physics)
+            if let Some(cdr) = step.cdr.as_mut() {
+                crate::bgc_decomp::decomp_rate_constants_bgc_cdr(step.state, step.physics, cdr);
+            } else {
+                crate::bgc_decomp::decomp_rate_constants_bgc(step.state, step.physics);
+            }
         }
         "SoilBiogeochemPotential" => crate::bgc_decomp::soil_biogeochem_potential(step.state),
         "SoilBiogeochemVerticalProfile" => {
@@ -338,10 +344,31 @@ pub fn run_stage(stage: &str, step: &mut BgcStep<'_>) -> Result<()> {
         "SoilBiogeochemCompetition" => {
             // driver 在需求与竞争之间内联了 patch 级需求的求和。
             crate::bgc_nutrient::patch_plant_ndemand(step.state, step.physics);
-            gen!(crate::bgc_soil_competition::soil_biogeochem_competition)
+            gen!(crate::bgc_soil_competition::soil_biogeochem_competition);
+            if let Some(cdr) = step.cdr.as_mut() {
+                let nl = step.state.dims.nl_soil;
+                cdr.diag.ensure_len(nl);
+                if switches.nitrif {
+                    for j in 0..nl {
+                        let n2o_tot = step.state.patch_flux.f_n2o_nit_vr[j]
+                            + step.state.patch_flux.f_n2o_denit_vr[j];
+                        cdr.diag.f_nox_vr[j] = cdr.diag.nox_n2o_ratio_vr[j] * n2o_tot;
+                    }
+                } else {
+                    cdr.diag.f_nox_vr[..nl].fill(0.0);
+                }
+            }
         }
         "SoilBiogeochemNitrifDenitrif" => {
-            crate::bgc_nitrif::soil_biogeochem_nitrif_denitrif(step.state, step.physics)
+            if let Some(cdr) = step.cdr.as_mut() {
+                crate::bgc_nitrif::soil_biogeochem_nitrif_denitrif_cdr(
+                    step.state,
+                    step.physics,
+                    cdr,
+                );
+            } else {
+                crate::bgc_nitrif::soil_biogeochem_nitrif_denitrif(step.state, step.physics);
+            }
         }
         "calc_plant_nutrient_competition_" => {
             gen!(crate::bgc_nutrient_competition::calc_plant_nutrient_competition)

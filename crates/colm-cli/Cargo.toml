@@ -13,6 +13,7 @@ publish.workspace = true
 # 指纹要读算例 namelist 的字段值（fingerprint.rs）。
 colm-namelist = { path = "../colm-namelist" }
 colm-case = { path = "../colm-case" }
+colm-core = { path = "../colm-core" }
 colm-model = { path = "../colm-model" }
 colm-history = { path = "../colm-history" }
 colm-forcing = { path = "../colm-forcing" }
@@ -39,6 +40,7 @@ netcdf = { workspace = true, features = ["static"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+toml.workspace = true
 
 # 不引入 clap：四个子命令、十来个参数，手写解析比多一个依赖划算。
 # 等参数多到手写会出错时再说。

@@ -90,6 +90,7 @@ fn main() -> Result<()> {
             pft: &pft,
             switches,
             irrigation: None,
+            cdr: None,
         };
         if let Err(error) = run_stage(&record.tag, &mut step) {
             println!("call {} {:<34} skipped: {error}", call + 1, record.tag);

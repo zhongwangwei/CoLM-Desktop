@@ -1,0 +1,1419 @@
+//! NetCDF sidecar restart serialization and companion diagnostic history output for CDR / ERW.
+//!
+//! Keeps all standard CoLM restart files, history files, and history sidecars bitwise untouched
+//! when CDR is inactive, while providing:
+//! - Independent NetCDF restart sidecars (`<case>_cdr_restart_<stamp>_<block>.nc` for land and
+//!   `<case>_cdr_restart_gridriver_<stamp>_lc<year>.nc` for river) with exact bitwise `f64`
+//!   round-tripping of prognostic ERW soil, PSD bin, BGC coupling, and river CDR states;
+//! - Companion NetCDF history files (`<case>_cdr_hist_<suffix>.nc`) emitting all 18 CDR
+//!   diagnostics (`CDR_SOIL_*`, `CDR_DISS_RATE`, `CDR_NET_SOIL_CO2`, `CDR_LEACH_*`,
+//!   `CDR_NOX_FLUX`, `CDR_NH3_FRAC`, `CDR_RIV_*`, `CDR_OCEAN_*`) aligned to CoLM's
+//!   `ScheduledRecord` cadence.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{ensure, Context, Result};
+use colm_core::cdr::{
+    BgcCdrDiagnostics, ErwLayerState, ErwPatchState, ErwStepFluxes, PsdBinState, RiverCdrState,
+    SOIL_LAYERS,
+};
+use colm_core::{is_leap_year, CalendarTime, StandardLctSnowSoilState};
+use colm_hist::schedule::{
+    schedule_records, tick_seconds, HistoryFrequency, ScheduledRecord, SimulationWindow,
+};
+
+use crate::assembly::StandardLctRestartTemplate;
+use crate::{HistoryWindowSpec, PointRuntimeConfig};
+
+/// NetCDF CDR restart sidecar schema version (`docs/design-cdr.md` §8.2).
+pub const CDR_RESTART_SCHEMA_VERSION: i32 = 1;
+
+/// CF fill value for unpopulated CDR history slots.
+const CDR_FILL_VALUE: f64 = colm_core::MISSING;
+
+/// Companion river CDR state serialized into river restart sidecars.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CdrRiverRestartState {
+    pub state: RiverCdrState,
+    pub air_temp_k: Vec<f64>,
+    pub atm_pco2_atm: f64,
+}
+
+/// Complete deserialized contents of a CDR NetCDF restart sidecar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CdrRestartData {
+    pub land: Option<Vec<Option<ErwPatchState>>>,
+    pub river: Option<CdrRiverRestartState>,
+}
+
+/// Borrowed per-patch snapshot consumed by [`CdrHistoryAccumulator::push_snapshots`].
+#[derive(Debug, Clone, Copy)]
+pub struct CdrPatchHistorySnapshot<'a> {
+    pub soil_dz_m: [f64; SOIL_LAYERS],
+    pub erw: Option<&'a ErwPatchState>,
+    pub material_step: Option<&'a [colm_core::material::MaterialStep]>,
+}
+
+/// Derive the land CDR restart sidecar path from a standard CoLM land restart path.
+///
+/// Converts `<case>_restart_<stamp>_<block>.nc` to `<case>_cdr_restart_<stamp>_<block>.nc`.
+/// If the filename does not contain `_restart_`, falls back to `<stem>_cdr_restart.nc`.
+pub fn cdr_restart_sidecar_path(restart: &Path) -> Result<PathBuf> {
+    let name = restart
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("CDR restart path has no valid UTF-8 filename")?;
+    let sidecar_name = if name.contains("_restart_") {
+        name.replacen("_restart_", "_cdr_restart_", 1)
+    } else if let Some(stem) = name.strip_suffix(".nc") {
+        format!("{stem}_cdr_restart.nc")
+    } else {
+        format!("{name}_cdr_restart.nc")
+    };
+    Ok(restart.with_file_name(sidecar_name))
+}
+
+/// Derive the river CDR restart sidecar path from a standard CoLM grid river restart path.
+///
+/// Converts `<case>_restart_gridriver_<stamp>_lc<year>.nc` to
+/// `<case>_cdr_restart_gridriver_<stamp>_lc<year>.nc`.
+pub fn cdr_river_restart_sidecar_path(river_restart: &Path) -> Result<PathBuf> {
+    let name = river_restart
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("river CDR restart path has no valid UTF-8 filename")?;
+    let sidecar_name = if name.contains("_restart_gridriver_") {
+        name.replacen("_restart_gridriver_", "_cdr_restart_gridriver_", 1)
+    } else if name.contains("_restart_") {
+        name.replacen("_restart_", "_cdr_restart_gridriver_", 1)
+    } else if let Some(stem) = name.strip_suffix(".nc") {
+        format!("{stem}_cdr_restart_gridriver.nc")
+    } else {
+        format!("{name}_cdr_restart_gridriver.nc")
+    };
+    Ok(river_restart.with_file_name(sidecar_name))
+}
+
+/// Companion CDR history file path (`<dir>/<stem>_cdr_hist_<suffix>.nc`).
+pub fn cdr_history_path(directory: &Path, stem: &str, suffix: &str) -> PathBuf {
+    directory.join(format!("{stem}_cdr_hist_{suffix}.nc"))
+}
+
+/// Write an independent CDR NetCDF restart sidecar containing land and/or river ERW state.
+///
+/// Never creates 0-length NetCDF dimensions (since NetCDF interprets dimension size 0 as
+/// unlimited). All floating-point fields are written verbatim as IEEE-754 `f64` for bitwise
+/// restart reproducibility.
+pub fn write_cdr_restart(
+    path: &Path,
+    land: Option<&[Option<ErwPatchState>]>,
+    river: Option<&CdrRiverRestartState>,
+) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+    }
+    let mut file =
+        netcdf::create(path).with_context(|| format!("cannot create CDR restart {}", path.display()))?;
+    file.add_attribute("cdr_restart_schema_version", CDR_RESTART_SCHEMA_VERSION)?;
+
+    let write_land = land.is_some_and(|patches| !patches.is_empty());
+    let write_river = river.is_some();
+    file.add_variable::<i32>("has_land", &[])?
+        .put_values(&[i32::from(write_land)], ..)?;
+    file.add_variable::<i32>("has_river", &[])?
+        .put_values(&[i32::from(write_river)], ..)?;
+
+    if let Some(patches) = land.filter(|p| !p.is_empty()) {
+        write_land_restart_section(&mut file, patches)?;
+    }
+    if let Some(riv) = river {
+        write_river_restart_section(&mut file, riv)?;
+    }
+
+    file.close()
+        .with_context(|| format!("cannot close CDR restart {}", path.display()))?;
+    Ok(())
+}
+
+/// Read a CDR NetCDF restart sidecar written by [`write_cdr_restart`].
+pub fn read_cdr_restart(path: &Path) -> Result<CdrRestartData> {
+    let file =
+        netcdf::open(path).with_context(|| format!("cannot open CDR restart {}", path.display()))?;
+    let schema = file
+        .attribute("cdr_restart_schema_version")
+        .context("CDR restart missing cdr_restart_schema_version attribute")?
+        .value()?;
+    let version = match schema {
+        netcdf::AttributeValue::Int(v) => v,
+        other => anyhow::bail!("unexpected cdr_restart_schema_version attribute type: {other:?}"),
+    };
+    ensure!(
+        version == CDR_RESTART_SCHEMA_VERSION,
+        "unsupported CDR restart schema version {version} in {} (expected {CDR_RESTART_SCHEMA_VERSION})",
+        path.display()
+    );
+
+    let has_land = read_scalar_i32(&file, "has_land")? != 0;
+    let has_river = read_scalar_i32(&file, "has_river")? != 0;
+
+    let land = if has_land {
+        Some(read_land_restart_section(&file)?)
+    } else {
+        None
+    };
+    let river = if has_river {
+        Some(read_river_restart_section(&file)?)
+    } else {
+        None
+    };
+
+    Ok(CdrRestartData { land, river })
+}
+
+fn write_land_restart_section(
+    file: &mut netcdf::FileMut,
+    patches: &[Option<ErwPatchState>],
+) -> Result<()> {
+    let n_patches = patches.len();
+    let bins_per_layer = patches
+        .iter()
+        .flatten()
+        .next()
+        .and_then(|st| st.layers.first())
+        .map_or(0, |layer| layer.bins.len());
+
+    for patch in patches.iter().flatten() {
+        ensure!(
+            patch.layers.len() == SOIL_LAYERS,
+            "CDR restart land patch has {} layers, expected {SOIL_LAYERS}",
+            patch.layers.len()
+        );
+        for layer in &patch.layers {
+            ensure!(
+                layer.bins.len() == bins_per_layer,
+                "CDR restart inhomogeneous PSD bin count {} vs {bins_per_layer}",
+                layer.bins.len()
+            );
+        }
+    }
+
+    file.add_dimension("patch", n_patches)?;
+    file.add_dimension("soil_layer", SOIL_LAYERS)?;
+    file.add_variable::<i32>("bins_per_layer", &[])?.put_values(
+        &[i32::try_from(bins_per_layer).context("bins_per_layer overflow")?],
+        ..,
+    )?;
+
+    let patch_active: Vec<i32> = patches.iter().map(|p| i32::from(p.is_some())).collect();
+    file.add_variable::<i32>("patch_active", &["patch"])?
+        .put_values(&patch_active, ..)?;
+
+    let mut applied = vec![0.0_f64; n_patches];
+    let mut dissolved = vec![0.0_f64; n_patches];
+    let mut cdr_cum = vec![0.0_f64; n_patches];
+    let mut flux_diss = vec![0.0_f64; n_patches];
+    let mut flux_cdr = vec![0.0_f64; n_patches];
+    let mut flux_sic = vec![0.0_f64; n_patches];
+    let mut flux_amsi = vec![0.0_f64; n_patches];
+    let mut flux_nit = vec![0.0_f64; n_patches];
+    let mut flux_merr = vec![0.0_f64; n_patches];
+    let mut flux_cerr = vec![0.0_f64; n_patches];
+
+    let pl = n_patches * SOIL_LAYERS;
+    let mut base_ph = vec![0.0_f64; pl];
+    let mut base_div = vec![0.0_f64; pl];
+    let mut ph_pw = vec![0.0_f64; pl];
+    let mut ph_lab = vec![0.0_f64; pl];
+    let mut pco2 = vec![0.0_f64; pl];
+    let mut cec = vec![0.0_f64; pl];
+    let mut appelo = vec![0.0_f64; pl];
+    let mut exch_ca = vec![0.0_f64; pl];
+    let mut exch_mg = vec![0.0_f64; pl];
+    let mut exch_nak = vec![0.0_f64; pl];
+    let mut exch_al = vec![0.0_f64; pl];
+    let mut exch_h = vec![0.0_f64; pl];
+    let mut soil_sic = vec![0.0_f64; pl];
+    let mut soil_amsi = vec![0.0_f64; pl];
+    let mut beerling_ta = vec![0.0_f64; pl];
+
+    let mut bgc_knitr = vec![1.0_f64; pl];
+    let mut bgc_denit = vec![1.0_f64; pl];
+    let mut bgc_n2n2o = vec![1.0_f64; pl];
+    let mut bgc_nox_rat = vec![0.0_f64; pl];
+    let mut bgc_fnox = vec![0.0_f64; pl];
+    let mut bgc_nh3 = vec![0.0_f64; pl];
+    let mut bgc_dph = vec![1.0_f64; pl];
+    let mut bgc_dca = vec![1.0_f64; pl];
+
+    let plb = pl * bins_per_layer;
+    let mut bin_radius = vec![0.0_f64; plb];
+    let mut bin_count = vec![0.0_f64; plb];
+    let mut bin_mass = vec![0.0_f64; plb];
+
+    for (p_idx, maybe_patch) in patches.iter().enumerate() {
+        let Some(patch) = maybe_patch else {
+            continue;
+        };
+        applied[p_idx] = patch.applied_rock_cum_kg_m2;
+        dissolved[p_idx] = patch.dissolved_rock_cum_kg_m2;
+        cdr_cum[p_idx] = patch.cdr_soil_cum_mol_m2;
+        flux_diss[p_idx] = patch.last_fluxes.dissolution_kg_m2_s;
+        flux_cdr[p_idx] = patch.last_fluxes.cdr_soil_mol_m2_s;
+        flux_sic[p_idx] = patch.last_fluxes.sic_precip_mol_m2_s;
+        flux_amsi[p_idx] = patch.last_fluxes.amsi_precip_mol_m2_s;
+        flux_nit[p_idx] = patch.last_fluxes.nitrif_acid_molc_m2_s;
+        flux_merr[p_idx] = patch.last_fluxes.mass_balance_err_kg_m2;
+        flux_cerr[p_idx] = patch.last_fluxes.cation_balance_err_molc_m2;
+
+        for j in 0..SOIL_LAYERS {
+            let slot = p_idx * SOIL_LAYERS + j;
+            base_ph[slot] = patch.baseline_soil_ph_pw[j];
+            base_div[slot] = patch.baseline_divalent_mol_l[j];
+
+            let layer = &patch.layers[j];
+            ph_pw[slot] = layer.soil_ph_pw;
+            ph_lab[slot] = layer.soil_ph_lab;
+            pco2[slot] = layer.pco2_atm;
+            cec[slot] = layer.cec_molc_m2;
+            appelo[slot] = layer.appelo_alpha;
+            exch_ca[slot] = layer.exch_ca_molc_m2;
+            exch_mg[slot] = layer.exch_mg_molc_m2;
+            exch_nak[slot] = layer.exch_nak_molc_m2;
+            exch_al[slot] = layer.exch_al_molc_m2;
+            exch_h[slot] = layer.exch_h_molc_m2;
+            soil_sic[slot] = layer.soil_sic_mol_m2;
+            soil_amsi[slot] = layer.soil_amsi_mol_m2;
+            beerling_ta[slot] = layer.beerling_ta_offset_mol_l;
+
+            let diag = &patch.last_bgc_diag;
+            bgc_knitr[slot] = diag.k_nitr_ph_vr.get(j).copied().unwrap_or(1.0);
+            bgc_denit[slot] = diag.fr_ph_denit_vr.get(j).copied().unwrap_or(1.0);
+            bgc_n2n2o[slot] = diag.fr_ph_n2_n2o_vr.get(j).copied().unwrap_or(1.0);
+            bgc_nox_rat[slot] = diag.nox_n2o_ratio_vr.get(j).copied().unwrap_or(0.0);
+            bgc_fnox[slot] = diag.f_nox_vr.get(j).copied().unwrap_or(0.0);
+            bgc_nh3[slot] = diag.nh3_volat_frac_vr.get(j).copied().unwrap_or(0.0);
+            bgc_dph[slot] = diag.decomp_ph_scalar_vr.get(j).copied().unwrap_or(1.0);
+            bgc_dca[slot] = diag.decomp_ca_stab_scalar_vr.get(j).copied().unwrap_or(1.0);
+
+            for (b_idx, bin) in layer.bins.iter().enumerate() {
+                let b_slot = slot * bins_per_layer + b_idx;
+                bin_radius[b_slot] = bin.radius_m;
+                bin_count[b_slot] = bin.count_per_m2;
+                bin_mass[b_slot] = bin.mass_kg_m2;
+            }
+        }
+    }
+
+    for (name, data) in [
+        ("applied_rock_cum_kg_m2", &applied),
+        ("dissolved_rock_cum_kg_m2", &dissolved),
+        ("cdr_soil_cum_mol_m2", &cdr_cum),
+        ("last_flux_dissolution_kg_m2_s", &flux_diss),
+        ("last_flux_cdr_soil_mol_m2_s", &flux_cdr),
+        ("last_flux_sic_precip_mol_m2_s", &flux_sic),
+        ("last_flux_amsi_precip_mol_m2_s", &flux_amsi),
+        ("last_flux_nitrif_acid_molc_m2_s", &flux_nit),
+        ("last_flux_mass_balance_err_kg_m2", &flux_merr),
+        ("last_flux_cation_balance_err_molc_m2", &flux_cerr),
+    ] {
+        file.add_variable::<f64>(name, &["patch"])?
+            .put_values(data, ..)?;
+    }
+
+    for (name, data) in [
+        ("baseline_soil_ph_pw", &base_ph),
+        ("baseline_divalent_mol_l", &base_div),
+        ("soil_ph_pw", &ph_pw),
+        ("soil_ph_lab", &ph_lab),
+        ("pco2_atm", &pco2),
+        ("cec_molc_m2", &cec),
+        ("appelo_alpha", &appelo),
+        ("exch_ca_molc_m2", &exch_ca),
+        ("exch_mg_molc_m2", &exch_mg),
+        ("exch_nak_molc_m2", &exch_nak),
+        ("exch_al_molc_m2", &exch_al),
+        ("exch_h_molc_m2", &exch_h),
+        ("soil_sic_mol_m2", &soil_sic),
+        ("soil_amsi_mol_m2", &soil_amsi),
+        ("beerling_ta_offset_mol_l", &beerling_ta),
+        ("bgc_k_nitr_ph_vr", &bgc_knitr),
+        ("bgc_fr_ph_denit_vr", &bgc_denit),
+        ("bgc_fr_ph_n2_n2o_vr", &bgc_n2n2o),
+        ("bgc_nox_n2o_ratio_vr", &bgc_nox_rat),
+        ("bgc_f_nox_vr", &bgc_fnox),
+        ("bgc_nh3_volat_frac_vr", &bgc_nh3),
+        ("bgc_decomp_ph_scalar_vr", &bgc_dph),
+        ("bgc_decomp_ca_stab_scalar_vr", &bgc_dca),
+    ] {
+        file.add_variable::<f64>(name, &["patch", "soil_layer"])?
+            .put_values(data, ..)?;
+    }
+
+    if bins_per_layer > 0 {
+        file.add_dimension("psd_bin_total", bins_per_layer)?;
+        for (name, data) in [
+            ("bin_radius_m", &bin_radius),
+            ("bin_count_per_m2", &bin_count),
+            ("bin_mass_kg_m2", &bin_mass),
+        ] {
+            file.add_variable::<f64>(name, &["patch", "soil_layer", "psd_bin_total"])?
+                .put_values(data, ..)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_land_restart_section(file: &netcdf::File) -> Result<Vec<Option<ErwPatchState>>> {
+    let n_patches = file
+        .dimension("patch")
+        .context("CDR land restart missing patch dimension")?
+        .len();
+    let n_layers = file
+        .dimension("soil_layer")
+        .context("CDR land restart missing soil_layer dimension")?
+        .len();
+    ensure!(
+        n_layers == SOIL_LAYERS,
+        "CDR land restart soil_layer={n_layers}, expected {SOIL_LAYERS}"
+    );
+    let bins_per_layer = usize::try_from(read_scalar_i32(file, "bins_per_layer")?)
+        .context("negative bins_per_layer in CDR restart")?;
+
+    let patch_active = read_vec_i32(file, "patch_active", n_patches)?;
+    let applied = read_vec_f64(file, "applied_rock_cum_kg_m2", n_patches)?;
+    let dissolved = read_vec_f64(file, "dissolved_rock_cum_kg_m2", n_patches)?;
+    let cdr_cum = read_vec_f64(file, "cdr_soil_cum_mol_m2", n_patches)?;
+    let flux_diss = read_vec_f64(file, "last_flux_dissolution_kg_m2_s", n_patches)?;
+    let flux_cdr = read_vec_f64(file, "last_flux_cdr_soil_mol_m2_s", n_patches)?;
+    let flux_sic = read_vec_f64(file, "last_flux_sic_precip_mol_m2_s", n_patches)?;
+    let flux_amsi = read_vec_f64(file, "last_flux_amsi_precip_mol_m2_s", n_patches)?;
+    let flux_nit = read_vec_f64(file, "last_flux_nitrif_acid_molc_m2_s", n_patches)?;
+    let flux_merr = read_vec_f64(file, "last_flux_mass_balance_err_kg_m2", n_patches)?;
+    let flux_cerr = read_vec_f64(file, "last_flux_cation_balance_err_molc_m2", n_patches)?;
+
+    let pl = n_patches * SOIL_LAYERS;
+    let base_ph = read_vec_f64(file, "baseline_soil_ph_pw", pl)?;
+    let base_div = read_vec_f64(file, "baseline_divalent_mol_l", pl)?;
+    let ph_pw = read_vec_f64(file, "soil_ph_pw", pl)?;
+    let ph_lab = read_vec_f64(file, "soil_ph_lab", pl)?;
+    let pco2 = read_vec_f64(file, "pco2_atm", pl)?;
+    let cec = read_vec_f64(file, "cec_molc_m2", pl)?;
+    let appelo = read_vec_f64(file, "appelo_alpha", pl)?;
+    let exch_ca = read_vec_f64(file, "exch_ca_molc_m2", pl)?;
+    let exch_mg = read_vec_f64(file, "exch_mg_molc_m2", pl)?;
+    let exch_nak = read_vec_f64(file, "exch_nak_molc_m2", pl)?;
+    let exch_al = read_vec_f64(file, "exch_al_molc_m2", pl)?;
+    let exch_h = read_vec_f64(file, "exch_h_molc_m2", pl)?;
+    let soil_sic = read_vec_f64(file, "soil_sic_mol_m2", pl)?;
+    let soil_amsi = read_vec_f64(file, "soil_amsi_mol_m2", pl)?;
+    let beerling_ta = read_vec_f64(file, "beerling_ta_offset_mol_l", pl)?;
+
+    let bgc_knitr = read_vec_f64(file, "bgc_k_nitr_ph_vr", pl)?;
+    let bgc_denit = read_vec_f64(file, "bgc_fr_ph_denit_vr", pl)?;
+    let bgc_n2n2o = read_vec_f64(file, "bgc_fr_ph_n2_n2o_vr", pl)?;
+    let bgc_nox_rat = read_vec_f64(file, "bgc_nox_n2o_ratio_vr", pl)?;
+    let bgc_fnox = read_vec_f64(file, "bgc_f_nox_vr", pl)?;
+    let bgc_nh3 = read_vec_f64(file, "bgc_nh3_volat_frac_vr", pl)?;
+    let bgc_dph = read_vec_f64(file, "bgc_decomp_ph_scalar_vr", pl)?;
+    let bgc_dca = read_vec_f64(file, "bgc_decomp_ca_stab_scalar_vr", pl)?;
+
+    let (bin_radius, bin_count, bin_mass) = if bins_per_layer > 0 {
+        let plb = pl * bins_per_layer;
+        (
+            read_vec_f64(file, "bin_radius_m", plb)?,
+            read_vec_f64(file, "bin_count_per_m2", plb)?,
+            read_vec_f64(file, "bin_mass_kg_m2", plb)?,
+        )
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
+
+    let mut out = Vec::with_capacity(n_patches);
+    for p_idx in 0..n_patches {
+        if patch_active[p_idx] == 0 {
+            out.push(None);
+            continue;
+        }
+        let mut layers = Vec::with_capacity(SOIL_LAYERS);
+        let mut baseline_soil_ph_pw = [0.0_f64; SOIL_LAYERS];
+        let mut baseline_divalent_mol_l = [0.0_f64; SOIL_LAYERS];
+        let mut diag = BgcCdrDiagnostics::new(SOIL_LAYERS);
+
+        for j in 0..SOIL_LAYERS {
+            let slot = p_idx * SOIL_LAYERS + j;
+            baseline_soil_ph_pw[j] = base_ph[slot];
+            baseline_divalent_mol_l[j] = base_div[slot];
+
+            diag.k_nitr_ph_vr[j] = bgc_knitr[slot];
+            diag.fr_ph_denit_vr[j] = bgc_denit[slot];
+            diag.fr_ph_n2_n2o_vr[j] = bgc_n2n2o[slot];
+            diag.nox_n2o_ratio_vr[j] = bgc_nox_rat[slot];
+            diag.f_nox_vr[j] = bgc_fnox[slot];
+            diag.nh3_volat_frac_vr[j] = bgc_nh3[slot];
+            diag.decomp_ph_scalar_vr[j] = bgc_dph[slot];
+            diag.decomp_ca_stab_scalar_vr[j] = bgc_dca[slot];
+
+            let mut bins = Vec::with_capacity(bins_per_layer);
+            for b_idx in 0..bins_per_layer {
+                let b_slot = slot * bins_per_layer + b_idx;
+                bins.push(PsdBinState {
+                    radius_m: bin_radius[b_slot],
+                    count_per_m2: bin_count[b_slot],
+                    mass_kg_m2: bin_mass[b_slot],
+                });
+            }
+
+            layers.push(ErwLayerState {
+                soil_ph_pw: ph_pw[slot],
+                soil_ph_lab: ph_lab[slot],
+                pco2_atm: pco2[slot],
+                cec_molc_m2: cec[slot],
+                appelo_alpha: appelo[slot],
+                exch_ca_molc_m2: exch_ca[slot],
+                exch_mg_molc_m2: exch_mg[slot],
+                exch_nak_molc_m2: exch_nak[slot],
+                exch_al_molc_m2: exch_al[slot],
+                exch_h_molc_m2: exch_h[slot],
+                soil_sic_mol_m2: soil_sic[slot],
+                soil_amsi_mol_m2: soil_amsi[slot],
+                beerling_ta_offset_mol_l: beerling_ta[slot],
+                bins,
+            });
+        }
+
+        out.push(Some(ErwPatchState {
+            layers,
+            applied_rock_cum_kg_m2: applied[p_idx],
+            dissolved_rock_cum_kg_m2: dissolved[p_idx],
+            cdr_soil_cum_mol_m2: cdr_cum[p_idx],
+            baseline_soil_ph_pw,
+            baseline_divalent_mol_l,
+            last_bgc_diag: diag,
+            last_fluxes: ErwStepFluxes {
+                dissolution_kg_m2_s: flux_diss[p_idx],
+                cdr_soil_mol_m2_s: flux_cdr[p_idx],
+                sic_precip_mol_m2_s: flux_sic[p_idx],
+                amsi_precip_mol_m2_s: flux_amsi[p_idx],
+                nitrif_acid_molc_m2_s: flux_nit[p_idx],
+                mass_balance_err_kg_m2: flux_merr[p_idx],
+                cation_balance_err_molc_m2: flux_cerr[p_idx],
+            },
+        }));
+    }
+    Ok(out)
+}
+
+fn write_river_restart_section(
+    file: &mut netcdf::FileMut,
+    riv: &CdrRiverRestartState,
+) -> Result<()> {
+    let st = &riv.state;
+    let n_cells = st.river_caco3_bed_mol.len();
+    ensure!(
+        st.last_ph.len() == n_cells
+            && st.last_omega_calcite.len() == n_cells
+            && st.last_pco2_atm.len() == n_cells
+            && riv.air_temp_k.len() == n_cells,
+        "CDR river restart vector lengths disagree"
+    );
+
+    file.add_variable::<i32>("river_ncell", &[])?.put_values(
+        &[i32::try_from(n_cells).context("river_ncell overflow")?],
+        ..,
+    )?;
+    for (name, value) in [
+        ("river_degas_cum_mol_c", st.degas_cum_mol_c),
+        ("river_precip_cum_mol_c", st.precip_cum_mol_c),
+        ("river_ocean_export_ta_cum_molc", st.ocean_export_ta_cum_molc),
+        ("river_ocean_export_dic_cum_mol", st.ocean_export_dic_cum_mol),
+        ("river_ocean_export_ca_cum_mol", st.ocean_export_ca_cum_mol),
+        ("river_ocean_export_mg_cum_mol", st.ocean_export_mg_cum_mol),
+        ("river_ocean_cdr_cum_mol_c", st.ocean_cdr_cum_mol_c),
+        ("river_inland_sink_ta_cum_molc", st.inland_sink_ta_cum_molc),
+        ("river_inland_sink_dic_cum_mol", st.inland_sink_dic_cum_mol),
+        ("river_inland_sink_ca_cum_mol", st.inland_sink_ca_cum_mol),
+        ("river_inland_sink_mg_cum_mol", st.inland_sink_mg_cum_mol),
+        ("river_active_vol_s", st.active_vol_s),
+        ("river_atm_pco2_atm", riv.atm_pco2_atm),
+    ] {
+        file.add_variable::<f64>(name, &[])?
+            .put_values(&[value], ..)?;
+    }
+
+    file.add_dimension("omega_tier", st.omega_exceed_vol_s.len())?;
+    file.add_variable::<f64>("river_omega_exceed_vol_s", &["omega_tier"])?
+        .put_values(&st.omega_exceed_vol_s, ..)?;
+
+    if n_cells > 0 {
+        file.add_dimension("river_cell", n_cells)?;
+        for (name, data) in [
+            ("river_caco3_bed_mol", &st.river_caco3_bed_mol),
+            ("river_last_ph", &st.last_ph),
+            ("river_last_omega_calcite", &st.last_omega_calcite),
+            ("river_last_pco2_atm", &st.last_pco2_atm),
+            ("river_air_temp_k", &riv.air_temp_k),
+        ] {
+            file.add_variable::<f64>(name, &["river_cell"])?
+                .put_values(data, ..)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_river_restart_section(file: &netcdf::File) -> Result<CdrRiverRestartState> {
+    let n_cells = usize::try_from(read_scalar_i32(file, "river_ncell")?)
+        .context("negative river_ncell in CDR restart")?;
+    let omega_slice = read_vec_f64(file, "river_omega_exceed_vol_s", 6)?;
+    let mut omega_exceed_vol_s = [0.0_f64; 6];
+    omega_exceed_vol_s.copy_from_slice(&omega_slice);
+
+    let (river_caco3_bed_mol, last_ph, last_omega_calcite, last_pco2_atm, air_temp_k) =
+        if n_cells > 0 {
+            (
+                read_vec_f64(file, "river_caco3_bed_mol", n_cells)?,
+                read_vec_f64(file, "river_last_ph", n_cells)?,
+                read_vec_f64(file, "river_last_omega_calcite", n_cells)?,
+                read_vec_f64(file, "river_last_pco2_atm", n_cells)?,
+                read_vec_f64(file, "river_air_temp_k", n_cells)?,
+            )
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        };
+
+    Ok(CdrRiverRestartState {
+        state: RiverCdrState {
+            river_caco3_bed_mol,
+            last_ph,
+            last_omega_calcite,
+            last_pco2_atm,
+            degas_cum_mol_c: read_scalar_f64(file, "river_degas_cum_mol_c")?,
+            precip_cum_mol_c: read_scalar_f64(file, "river_precip_cum_mol_c")?,
+            ocean_export_ta_cum_molc: read_scalar_f64(file, "river_ocean_export_ta_cum_molc")?,
+            ocean_export_dic_cum_mol: read_scalar_f64(file, "river_ocean_export_dic_cum_mol")?,
+            ocean_export_ca_cum_mol: read_scalar_f64(file, "river_ocean_export_ca_cum_mol")?,
+            ocean_export_mg_cum_mol: read_scalar_f64(file, "river_ocean_export_mg_cum_mol")?,
+            ocean_cdr_cum_mol_c: read_scalar_f64(file, "river_ocean_cdr_cum_mol_c")?,
+            inland_sink_ta_cum_molc: read_scalar_f64(file, "river_inland_sink_ta_cum_molc")?,
+            inland_sink_dic_cum_mol: read_scalar_f64(file, "river_inland_sink_dic_cum_mol")?,
+            inland_sink_ca_cum_mol: read_scalar_f64(file, "river_inland_sink_ca_cum_mol")?,
+            inland_sink_mg_cum_mol: read_scalar_f64(file, "river_inland_sink_mg_cum_mol")?,
+            omega_exceed_vol_s,
+            active_vol_s: read_scalar_f64(file, "river_active_vol_s")?,
+        },
+        air_temp_k,
+        atm_pco2_atm: read_scalar_f64(file, "river_atm_pco2_atm")?,
+    })
+}
+
+fn read_scalar_i32(file: &netcdf::File, name: &str) -> Result<i32> {
+    file.variable(name)
+        .with_context(|| format!("CDR restart missing variable {name}"))?
+        .get_values::<i32, _>(..)?
+        .into_iter()
+        .next()
+        .with_context(|| format!("CDR restart variable {name} is empty"))
+}
+
+fn read_scalar_f64(file: &netcdf::File, name: &str) -> Result<f64> {
+    file.variable(name)
+        .with_context(|| format!("CDR restart missing variable {name}"))?
+        .get_values::<f64, _>(..)?
+        .into_iter()
+        .next()
+        .with_context(|| format!("CDR restart variable {name} is empty"))
+}
+
+fn read_vec_i32(file: &netcdf::File, name: &str, expected: usize) -> Result<Vec<i32>> {
+    let values = file
+        .variable(name)
+        .with_context(|| format!("CDR restart missing variable {name}"))?
+        .get_values::<i32, _>(..)?;
+    ensure!(
+        values.len() == expected,
+        "CDR restart {name} length {} != expected {expected}",
+        values.len()
+    );
+    Ok(values)
+}
+
+fn read_vec_f64(file: &netcdf::File, name: &str, expected: usize) -> Result<Vec<f64>> {
+    let values = file
+        .variable(name)
+        .with_context(|| format!("CDR restart missing variable {name}"))?
+        .get_values::<f64, _>(..)?;
+    ensure!(
+        values.len() == expected,
+        "CDR restart {name} length {} != expected {expected}",
+        values.len()
+    );
+    Ok(values)
+}
+
+/// Companion NetCDF CDR diagnostic history accumulator & writer.
+///
+/// Follows the same post-spinup `ScheduledRecord` schedule as `colm-hist`, producing independent
+/// `<case>_cdr_hist_<suffix>.nc` files containing all 18 `CDR_*` diagnostics specified in
+/// `docs/design-cdr.md` §8.3.
+#[derive(Debug, Clone)]
+pub struct CdrHistoryAccumulator {
+    directory: PathBuf,
+    stem: String,
+    records: Vec<ScheduledRecord>,
+    cursor: usize,
+    write_layered_diagnostics: bool,
+    solute_indices: [usize; 6],
+
+    steps: usize,
+    elapsed_s: f64,
+    n_patches: usize,
+    active_patch_mask: Vec<bool>,
+
+    // [patch * SOIL_LAYERS + j] accumulators
+    soil_ph_pw: Vec<f64>,
+    soil_ph_lab: Vec<f64>,
+    soil_pco2: Vec<f64>,
+    rock_mass: Vec<f64>,
+    soil_sic: Vec<f64>,
+    soil_amsi: Vec<f64>,
+    nox_flux_layer: Vec<f64>,
+    nox_flux_col: Vec<f64>,
+    nh3_frac: Vec<f64>,
+
+    // [patch] accumulators
+    diss_rate: Vec<f64>,
+    net_soil_co2: Vec<f64>,
+    leach_ta: Vec<f64>,
+    leach_dic: Vec<f64>,
+
+    // River accumulators
+    n_river_cells: usize,
+    riv_steps: usize,
+    riv_ph: Vec<f64>,
+    riv_omega_cal: Vec<f64>,
+    riv_baseline_set: bool,
+    base_degas_cum: f64,
+    base_precip_cum: f64,
+    base_ocean_ta_cum: f64,
+    base_ocean_cdr_cum: f64,
+    cur_degas_cum: f64,
+    cur_precip_cum: f64,
+    cur_ocean_ta_cum: f64,
+    cur_ocean_cdr_cum: f64,
+}
+
+impl CdrHistoryAccumulator {
+    /// Construct a companion CDR history accumulator aligned with `PointRuntimeConfig` and
+    /// CoLM's `DEF_HIST_FREQ` / `DEF_HIST_groupby` schedule.
+    pub fn new(
+        directory: PathBuf,
+        stem: String,
+        config: &PointRuntimeConfig,
+        solute_indices: [usize; 6],
+        write_layered_diagnostics: bool,
+        initial_river: Option<&RiverCdrState>,
+    ) -> Result<Self> {
+        let spec = HistoryWindowSpec {
+            start: config.start,
+            spinup_until: config.spinup_until,
+            end: config.end,
+            timestep_seconds: config.timestep_seconds,
+            frequency: config.history_frequency,
+            grouping: config.history_grouping,
+        };
+        Self::from_window_spec(
+            directory,
+            stem,
+            &spec,
+            solute_indices,
+            write_layered_diagnostics,
+            initial_river,
+        )
+    }
+
+    /// Construct a companion CDR history accumulator from a spatial/point [`HistoryWindowSpec`].
+    pub fn from_window_spec(
+        directory: PathBuf,
+        stem: String,
+        spec: &HistoryWindowSpec,
+        solute_indices: [usize; 6],
+        write_layered_diagnostics: bool,
+        initial_river: Option<&RiverCdrState>,
+    ) -> Result<Self> {
+        let history_start = if (spec.start.year, spec.start.julian_day, spec.start.seconds)
+            < (
+                spec.spinup_until.year,
+                spec.spinup_until.julian_day,
+                spec.spinup_until.seconds,
+            ) {
+            begin_style_time(spec.spinup_until)
+        } else {
+            spec.start
+        };
+        let all_spinup = (
+            history_start.year,
+            history_start.julian_day,
+            history_start.seconds,
+        ) >= (spec.end.year, spec.end.julian_day, spec.end.seconds);
+        let records = if all_spinup || spec.frequency == HistoryFrequency::None {
+            Vec::new()
+        } else {
+            let window = SimulationWindow {
+                start_year: history_start.year,
+                start_julian_day: i32::from(history_start.julian_day),
+                start_seconds: i32::try_from(history_start.seconds)
+                    .context("start seconds do not fit i32")?,
+                end_year: spec.end.year,
+                end_julian_day: i32::from(spec.end.julian_day),
+                end_seconds: i32::try_from(spec.end.seconds)
+                    .context("end seconds do not fit i32")?,
+                timestep_seconds: spec.timestep_seconds.round() as i32,
+            };
+            schedule_records(window, spec.frequency, spec.grouping)?
+        };
+        Ok(Self::new_with_records(
+            directory,
+            stem,
+            records,
+            solute_indices,
+            write_layered_diagnostics,
+            initial_river,
+        ))
+    }
+
+    /// Construct with an explicit schedule (used directly by unit tests and custom runners).
+    pub fn new_with_records(
+        directory: PathBuf,
+        stem: String,
+        records: Vec<ScheduledRecord>,
+        solute_indices: [usize; 6],
+        write_layered_diagnostics: bool,
+        initial_river: Option<&RiverCdrState>,
+    ) -> Self {
+        let mut acc = Self {
+            directory,
+            stem,
+            records,
+            cursor: 0,
+            write_layered_diagnostics,
+            solute_indices,
+            steps: 0,
+            elapsed_s: 0.0,
+            n_patches: 0,
+            active_patch_mask: Vec::new(),
+            soil_ph_pw: Vec::new(),
+            soil_ph_lab: Vec::new(),
+            soil_pco2: Vec::new(),
+            rock_mass: Vec::new(),
+            soil_sic: Vec::new(),
+            soil_amsi: Vec::new(),
+            nox_flux_layer: Vec::new(),
+            nox_flux_col: Vec::new(),
+            nh3_frac: Vec::new(),
+            diss_rate: Vec::new(),
+            net_soil_co2: Vec::new(),
+            leach_ta: Vec::new(),
+            leach_dic: Vec::new(),
+            n_river_cells: 0,
+            riv_steps: 0,
+            riv_ph: Vec::new(),
+            riv_omega_cal: Vec::new(),
+            riv_baseline_set: false,
+            base_degas_cum: 0.0,
+            base_precip_cum: 0.0,
+            base_ocean_ta_cum: 0.0,
+            base_ocean_cdr_cum: 0.0,
+            cur_degas_cum: 0.0,
+            cur_precip_cum: 0.0,
+            cur_ocean_ta_cum: 0.0,
+            cur_ocean_cdr_cum: 0.0,
+        };
+        if let Some(riv) = initial_river {
+            acc.init_river_baseline(riv);
+        }
+        acc
+    }
+
+    fn init_river_baseline(&mut self, riv: &RiverCdrState) {
+        self.n_river_cells = riv.last_ph.len();
+        self.riv_ph.resize(self.n_river_cells, 0.0);
+        self.riv_omega_cal.resize(self.n_river_cells, 0.0);
+        self.base_degas_cum = riv.degas_cum_mol_c;
+        self.base_precip_cum = riv.precip_cum_mol_c;
+        self.base_ocean_ta_cum = riv.ocean_export_ta_cum_molc;
+        self.base_ocean_cdr_cum = riv.ocean_cdr_cum_mol_c;
+        self.cur_degas_cum = riv.degas_cum_mol_c;
+        self.cur_precip_cum = riv.precip_cum_mol_c;
+        self.cur_ocean_ta_cum = riv.ocean_export_ta_cum_molc;
+        self.cur_ocean_cdr_cum = riv.ocean_cdr_cum_mol_c;
+        self.riv_baseline_set = true;
+    }
+
+    fn ensure_patch_capacity(&mut self, patches: &[CdrPatchHistorySnapshot<'_>]) {
+        let n_patches = patches.len();
+        if self.n_patches != n_patches {
+            self.n_patches = n_patches;
+            let pl = n_patches * SOIL_LAYERS;
+            self.active_patch_mask = patches.iter().map(|p| p.erw.is_some()).collect();
+            self.soil_ph_pw.resize(pl, 0.0);
+            self.soil_ph_lab.resize(pl, 0.0);
+            self.soil_pco2.resize(pl, 0.0);
+            self.rock_mass.resize(pl, 0.0);
+            self.soil_sic.resize(pl, 0.0);
+            self.soil_amsi.resize(pl, 0.0);
+            self.nox_flux_layer.resize(pl, 0.0);
+            self.nh3_frac.resize(pl, 0.0);
+            self.nox_flux_col.resize(n_patches, 0.0);
+            self.diss_rate.resize(n_patches, 0.0);
+            self.net_soil_co2.resize(n_patches, 0.0);
+            self.leach_ta.resize(n_patches, 0.0);
+            self.leach_dic.resize(n_patches, 0.0);
+        } else {
+            for (i, patch) in patches.iter().enumerate() {
+                if patch.erw.is_some() {
+                    self.active_patch_mask[i] = true;
+                }
+            }
+        }
+    }
+
+    /// Accumulate one simulation step from CoLM runtime templates/states and flush a companion
+    /// NetCDF record when a scheduled boundary is reached. Returns `Some(path)` on write.
+    pub fn push_step(
+        &mut self,
+        end_time: CalendarTime,
+        dt_s: f64,
+        is_spinup: bool,
+        templates: &[StandardLctRestartTemplate],
+        states: &[StandardLctSnowSoilState],
+        river: Option<&RiverCdrState>,
+    ) -> Result<Option<PathBuf>> {
+        if self.cursor >= self.records.len() {
+            return Ok(None);
+        }
+        ensure!(
+            templates.len() == states.len(),
+            "CDR history template count {} != state count {}",
+            templates.len(),
+            states.len()
+        );
+        let patches: Vec<CdrPatchHistorySnapshot<'_>> = templates
+            .iter()
+            .zip(states)
+            .map(|(template, state)| {
+                let geom = template.cdr_soil_geometry();
+                CdrPatchHistorySnapshot {
+                    soil_dz_m: std::array::from_fn(|j| {
+                        geom.layer_thickness_m.get(j).copied().unwrap_or(0.0)
+                    }),
+                    erw: state.cdr.as_deref(),
+                    material_step: state
+                        .material
+                        .as_deref()
+                        .map(|track| track.state.step.as_slice()),
+                }
+            })
+            .collect();
+        self.push_snapshots(end_time, dt_s, is_spinup, &patches, river)
+    }
+
+    /// Accumulate one simulation step from borrowed per-patch snapshots and flush a companion
+    /// NetCDF record when a scheduled boundary is reached. Returns `Some(path)` on write.
+    pub fn push_snapshots(
+        &mut self,
+        end_time: CalendarTime,
+        dt_s: f64,
+        is_spinup: bool,
+        patches: &[CdrPatchHistorySnapshot<'_>],
+        river: Option<&RiverCdrState>,
+    ) -> Result<Option<PathBuf>> {
+        if self.cursor >= self.records.len() {
+            return Ok(None);
+        }
+        if is_spinup {
+            if let Some(riv) = river {
+                self.init_river_baseline(riv);
+            }
+            return Ok(None);
+        }
+
+        self.ensure_patch_capacity(patches);
+        self.steps += 1;
+        self.elapsed_s += dt_s.max(1.0e-12);
+
+        let dt_inv = 1.0 / dt_s.max(1.0e-12);
+        let [idx_ca, idx_mg, idx_nak, idx_acid, idx_dic, _] = self.solute_indices;
+
+        for (p_idx, patch) in patches.iter().enumerate() {
+            let Some(erw) = patch.erw else {
+                continue;
+            };
+            self.diss_rate[p_idx] += erw.last_fluxes.dissolution_kg_m2_s;
+            self.net_soil_co2[p_idx] += erw.last_fluxes.cdr_soil_mol_m2_s;
+
+            if let Some(step_slots) = patch.material_step {
+                let r_ca = step_slots[idx_ca].rnof_step;
+                let r_mg = step_slots[idx_mg].rnof_step;
+                let r_nak = step_slots[idx_nak].rnof_step;
+                let r_acid = step_slots[idx_acid].rnof_step;
+                let r_dic = step_slots[idx_dic].rnof_step;
+                let ta_step = 2.0 * r_ca + 2.0 * r_mg + r_nak - r_acid;
+                self.leach_ta[p_idx] += ta_step * dt_inv;
+                self.leach_dic[p_idx] += r_dic * dt_inv;
+            }
+
+            let mut nox_col = 0.0_f64;
+            for j in 0..SOIL_LAYERS {
+                let slot = p_idx * SOIL_LAYERS + j;
+                let layer = &erw.layers[j];
+                let dz = patch.soil_dz_m[j];
+                let f_nox = erw.last_bgc_diag.f_nox_vr.get(j).copied().unwrap_or(0.0);
+                let nh3 = erw
+                    .last_bgc_diag
+                    .nh3_volat_frac_vr
+                    .get(j)
+                    .copied()
+                    .unwrap_or(0.0);
+
+                self.soil_ph_pw[slot] += layer.soil_ph_pw;
+                self.soil_ph_lab[slot] += layer.soil_ph_lab;
+                self.soil_pco2[slot] += layer.pco2_atm;
+                self.rock_mass[slot] += layer.total_rock_mass_kg_m2();
+                self.soil_sic[slot] += layer.soil_sic_mol_m2;
+                self.soil_amsi[slot] += layer.soil_amsi_mol_m2;
+                self.nox_flux_layer[slot] += f_nox;
+                self.nh3_frac[slot] += nh3;
+                nox_col += f_nox * dz;
+            }
+            self.nox_flux_col[p_idx] += nox_col;
+        }
+
+        if let Some(riv) = river {
+            if !self.riv_baseline_set {
+                self.init_river_baseline(riv);
+            }
+            let nc = riv.last_ph.len();
+            if self.n_river_cells != nc {
+                self.n_river_cells = nc;
+                self.riv_ph.resize(nc, 0.0);
+                self.riv_omega_cal.resize(nc, 0.0);
+            }
+            self.riv_steps += 1;
+            for i in 0..nc {
+                self.riv_ph[i] += riv.last_ph[i];
+                self.riv_omega_cal[i] += riv.last_omega_calcite[i];
+            }
+            self.cur_degas_cum = riv.degas_cum_mol_c;
+            self.cur_precip_cum = riv.precip_cum_mol_c;
+            self.cur_ocean_ta_cum = riv.ocean_export_ta_cum_molc;
+            self.cur_ocean_cdr_cum = riv.ocean_cdr_cum_mol_c;
+        }
+
+        let current_tick = tick_seconds(
+            end_time.year,
+            i32::from(end_time.julian_day),
+            i32::try_from(end_time.seconds).context("end_time seconds overflow")?,
+        )?;
+        let mut written_path = None;
+        while self.cursor < self.records.len()
+            && current_tick >= self.records[self.cursor].write_at_tick
+        {
+            let record = self.records[self.cursor].clone();
+            let path = self.write_record(&record)?;
+            written_path = Some(path);
+            self.reset_window();
+            self.cursor += 1;
+        }
+        Ok(written_path)
+    }
+
+    fn write_record(&self, record: &ScheduledRecord) -> Result<PathBuf> {
+        let path = cdr_history_path(&self.directory, &self.stem, &record.suffix);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("cannot create {}", parent.display()))?;
+            }
+        }
+        let n_inv = 1.0 / (self.steps.max(1) as f64);
+        let sched_t = record.record;
+        let first = sched_t == 0 || !path.exists();
+        let has_land = self.n_patches > 0;
+        let has_river = self.riv_steps > 0;
+
+        let mut file = if first {
+            let mut file = netcdf::create(&path)
+                .with_context(|| format!("cannot create CDR history {}", path.display()))?;
+            file.add_unlimited_dimension("time")?;
+            let mut time_var = file.add_variable::<i32>("time", &["time"])?;
+            time_var.put_attribute("long_name", "time")?;
+            time_var.put_attribute("units", "minutes since 1900-1-1 0:0:0")?;
+
+            if has_land {
+                file.add_dimension("patch", self.n_patches)?;
+                if self.write_layered_diagnostics {
+                    file.add_dimension("soil_layer", SOIL_LAYERS)?;
+                }
+            }
+            if has_river && self.n_river_cells > 0 {
+                file.add_dimension("river_cell", self.n_river_cells)?;
+            }
+            file
+        } else {
+            netcdf::append(&path)
+                .with_context(|| format!("cannot append CDR history {}", path.display()))?
+        };
+
+        let t = if first {
+            0
+        } else {
+            file.dimension("time").map_or(sched_t, |d| d.len())
+        };
+
+        let label = i32::try_from(record.label_minutes).context("label_minutes overflow")?;
+        file.variable_mut("time")
+            .context("CDR history time variable missing")?
+            .put_values(&[label], t..t + 1)?;
+
+        if has_land {
+            self.write_land_history_record(&mut file, t, first, n_inv)?;
+        }
+        if has_river {
+            self.write_river_history_record(&mut file, t, first)?;
+        }
+
+        file.close()
+            .with_context(|| format!("cannot close CDR history {}", path.display()))?;
+        Ok(path)
+    }
+
+    fn write_land_history_record(
+        &self,
+        file: &mut netcdf::FileMut,
+        t: usize,
+        first: bool,
+        n_inv: f64,
+    ) -> Result<()> {
+        let np = self.n_patches;
+        let active_scalar = |buf: &[f64]| -> Vec<f64> {
+            (0..np)
+                .map(|p| {
+                    if self.active_patch_mask[p] {
+                        buf[p] * n_inv
+                    } else {
+                        CDR_FILL_VALUE
+                    }
+                })
+                .collect()
+        };
+
+        let diss_rate = active_scalar(&self.diss_rate);
+        let net_soil_co2 = active_scalar(&self.net_soil_co2);
+        let leach_ta = active_scalar(&self.leach_ta);
+        let leach_dic = active_scalar(&self.leach_dic);
+
+        for (name, long_name, units, values) in [
+            (
+                "CDR_DISS_RATE",
+                "mean mineral feedstock dissolution rate",
+                "kg m-2 s-1",
+                diss_rate,
+            ),
+            (
+                "CDR_NET_SOIL_CO2",
+                "mean net soil CO2 drawdown rate",
+                "mol C m-2 s-1",
+                net_soil_co2,
+            ),
+            (
+                "CDR_LEACH_TA",
+                "mean soil drainage alkalinity export flux",
+                "mol_c m-2 s-1",
+                leach_ta,
+            ),
+            (
+                "CDR_LEACH_DIC",
+                "mean soil drainage DIC export flux",
+                "mol C m-2 s-1",
+                leach_dic,
+            ),
+        ] {
+            write_time_slice_2d(file, name, &["time", "patch"], long_name, units, t, first, &values)?;
+        }
+
+        if self.write_layered_diagnostics {
+            let active_layered = |buf: &[f64]| -> Vec<f64> {
+                let mut out = vec![CDR_FILL_VALUE; np * SOIL_LAYERS];
+                for p in 0..np {
+                    if !self.active_patch_mask[p] {
+                        continue;
+                    }
+                    for j in 0..SOIL_LAYERS {
+                        let slot = p * SOIL_LAYERS + j;
+                        out[slot] = buf[slot] * n_inv;
+                    }
+                }
+                out
+            };
+
+            let ph_pw = active_layered(&self.soil_ph_pw);
+            let ph_lab = active_layered(&self.soil_ph_lab);
+            let pco2 = active_layered(&self.soil_pco2);
+            let rock = active_layered(&self.rock_mass);
+            let sic = active_layered(&self.soil_sic);
+            let amsi = active_layered(&self.soil_amsi);
+            let nox = active_layered(&self.nox_flux_layer);
+            let nh3 = active_layered(&self.nh3_frac);
+
+            for (name, long_name, units, values) in [
+                ("CDR_SOIL_PH_PW", "in-situ soil porewater pH", "1", ph_pw),
+                (
+                    "CDR_SOIL_PH_LAB",
+                    "diagnostic 1:1 H2O/CaCl2 soil pH",
+                    "1",
+                    ph_lab,
+                ),
+                ("CDR_SOIL_PCO2", "soil pore-air CO2 partial pressure", "atm", pco2),
+                ("CDR_ROCK_MASS", "undissolved feedstock rock mass", "kg m-2", rock),
+                ("CDR_SOIL_SIC", "secondary/residual soil inorganic carbon", "mol C m-2", sic),
+                ("CDR_SOIL_AMSI", "secondary soil amorphous silica", "mol Si m-2", amsi),
+                ("CDR_NOX_FLUX", "BGC-coupled soil NOx emission rate", "g N m-3 s-1", nox),
+                ("CDR_NH3_FRAC", "free NH3/(NH3+NH4+) volatilization fraction", "1", nh3),
+            ] {
+                write_time_slice_3d(
+                    file,
+                    name,
+                    &["time", "patch", "soil_layer"],
+                    long_name,
+                    units,
+                    t,
+                    first,
+                    &values,
+                )?;
+            }
+        } else {
+            let surface_or_sum = |buf: &[f64], sum: bool| -> Vec<f64> {
+                (0..np)
+                    .map(|p| {
+                        if !self.active_patch_mask[p] {
+                            return CDR_FILL_VALUE;
+                        }
+                        if sum {
+                            let acc: f64 = (0..SOIL_LAYERS).map(|j| buf[p * SOIL_LAYERS + j]).sum();
+                            acc * n_inv
+                        } else {
+                            buf[p * SOIL_LAYERS] * n_inv
+                        }
+                    })
+                    .collect()
+            };
+
+            let ph_pw = surface_or_sum(&self.soil_ph_pw, false);
+            let ph_lab = surface_or_sum(&self.soil_ph_lab, false);
+            let pco2 = surface_or_sum(&self.soil_pco2, false);
+            let rock = surface_or_sum(&self.rock_mass, true);
+            let sic = surface_or_sum(&self.soil_sic, true);
+            let amsi = surface_or_sum(&self.soil_amsi, true);
+            let nox = active_scalar(&self.nox_flux_col);
+            let nh3 = surface_or_sum(&self.nh3_frac, false);
+
+            for (name, long_name, units, values) in [
+                ("CDR_SOIL_PH_PW", "surface-layer in-situ soil porewater pH", "1", ph_pw),
+                (
+                    "CDR_SOIL_PH_LAB",
+                    "surface-layer diagnostic 1:1 H2O/CaCl2 soil pH",
+                    "1",
+                    ph_lab,
+                ),
+                ("CDR_SOIL_PCO2", "surface-layer soil pore-air pCO2", "atm", pco2),
+                ("CDR_ROCK_MASS", "column total undissolved feedstock rock mass", "kg m-2", rock),
+                ("CDR_SOIL_SIC", "column total secondary soil inorganic carbon", "mol C m-2", sic),
+                ("CDR_SOIL_AMSI", "column total secondary amorphous silica", "mol Si m-2", amsi),
+                ("CDR_NOX_FLUX", "column-integrated BGC-coupled NOx flux", "g N m-2 s-1", nox),
+                ("CDR_NH3_FRAC", "surface-layer NH3 volatilization fraction", "1", nh3),
+            ] {
+                write_time_slice_2d(
+                    file,
+                    name,
+                    &["time", "patch"],
+                    long_name,
+                    units,
+                    t,
+                    first,
+                    &values,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_river_history_record(
+        &self,
+        file: &mut netcdf::FileMut,
+        t: usize,
+        first: bool,
+    ) -> Result<()> {
+        let elapsed_inv = 1.0 / self.elapsed_s.max(1.0e-12);
+        let degas_rate = (self.cur_degas_cum - self.base_degas_cum) * elapsed_inv;
+        let precip_rate = (self.cur_precip_cum - self.base_precip_cum) * elapsed_inv;
+        let ocean_ta_rate = (self.cur_ocean_ta_cum - self.base_ocean_ta_cum) * elapsed_inv;
+        let ocean_cdr_rate = (self.cur_ocean_cdr_cum - self.base_ocean_cdr_cum) * elapsed_inv;
+
+        for (name, long_name, units, val) in [
+            (
+                "CDR_RIV_DEGAS_CO2",
+                "mean grid river CO2 degassing flux",
+                "mol C s-1",
+                degas_rate,
+            ),
+            (
+                "CDR_RIV_CACO3_PRECIP",
+                "mean grid river secondary CaCO3 precipitation flux",
+                "mol C s-1",
+                precip_rate,
+            ),
+            (
+                "CDR_OCEAN_EXPORT_TA",
+                "mean river-mouth alkalinity export flux to ocean",
+                "mol_c s-1",
+                ocean_ta_rate,
+            ),
+            (
+                "CDR_OCEAN_NET_CDR",
+                "mean net ocean-captured CDR flux",
+                "mol C s-1",
+                ocean_cdr_rate,
+            ),
+        ] {
+            if first {
+                let mut var = file.add_variable::<f64>(name, &["time"])?;
+                var.put_attribute("long_name", long_name)?;
+                var.put_attribute("units", units)?;
+            }
+            file.variable_mut(name)
+                .with_context(|| format!("CDR history missing {name}"))?
+                .put_values(&[val], t..t + 1)?;
+        }
+
+        if self.n_river_cells > 0 {
+            let rn_inv = 1.0 / (self.riv_steps.max(1) as f64);
+            let riv_ph: Vec<f64> = self.riv_ph.iter().map(|v| *v * rn_inv).collect();
+            let riv_omega: Vec<f64> = self.riv_omega_cal.iter().map(|v| *v * rn_inv).collect();
+
+            for (name, long_name, units, values) in [
+                ("CDR_RIV_PH", "mean river channel water pH", "1", riv_ph),
+                (
+                    "CDR_RIV_OMEGA_CAL",
+                    "mean river channel calcite saturation state Omega",
+                    "1",
+                    riv_omega,
+                ),
+            ] {
+                write_time_slice_2d(
+                    file,
+                    name,
+                    &["time", "river_cell"],
+                    long_name,
+                    units,
+                    t,
+                    first,
+                    &values,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn reset_window(&mut self) {
+        self.steps = 0;
+        self.elapsed_s = 0.0;
+        self.soil_ph_pw.fill(0.0);
+        self.soil_ph_lab.fill(0.0);
+        self.soil_pco2.fill(0.0);
+        self.rock_mass.fill(0.0);
+        self.soil_sic.fill(0.0);
+        self.soil_amsi.fill(0.0);
+        self.nox_flux_layer.fill(0.0);
+        self.nox_flux_col.fill(0.0);
+        self.nh3_frac.fill(0.0);
+        self.diss_rate.fill(0.0);
+        self.net_soil_co2.fill(0.0);
+        self.leach_ta.fill(0.0);
+        self.leach_dic.fill(0.0);
+        self.riv_steps = 0;
+        self.riv_ph.fill(0.0);
+        self.riv_omega_cal.fill(0.0);
+        self.base_degas_cum = self.cur_degas_cum;
+        self.base_precip_cum = self.cur_precip_cum;
+        self.base_ocean_ta_cum = self.cur_ocean_ta_cum;
+        self.base_ocean_cdr_cum = self.cur_ocean_cdr_cum;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_time_slice_2d(
+    file: &mut netcdf::FileMut,
+    name: &str,
+    dims: &[&str],
+    long_name: &str,
+    units: &str,
+    t: usize,
+    first: bool,
+    values: &[f64],
+) -> Result<()> {
+    if first {
+        let mut var = file.add_variable::<f64>(name, dims)?;
+        var.put_attribute("long_name", long_name)?;
+        var.put_attribute("units", units)?;
+        var.put_attribute("_FillValue", CDR_FILL_VALUE)?;
+    }
+    file.variable_mut(name)
+        .with_context(|| format!("CDR history missing {name}"))?
+        .put_values(values, (t..t + 1, ..))?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_time_slice_3d(
+    file: &mut netcdf::FileMut,
+    name: &str,
+    dims: &[&str],
+    long_name: &str,
+    units: &str,
+    t: usize,
+    first: bool,
+    values: &[f64],
+) -> Result<()> {
+    if first {
+        let mut var = file.add_variable::<f64>(name, dims)?;
+        var.put_attribute("long_name", long_name)?;
+        var.put_attribute("units", units)?;
+        var.put_attribute("_FillValue", CDR_FILL_VALUE)?;
+    }
+    file.variable_mut(name)
+        .with_context(|| format!("CDR history missing {name}"))?
+        .put_values(values, (t..t + 1, .., ..))?;
+    Ok(())
+}
+
+fn begin_style_time(time: CalendarTime) -> CalendarTime {
+    if time.seconds < 86_400 {
+        return time;
+    }
+    let days = if is_leap_year(time.year) { 366 } else { 365 };
+    if time.julian_day < days {
+        CalendarTime {
+            year: time.year,
+            julian_day: time.julian_day + 1,
+            seconds: 0,
+        }
+    } else {
+        CalendarTime {
+            year: time.year + 1,
+            julian_day: 1,
+            seconds: 0,
+        }
+    }
+}

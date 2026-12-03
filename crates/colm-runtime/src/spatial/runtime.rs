@@ -559,6 +559,10 @@ impl SpatialRuntime {
                                 flood.infil_mm_s = infiltration;
                             }
                             timer.mark("river gather");
+                            ensure!(
+                                river.cdr.is_none(),
+                                "multi-process river CDR chemistry is not supported yet"
+                            );
                             river.step(
                                 &runoff,
                                 None,
@@ -621,6 +625,11 @@ impl SpatialRuntime {
                                     .collect::<Vec<_>>()
                             });
                             timer.mark("river gather");
+                            if river.cdr.is_some() {
+                                let air_temp_k: Vec<f64> =
+                                    patch_forcing.iter().map(|forcing| forcing.t).collect();
+                                river.update_cdr_forcing(&air_temp_k, included, co2);
+                            }
                             river.step(
                                 &local_runoff,
                                 material_runoff.as_deref(),

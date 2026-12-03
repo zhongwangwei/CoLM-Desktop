@@ -262,6 +262,44 @@ fn publish_files(dir: &Path, remote: &str) -> Result<BTreeMap<String, String>, S
     if dir.join("hybrid.toml").exists() {
         return Err("服务器配置同步尚不支持混合模型资产；请使用远程运行生成的完整模型快照".into());
     }
+    if dir.join("cdr.toml").is_file() {
+        let cdr_text = std::fs::read_to_string(dir.join("cdr.toml")).map_err(|e| e.to_string())?;
+        for line in cdr_text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((lhs, rhs)) = trimmed.split_once('=') {
+                if lhs.trim() == "psd_csv" {
+                    let unquoted = rhs.trim().trim_matches('"').trim_matches('\'');
+                    let psd_path = Path::new(unquoted);
+                    if psd_path.is_relative()
+                        && psd_path.components().count() == 1
+                        && psd_path
+                            .components()
+                            .all(|c| matches!(c, std::path::Component::Normal(_)))
+                        && psd_path.extension().is_some_and(|e| e == "csv")
+                    {
+                        let full = dir.join(psd_path);
+                        if full.is_file() {
+                            let csv_name = psd_path.to_string_lossy().into_owned();
+                            if let std::collections::btree_map::Entry::Vacant(slot) =
+                                files.entry(csv_name)
+                            {
+                                let csv_text =
+                                    std::fs::read_to_string(&full).map_err(|e| e.to_string())?;
+                                slot.insert(csv_text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        files.insert(
+            "cdr.toml".into(),
+            server_text(&cdr_text, &dir.to_string_lossy(), remote),
+        );
+    }
     let metadata = dir.join(".colm-desktop.json");
     if metadata.is_file() {
         let record: Value = serde_json::from_str(

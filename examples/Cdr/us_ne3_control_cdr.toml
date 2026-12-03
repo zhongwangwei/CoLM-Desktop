@@ -1,0 +1,6 @@
+# Paired Control baseline config (`[cdr] enabled = false`) for US-Ne3 ERW vs Control runs.
+# Copy as `cdr.toml` inside the cloned Control case directory.
+
+[cdr]
+enabled = false
+pathways = ["erw"]

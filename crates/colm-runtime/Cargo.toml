@@ -32,6 +32,7 @@ colm-hybrid = { path = "../colm-hybrid" }
 # `--hybrid-dry-run` 的汇总以 JSON 输出（给 colm-cli hybrid-check 与 GUI）。
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 # `DEF_Optimize_Baseflow` 逐年写 `ParaOpt/*_baseflow.nc`（`MOD_Opt_Baseflow.F90`）。
 # 已经经 colm-hist/colm-init 静态链接进来，这里只是直接用它的 API。
 netcdf = { workspace = true, features = ["static"] }

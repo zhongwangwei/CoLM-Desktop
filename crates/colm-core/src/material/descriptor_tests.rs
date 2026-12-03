@@ -236,3 +236,32 @@ fn dissolved_limit_moves_excess_into_the_solid_pool() {
     set.materials[0].equilibrate_dissolved(1.5, &mut dissolved, &mut solid);
     assert_eq!((dissolved, solid), (3.0, 3.0));
 }
+
+#[test]
+fn append_cdr_solutes_mounts_empty_and_appends_after_existing_and_rejects_duplicates() {
+    let mut empty = MaterialSet::default();
+    let idx = empty.append_cdr_solutes().unwrap();
+    assert_eq!(idx, [0, 1, 2, 3, 4, 5]);
+    assert_eq!(empty.len(), 6);
+    assert!(empty.materials.iter().all(is_cdr_solute));
+    assert_eq!(empty.materials[0].charge, 2);
+    assert_eq!(empty.materials[3].charge, -1);
+    assert_eq!(empty.materials[4].reaction_mode, ReactionMode::Provider);
+    assert!(empty.materials.iter().all(MaterialDescriptor::uses_land_water_transport));
+
+    let mut existing = MaterialSet::build(
+        &MaterialNamelist {
+            solutes: "NO3".to_owned(),
+            ..MaterialNamelist::default()
+        },
+        |_| Ok(None),
+    )
+    .unwrap();
+    let idx2 = existing.append_cdr_solutes().unwrap();
+    assert_eq!(idx2, [1, 2, 3, 4, 5, 6]);
+    assert!(!is_cdr_solute(&existing.materials[0]));
+    assert!(is_cdr_solute(&existing.materials[6]));
+
+    let dup_err = existing.append_cdr_solutes().unwrap_err();
+    assert!(dup_err.to_string().contains("DEF_SOLUTE_NAMES"), "{dup_err}");
+}

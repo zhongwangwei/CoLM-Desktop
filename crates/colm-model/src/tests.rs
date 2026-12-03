@@ -2692,3 +2692,24 @@ fn materialized_run_preserves_only_explicit_crop_metadata() {
         );
     }
 }
+
+#[test]
+fn materialized_run_preserves_cdr_toml_and_relative_psd_csv() {
+    let tmp = Temp::new();
+    let reg = tmp.registry();
+    let case = tmp.case();
+    fs::write(case.join("energy_farm_psd.csv"), "diameter_um,mass_fraction\n50,1.0\n").unwrap();
+    fs::write(
+        case.join("cdr.toml"),
+        "[cdr]\nenabled = true\npathways = [\"erw\"]\n[erw.feedstock]\npsd_csv = \"energy_farm_psd.csv\"\n",
+    )
+    .unwrap();
+    let binding = reg.migrate_case(&case, code()).unwrap();
+    let run = reg
+        .materialize_run(&binding.version, &case, &tmp.0.join("run"), "run")
+        .unwrap();
+    assert!(run.run_case.join("cdr.toml").is_file());
+    assert!(run.run_case.join("energy_farm_psd.csv").is_file());
+    assert!(run.inputs.contains_key("cdr.toml"));
+    assert!(run.inputs.contains_key("energy_farm_psd.csv"));
+}

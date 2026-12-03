@@ -651,6 +651,78 @@ fn a_hybrid_config_and_its_model_only_touch_the_colm_stage() {
 }
 
 #[test]
+fn a_cdr_config_and_its_psd_only_touch_the_colm_stage() {
+    let dir = temp_dir("cdr-fingerprint");
+    let raw = dir.join("raw");
+    std::fs::create_dir_all(&raw).unwrap();
+    std::fs::write(raw.join("site.nc"), b"site").unwrap();
+    let case = dir.join("case.nml");
+    std::fs::write(
+        &case,
+        "&nl_colm\nDEF_dir_rawdata='raw'\nSITE_fsitedata='raw/site.nc'\n/\n",
+    )
+    .unwrap();
+
+    let baseline = [
+        compute("mksrfdata", &case, "k").unwrap(),
+        compute("mkinidata", &case, "k").unwrap(),
+        compute("colm", &case, "k").unwrap(),
+    ];
+
+    // Disabled cdr.toml leaves all fingerprints untouched.
+    std::fs::write(dir.join("psd.csv"), b"10.0,0.5\n50.0,0.5\n").unwrap();
+    std::fs::write(dir.join("soil_ph.nc"), b"ph-v1").unwrap();
+    std::fs::write(dir.join("app_map.nc"), b"map-v1").unwrap();
+    std::fs::write(dir.join("glorich_bg.nc"), b"bg-v1").unwrap();
+    std::fs::write(
+        dir.join("cdr.toml"),
+        "[cdr]\nenabled = false\n[erw.feedstock]\npsd_csv = \"psd.csv\"\n[erw.application]\napplication_map_file = \"app_map.nc\"\n[erw.soil]\nsoil_ph_file = \"soil_ph.nc\"\n[erw.river]\nbackground_file = \"glorich_bg.nc\"\n",
+    )
+    .unwrap();
+    assert!(baseline[0] == compute("mksrfdata", &case, "k").unwrap());
+    assert!(baseline[1] == compute("mkinidata", &case, "k").unwrap());
+    assert!(baseline[2] == compute("colm", &case, "k").unwrap());
+
+    // Enabling cdr.toml changes only the colm stage fingerprint.
+    std::fs::write(
+        dir.join("cdr.toml"),
+        "[cdr]\nenabled = true\n[erw.feedstock]\npsd_csv = \"psd.csv\"\n[erw.application]\napplication_map_file = \"app_map.nc\"\n[erw.soil]\nsoil_ph_file = \"soil_ph.nc\"\n[erw.river]\nbackground_file = \"glorich_bg.nc\"\n",
+    )
+    .unwrap();
+    let with_cdr = [
+        compute("mksrfdata", &case, "k").unwrap(),
+        compute("mkinidata", &case, "k").unwrap(),
+        compute("colm", &case, "k").unwrap(),
+    ];
+    assert!(baseline[0] == with_cdr[0]);
+    assert!(baseline[1] == with_cdr[1]);
+    assert!(baseline[2] != with_cdr[2]);
+
+    // Modifying the referenced PSD CSV or spatial CDR NetCDFs invalidates only colm.
+    std::fs::write(dir.join("psd.csv"), b"10.0,0.8\n50.0,0.2\n").unwrap();
+    let with_psd_edit = compute("colm", &case, "k").unwrap();
+    assert!(with_cdr[2] != with_psd_edit);
+    assert!(first_difference(&with_cdr[2], &with_psd_edit)
+        .unwrap()
+        .contains("cdr"));
+
+    std::fs::write(dir.join("soil_ph.nc"), b"ph-v2").unwrap();
+    let with_soil_edit = compute("colm", &case, "k").unwrap();
+    assert!(with_psd_edit != with_soil_edit);
+
+    std::fs::write(dir.join("app_map.nc"), b"map-v2").unwrap();
+    let with_map_edit = compute("colm", &case, "k").unwrap();
+    assert!(with_soil_edit != with_map_edit);
+
+    std::fs::write(dir.join("glorich_bg.nc"), b"bg-v2").unwrap();
+    let with_bg_edit = compute("colm", &case, "k").unwrap();
+    assert!(with_map_edit != with_bg_edit);
+
+    assert!(baseline[0] == compute("mksrfdata", &case, "k").unwrap());
+    assert!(baseline[1] == compute("mkinidata", &case, "k").unwrap());
+}
+
+#[test]
 fn forcing_exclusions_cover_cbl_materials_and_overlapping_data_roots() {
     let root = temp_dir("all-forcing-excluded");
     let raw = root.join("raw");

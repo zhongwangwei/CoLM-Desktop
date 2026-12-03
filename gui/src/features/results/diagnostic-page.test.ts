@@ -360,6 +360,7 @@ function harness(
     'Dialog',
     'NavIcon',
     'RemotePathBrowser',
+    'CdrResultsPanel',
   ])
     env[name] = name;
   const Page = new Function(...Object.keys(env), `${code};return ResultsPage;`)(

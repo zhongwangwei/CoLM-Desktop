@@ -46493,3 +46493,60 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 
 待办：tms17l 需把 land 私钥解锁进 ssh-agent（或提供口令）；bd 需会话密码（或临时加公钥）。
 拿到后用同一套 `remote-run` 覆盖：tms17l（slurm/auto）+ bd（lsf）各跑一个小算例。
+
+### 2026-12-02 碳移除与增强风化（CDR / ERW，P0–P4）全链路实现与验证
+
+按 [design-cdr.md](design-cdr.md) 在分支 `feat/carbon-cdr` 完成从陆面土壤玄武岩/方解石风化反应到 BGC 双向耦合、网格河湖碳化学归趋及独立 NetCDF 续跑/历史/CLI 集成的 P0–P4 全部阶段：
+
+- **P0（纯 Rust 化学反应核）**：新增 `crates/colm-core/src/cdr/{mod.rs, config.rs, carbonate.rs, erw_soil.rs}`。
+  - **碳酸盐平衡与海水捕获**：Millero (1995)/Lueker 等人活度系数与 Davies 离子强度修正、`solve_open`/`solve_closed`、以及 Renforth & Henderson (2017) 海洋碱度碳捕获效率 $\eta$。
+  - **10 层土壤 ERW 动力学校核**：Palandri & Kharaka (2004) Arrhenius 与分形表面积收缩率、Al 抑制因子、水分饱和度调节（`pore_scale` / `power_law`）、Appelo (1994) 变电荷 CEC 质子缓冲、`soil_sic_mol_m2` 次生碳酸钙沉淀/再溶、`soil_amsi_mol_m2` 次生非晶态硅沉淀、SCEPTER 1:1 H2O/CaCl2 实验室诊断 pH（`soil_ph_lab`）、以及农田草甘酸/有机酸促进因子。
+- **P1（运行时材料挂载与陆面耦合）**：新增 `crates/colm-runtime/src/{cdr.rs, cdr_tests.rs}`，改动 `crates/colm-core/src/material/{descriptor.rs, mod.rs}`、`crates/colm-core/src/standard_lct_step.rs`、`crates/colm-runtime/src/{material.rs, assembly.rs, lib.rs, bin/colm-rs.rs}`。
+  - 仅在 `cdr.toml` 中 `[cdr] enabled = true` 时自动向 `MaterialSet` 挂载 `CDR_CA`、`CDR_MG`、`CDR_NAK`、`CDR_ACID`、`CDR_DIC`、`CDR_SI` 六个保守非负水相溶质；禁用时零侵入。
+  - 包含 4 年 UIUC Energy Farm 田间基准对比测试（`Blue_Ridge_2_CaCO3`，50 t/ha/yr，0–20 cm 耕作混合）。
+- **P2（BGC–CDR 双向耦合）**：新增 `crates/colm-core/src/cdr/bgc_link.rs`，改动 `crates/colm-core/src/{bgc_nitrif.rs, bgc_decomp.rs, bgc_driver.rs}`、`crates/colm-runtime/src/bgc_step.rs` 与 `crates/colm-runtime/examples/bgc_replay.rs`。
+  - 动态 10 层孔隙水 pH 驱动 Val Martin et al. (2023) 硝化/反硝化 pH 标量、Parton et al. (2001) `NOx:N2O` 分配及 `NH3` 挥发潜力（含 `crop_ph_floor`）。
+  - C-ROCK 有机碳分解 pH 响应标量与二价阳离子（`[Ca2+ + Mg2+]`）MAOM 稳定因子双向接入 `bgc_decomp`。
+- **P3（网格河湖 ERW 与入海/内流归趋记账）**：新增 `crates/colm-core/src/cdr/erw_river.rs`，改动 `crates/colm-runtime/src/river/{material.rs, mod.rs}`、`crates/colm-runtime/src/spatial/runtime.rs` 及 `crates/colm-runtime/src/bin/colm-rs.rs`。
+  - 在 `RiverMaterials`（`kmol` 存储）与 `erw_river`（`mol` 核）间严格换算：Raymond et al. (2012) `k600` 气体交换、16 步自适应亚步 `CO2` 逸出/吸收、超过 `omega_crit` 的动力学次生 `CaCO3` 沉淀、`EW_into_river.R` 的 `[1, 5, 10, 15, 20, 25]` $\Omega_{\text{calcite}}$ 超限水体监测，以及 `RIVER_MOUTH`（入海 $\text{CDR}_{\text{ocean}} = \eta \cdot \Delta \text{TA}$）与 `INLAND_DEPRESSION` 汇的严密分离及全局 Ca/Mg/DIC 质量守恒。
+- **P4（独立 NetCDF 重启/历史 I/O 与 CLI 集成）**：
+  - `ErwPatchState`（`crates/colm-core/src/cdr/erw_soil.rs`）记录 `last_fluxes: ErwStepFluxes`。
+  - 新增 [cdr_io.rs](crates/colm-runtime/src/cdr_io.rs)（导出于 `colm-runtime::cdr_io`）：
+    - 独立 NetCDF 重启旁车（`<case>_cdr_restart_<stamp>_<block>.nc` 与 `<case>_cdr_restart_gridriver_<stamp>_lc<year>.nc`，`CDR_RESTART_SCHEMA_VERSION = 1`），严禁生成长度为 0 的 NetCDF 维度，覆盖陆面 PSD/土壤化学/BGC 诊断/通量与河道 CDR 状态，实现逐比特（`==`）无损续跑。
+    - 伴生 NetCDF 历史累加与写出器 `CdrHistoryAccumulator`（`<case>_cdr_hist_<suffix>.nc`），按 `ScheduledRecord` 跳过预热并写出设计文档 §8.3 全部 18 个 `CDR_*` 诊断变量（含 `units`、`long_name` 与 `_FillValue`）。
+  - 将 CDR 陆面/河道重启旁车读写与伴生历史累加接入 `crates/colm-runtime/src/bin/colm-rs.rs` 单点与空间路径。
+  - 在 `crates/colm-cli`（`Cargo.toml`、`fingerprint.rs`、`main.rs`）完成 CLI 集成：`--engine fortran` 在 `[cdr] enabled = true` 时报错拒绝并提示 `--engine rust`（关闭时放行），自动向 `colm-rs` 预检与主运行注入 `--cdr <path>`，`cdr.toml` 及其外部引用文件仅纳入 `colm` 阶段 SHA-256 指纹且不影响前处理阶段。
+
+**自动化验证（最终修改后执行）**：
+- `cargo clippy -p colm-core -p colm-runtime -p colm-cli --all-targets -- -D warnings`：0 错误、0 警告通过。
+- `cargo test -p colm-core -p colm-runtime -p colm-cli -- --test-threads=1`（因 NetCDF-4/HDF5 C 库线程安全限制采用单线程调度）全部通过：
+  - `colm-core` lib：`582 passed; 0 failed; 1 ignored`；集成测试 `drift_co2` `1 passed`、`drift_landcover` `1 passed`。
+  - `colm-runtime` lib：`278 passed; 0 failed; 2 ignored`（含 `p4_cdr_restart_sidecar_roundtrip_is_bitwise_identical` 与 `p4_cdr_history_companion_writes_all_spec_variables`）；`colm-rs` bin：`6 passed; 0 failed`。
+  - `colm-cli`：`906 passed; 0 failed; 1 ignored`（含 `a_cdr_config_and_its_psd_only_touch_the_colm_stage` 与 `fortran_engine_rejects_active_cdr_toml_and_allows_disabled`）；集成测试 `engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`。
+
+### 2026-12-03 空间数据集接入、单点田间对照套件与 CoLM-Desktop GUI 完备化验证（P5）
+
+在 P0–P4 核心链路基础上补齐空间土壤/河湖/施岩辅助数据读取、农田与初始 pH 空间掩膜、单点对照实验套件与全套桌面 GUI 界面：
+
+- **全球与高分辨率空间辅助数据集准备（存放在工作树外的 `~/.colm-desktop/cdr-data/`，脚本 [prepare-cdr-datasets.py](scripts/prepare-cdr-datasets.py)）**：
+  - 从 `land` 服务器 `/shr04/Datasets/Ancillary/soil/v2/reprojection/nc/250m`（6 层 `phh2o` + `cec`）聚合成 0.5° 全球 NetCDF：`~/.colm-desktop/cdr-data/soilgrids_v2_phh2o_cec_0p5deg.nc`（1.5 MB）；同时保留对原始 250 m 目录 `Band1`（`i16`）O(1) 单像元切片的直读能力（见 [cdr_data.rs](crates/colm-runtime/src/cdr_data.rs)）。
+  - 下载 GLORICH v01 水化学库（`glorich_v01.zip`）并网格化+缺测填补生成 `~/.colm-desktop/cdr-data/glorich_river_bg_0p5deg.nc`（2.9 MB，含 `bg_alk_mol_l`、`bg_dic_mol_l`、`bg_ca_mol_l`、`bg_mg_mol_l`），通过 `RiverModel::with_cdr_background` 写入 `RiverCdrRuntime::cell_background`。
+  - 基于 SoilGrids 表层 pH 生成空间差异化 pH 目标施岩剂量图 `~/.colm-desktop/cdr-data/cropland_erw_rate_0p5deg.nc`（44 KB，变量 `rate_t_ha`），配合 [config.rs](crates/colm-core/src/cdr/config.rs) 与 [cdr.rs](crates/colm-runtime/src/cdr.rs) 中的 `cropland_only`、`allowed_landtypes`、`max_initial_ph` 实现农田/地类/pH 过滤与逐斑块施岩剂量采样。
+- **单点田间 ERW vs Control 对照套件与 `_cdr_hist_` 历史流支持**：
+  - 新增示例配置目录 [examples/Cdr/](examples/Cdr/README.md)：[energy_farm_psd.csv](examples/Cdr/energy_farm_psd.csv)、[us_ne3_erw_cdr.toml](examples/Cdr/us_ne3_erw_cdr.toml)（50 t/ha/yr Blue Ridge 玄武岩）与 [us_ne3_control_cdr.toml](examples/Cdr/us_ne3_control_cdr.toml)（零扰动对照）。
+  - [crates/colm-cli/src/main.rs](crates/colm-cli/src/main.rs) 修复 `history_files` 与 `history_stream_name`，将 `*_cdr_hist_*.nc` 独立识别为 `"cdr"` 历史流而不干扰 `"primary"`；新增 [cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)（`cdr-config-get`、`cdr-config-set`、`cdr-psd-preview`、`cdr-clone-control`、`cdr-summary`）。
+- **Tauri 后端与 CoLM-Desktop GUI（Phase GUI-1 & GUI-2）**：
+  - Tauri 侧保持零 NetCDF 依赖：新增 [gui/src-tauri/src/cdr.rs](gui/src-tauri/src/cdr.rs) 封装 5 个 IPC 命令，更新 [case_forcing.rs](gui/src-tauri/src/case_forcing.rs)（配置预览纳入 `cdr.toml`）、[lib.rs](gui/src-tauri/src/lib.rs) 与 [history.rs](gui/src-tauri/src/history.rs)（提交按钮审计白名单新增 `cdr-settings-save`、`cdr-clone-control`、`cdr-results-clone-control`）。
+  - 模拟配置界面（GUI-1）：新增 [cdr-model.ts](gui/src/features/cases/cdr-model.ts) 与 4 分区交互弹窗 [CdrSettingsDialog.tsx](gui/src/features/cases/CdrSettingsDialog.tsx)（矿物配方堆积柱图、PSD CSV/SVG 累积曲线预览、DOY↔日历换算、农田与 pH 掩膜、SoilGrids 250 m/0.5° 与 GLORICH 文件选择/一键填入、`usePageContract` 契约登记）；接入 [ModelSettings.tsx](gui/src/features/cases/ModelSettings.tsx) 专属摘要卡片（含 Fortran 引擎阻断提示、VSF 警告与“复制为无施岩对照算例 (Control)”按钮）。
+  - 结果分析界面（GUI-2）：在 [variable-labels.ts](gui/src/features/results/variable-labels.ts) 注册全部 18 个 `CDR_*` 诊断变量中英文标签；新增 [CdrResultsPanel.tsx](gui/src/features/results/CdrResultsPanel.tsx)（4 项碳账本 KPI 卡片、原位 `CDR_SOIL_PH_PW` 与实验室 `CDR_SOIL_PH_LAB` 对比 SVG 曲线及 10 层土层切换、`NH3`/河道 $\Omega_{\text{calcite}}$ 风险徽章及一键复制对照/跳转比较），并挂载至 [ResultsPage.tsx](gui/src/features/results/ResultsPage.tsx)。
+
+**自动化验证（最终修改及全面复查修复后全部通过）**：
+- `cargo clippy -p colm-core -p colm-model -p colm-runtime -p colm-cli --all-targets -- -D warnings`：0 错误、0 警告通过。
+- `cargo test -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-core` lib：`582 passed; 0 failed; 1 ignored`（含 `ApplicationMode::Schedule` 校验回归）；`drift_co2` `1 passed`、`drift_landcover` `1 passed`。
+  - `colm-model` lib：`60 passed; 0 failed`（含 `materialized_run_preserves_cdr_toml_and_relative_psd_csv`，验证运行物化拷贝 `cdr.toml` 与相对路径 `psd_csv`）。
+  - `colm-runtime` lib：`283 passed; 0 failed; 2 ignored`（含 `p5_spatial_soil_chem_reader_supports_250m_tiles_and_3d_grids`、`p5_application_map_cropland_mask_and_max_ph_filter_rock_doses`、`p5_spatial_river_background_chemistry_loads_glorich_grid`、`p5_single_point_field_control_vs_erw_experiment` 与 `p5_cdr_toml_expands_tilde_paths_against_home`）；`colm-rs` bin：`6 passed; 0 failed`。
+  - `colm-cli`：`914 passed; 0 failed; 1 ignored`（含 `cdr_cmd::tests::*` 分层体通量 `CDR_NOX_FLUX` 深度积分、`schedule` 往返、相对路径 `psd_csv` 基于 `--case-dir` 解析、相对目标目录 `cdr-clone-control` 绝对化 `DEF_dir_output`、多 `_cdr_hist_` 文件混合缺省河湖字段对齐测试、`fingerprint_tests` 与 `history_tests::cdr_history_files_isolate_into_cdr_stream_without_breaking_primary`）；集成测试 `engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)`：0 警告；`727 passed; 0 failed; 1 ignored`（含 `cdr_psd_preview` `--case-dir` 透传与 `cdr_summary` 远程 `remote-read` 自动路由）。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`tsc --noEmit` 与 `eslint` 0 错误；`check-gui.mjs` 验证通过全部 276 项 Tauri 命令契约；`test-react.mjs` 22 个测试套件共 `1857 passed; 0 failed`（覆盖全部 19 种内置矿物配色、`DOY:t/ha` 日程校验与 `buildPhPathSegments` 缺口断线/单点圆点回归）；`vite build` 打包成功。
+- `colm-cli` 实机冒烟验证：相对路径 `cdr-psd-preview --csv local_psd.csv --case-dir <case>` 与相对路径 `cdr-clone-control --dest <rel>`（生成绝对 `DEF_dir_output`）实跑通过；`history-catalog` 与 `series --vars` 在主历史与 `_cdr_hist_` 双流并存时互通通过。

@@ -17,9 +17,9 @@ pub mod state;
 pub mod step;
 
 pub use descriptor::{
-    delta_to_ratio, MaterialDescriptor, MaterialFamily, MaterialNamelist, MaterialParamFiles,
-    MaterialParameterOverrides, MaterialSet, ReactionMode, StateOwner, DESCRIPTOR_IDENTITY_WIDTH,
-    TRC_TINY, TRC_WATER_MIN_FOR_RATIO,
+    delta_to_ratio, is_cdr_solute, MaterialDescriptor, MaterialFamily, MaterialNamelist,
+    MaterialParamFiles, MaterialParameterOverrides, MaterialSet, ReactionMode, StateOwner,
+    DESCRIPTOR_IDENTITY_WIDTH, TRC_TINY, TRC_WATER_MIN_FOR_RATIO,
 };
 pub use precip::{material_precip, PrecipInput};
 pub use state::{

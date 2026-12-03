@@ -59,6 +59,7 @@ import GridMap from './GridMap';
 import NavIcon from '../../components/NavIcon';
 import RemotePathBrowser from '../../components/RemotePathBrowser';
 import { defaultObservation } from './default-observation';
+import CdrResultsPanel from './CdrResultsPanel';
 import './results-page.css';
 type Catalog = {
   files: number;
@@ -2235,6 +2236,13 @@ export default function ResultsPage({
               </div>
             </div>
           </section>
+          <CdrResultsPanel
+            runDir={source || caseDir}
+            caseDir={caseDir}
+            en={en}
+            disabled={busy}
+            onCompare={() => setTab('comparison')}
+          />
           <Card className="results-plot-card">
             <div className="results-plot-heading">
               <h2>{tr('模拟与观测', 'Simulation and observations')}</h2>

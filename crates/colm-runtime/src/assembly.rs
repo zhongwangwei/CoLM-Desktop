@@ -998,6 +998,10 @@ pub struct StandardLctRestartTemplate {
     /// `land_class` 就是重启里的 `patchclass`（上游 `MOD_Const_LC` 查表用的地类号），
     /// 与 `ClassConstants::new` 收的那个数同义；公开出来是为了让调用方能对着它查表。
     pub land_class: usize,
+    /// Patch center longitude `[deg]` (`patchlonr` converted to degrees).
+    pub longitude_deg: f64,
+    /// Patch center latitude `[deg]` (`patchlatr` converted to degrees).
+    pub latitude_deg: f64,
     /// `lambda`：WUE 的基准值，来自地类表（不是 namelist）。
     pub wue_lambda: f64,
     pub root_fraction: Vec<f64>,
@@ -1055,6 +1059,11 @@ pub struct StandardLctRestartTemplate {
     pub material: Option<(
         std::sync::Arc<crate::material::MaterialRuntime>,
         colm_core::material::PatchMaterialState,
+    )>,
+    /// Carbon CDR / ERW configuration & initial state (`cdr.toml`).
+    pub cdr: Option<(
+        std::sync::Arc<crate::cdr::CdrRuntime>,
+        colm_core::cdr::ErwPatchState,
     )>,
     /// 本 patch 在网格元里的面积份额 `elm_patch%subfrc`：单 patch 为 1，多作物单点是归一化的
     /// `pctcrop`（`MOD_SingleSrfdata.F90:1490-1493`）。只用于网格元的近地面诊断聚合。
@@ -1620,6 +1629,7 @@ fn assemble(
         bgc: None,
         irrigation: None,
         material: None,
+        cdr: None,
         patch_fraction: 1.0,
         patch,
         worker_patch: patch,
@@ -1659,6 +1669,12 @@ fn assemble(
         monthly_leaf_area_index: None,
         soil_reflectance,
         land_class,
+        longitude_deg: scalar(&constant, "patchlonr", patch)
+            .map(f64::to_degrees)
+            .unwrap_or(0.0),
+        latitude_deg: scalar(&constant, "patchlatr", patch)
+            .map(f64::to_degrees)
+            .unwrap_or(0.0),
         wue_lambda: class.wue_lambda(),
         root_fraction,
         leaf_angle_distribution,
@@ -1678,7 +1694,26 @@ fn assemble(
     })
 }
 
+/// Read-only soil geometry view borrowed from [`StandardLctRestartTemplate`] for CDR/ERW.
+#[derive(Debug, Clone, Copy)]
+pub struct CdrSoilGeometry<'a> {
+    pub layer_thickness_m: &'a [f64],
+    pub porosity: &'a [f64],
+    pub suction_mm: &'a [f64],
+    pub clapp_hornberger_b: &'a [f64],
+}
+
 impl StandardLctRestartTemplate {
+    /// Borrow static soil geometry arrays needed by [`crate::cdr`].
+    pub fn cdr_soil_geometry(&self) -> CdrSoilGeometry<'_> {
+        CdrSoilGeometry {
+            layer_thickness_m: &self.layer_thickness_m,
+            porosity: &self.porosity,
+            suction_mm: &self.suction_mm,
+            clapp_hornberger_b: &self.clapp_hornberger_b,
+        }
+    }
+
     /// `CatchLateralFlow` 的地下侧向流要的逐层土壤参数：`(porsl, hksati [mm/s], psi0 [mm], theta_r,
     /// 水力模型)`。
     #[allow(clippy::type_complexity)]
@@ -1790,6 +1825,26 @@ impl StandardLctRestartTemplate {
             "upstream requires DEF_USE_VariablySaturatedFlow for material transport"
         );
         self.material = Some((runtime, initial));
+        Ok(self)
+    }
+
+    /// Attach Carbon CDR / ERW runtime and initial patch state (soil patches with mounted
+    /// material transport only).
+    pub fn with_cdr(
+        mut self,
+        runtime: std::sync::Arc<crate::cdr::CdrRuntime>,
+        initial: colm_core::cdr::ErwPatchState,
+    ) -> Result<Self> {
+        ensure!(
+            self.patch_type == 0,
+            "CDR ERW is wired only for soil patches (patchtype 0); got patchtype {}",
+            self.patch_type
+        );
+        ensure!(
+            self.material.is_some(),
+            "CDR ERW requires mounted material transport on this patch"
+        );
+        self.cdr = Some((runtime, initial));
         Ok(self)
     }
 
@@ -2454,6 +2509,7 @@ impl StandardLctRestartTemplate {
                     initial.clone(),
                 ))
             }),
+            cdr: self.cdr.as_ref().map(|(_, s)| Box::new(s.clone())),
         }
     }
 

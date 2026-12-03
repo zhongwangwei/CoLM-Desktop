@@ -2807,11 +2807,12 @@ pub(super) fn cmd_read(opts: &Opts) -> Result<()> {
             "history-catalog"
                 | "series"
                 | "energy-summary"
+                | "cdr-summary"
                 | "history-map"
                 | "evaluation-catalog"
                 | "metrics"
         ),
-        "remote-read only reads results (history-catalog, series, energy-summary, history-map, evaluation-catalog, metrics), not {command}"
+        "remote-read only reads results (history-catalog, series, energy-summary, cdr-summary, history-map, evaluation-catalog, metrics), not {command}"
     );
     let case = opts.positional_case()?;
     let record = read_record(&case)?;

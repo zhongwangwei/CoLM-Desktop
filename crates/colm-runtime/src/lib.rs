@@ -11,6 +11,9 @@ pub mod baseflow_optimizer;
 pub mod bgc;
 pub mod bgc_step;
 pub mod catchment;
+pub mod cdr;
+pub mod cdr_data;
+pub mod cdr_io;
 pub mod history;
 mod history_manifest;
 pub mod history_sidecar;
@@ -1535,6 +1538,7 @@ fn advance_patch(
     template.prepare_surface_optics(state, optics)?;
     // `CoLMDRIVER.F90:238-244`：土壤 patch 在 `CoLMMAIN`（含末尾的光学准备）之后跑 `bgc_driver`。
     if let Some(bgc) = &template.bgc {
+        let cdr_rt = template.cdr.as_ref().map(|(rt, _)| rt.as_ref());
         bgc.step(
             step.clock.forcing_time,
             idate,
@@ -1545,6 +1549,7 @@ fn advance_patch(
             )),
             state,
             &output,
+            cdr_rt,
         )?;
         // `mt_land_after_bgc`（`CoLMDRIVER.F90:238-240`）：BGC 这一步算出的矿质氮淋溶
         // 质量在 `bgc_driver` 之后记进材料径流累加器；只有 NH4/NO3 材料参与。
@@ -1557,6 +1562,14 @@ fn advance_patch(
                 deltim,
             )?;
         }
+    }
+    if let Some((cdr_runtime, _)) = &template.cdr {
+        let atm_pco2_atm = binding
+            .partial_pressures_pa
+            .map(|(p_co2, _)| p_co2 / 101_325.0)
+            .unwrap_or(binding.co2_volume_fraction)
+            .max(1.0e-5);
+        crate::cdr::step_patch_cdr(cdr_runtime, template, state, idate, deltim, atm_pco2_atm)?;
     }
     Ok(PatchOutput::Soil(Box::new(output)))
 }

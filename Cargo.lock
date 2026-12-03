@@ -247,6 +247,7 @@ dependencies = [
  "anyhow",
  "colm-bench",
  "colm-case",
+ "colm-core",
  "colm-forcing",
  "colm-hist",
  "colm-history",
@@ -262,6 +263,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "toml",
 ]
 
 [[package]]
@@ -431,6 +433,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

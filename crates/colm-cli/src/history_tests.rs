@@ -1639,3 +1639,58 @@ fn paired_display_retains_missing_observation_intervals_before_sampling() {
         .collect::<Vec<_>>();
     assert!(super::metric_pair_gaps(&complete, &axis).0.is_empty());
 }
+
+#[test]
+fn cdr_history_files_isolate_into_cdr_stream_without_breaking_primary() {
+    let _netcdf_guard = super::netcdf_test_guard();
+    let d = tmp("cdr-stream-isolation");
+    let minutes = hourly_minutes(4);
+
+    // Primary history file
+    {
+        let mut file = netcdf::create(d.join("Case_hist_2024-01.nc")).unwrap();
+        file.add_dimension("time", minutes.len()).unwrap();
+        file.add_dimension("patch", 1).unwrap();
+        file.add_variable::<f64>("time", &["time"])
+            .unwrap()
+            .put_values(&minutes, ..)
+            .unwrap();
+        file.add_variable::<f64>("f_fsena", &["time", "patch"])
+            .unwrap()
+            .put_values(&[10.0, 12.0, 14.0, 16.0], ..)
+            .unwrap();
+    }
+
+    // CDR auxiliary history file
+    {
+        let mut file = netcdf::create(d.join("Case_cdr_hist_2024-01.nc")).unwrap();
+        file.add_dimension("time", minutes.len()).unwrap();
+        file.add_dimension("patch", 1).unwrap();
+        file.add_variable::<f64>("time", &["time"])
+            .unwrap()
+            .put_values(&minutes, ..)
+            .unwrap();
+        file.add_variable::<f64>("CDR_SOIL_PH_PW", &["time", "patch"])
+            .unwrap()
+            .put_values(&[6.1, 6.2, 6.3, 6.4], ..)
+            .unwrap();
+    }
+
+    let files = super::history_files(d.parent().unwrap()).unwrap();
+    let streams = super::history_streams(&files);
+    assert_eq!(streams.len(), 2);
+    assert_eq!(super::history_stream_name(&files[0]), "cdr");
+    assert_eq!(super::history_stream_name(&files[1]), "primary");
+
+    let primary = super::primary_history_files(&files);
+    assert_eq!(primary.len(), 1);
+    assert!(primary[0].file_name().unwrap().to_str().unwrap().contains("Case_hist_"));
+
+    let cdr_files = super::files_with_variables(&files, &["CDR_SOIL_PH_PW"]).unwrap();
+    assert_eq!(cdr_files.len(), 1);
+    assert!(cdr_files[0].file_name().unwrap().to_str().unwrap().contains("_cdr_hist_"));
+
+    let unix = colm_hist::time::unix_seconds(&minutes);
+    let cdr_series = super::read_series_window(&cdr_files, &["CDR_SOIL_PH_PW"], &unix, None, None).unwrap();
+    assert_eq!(cdr_series.vars["CDR_SOIL_PH_PW"], vec![6.1, 6.2, 6.3, 6.4]);
+}

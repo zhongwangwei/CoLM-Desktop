@@ -13,6 +13,7 @@ mod assistant;
 mod bench;
 mod bench_remote;
 mod bench_runs;
+mod cdr;
 mod close_gate;
 mod config;
 #[cfg(feature = "e2e-driver")]
@@ -39,6 +40,7 @@ mod workspace;
 mod xerj_manager;
 
 use assistant::*;
+use cdr::*;
 use config::*;
 use example::*;
 use forcing::*;
@@ -279,6 +281,11 @@ pub fn run() {
             study_apply_preview,
             study_result,
             hybrid_info,
+            cdr_get_config,
+            cdr_save_config,
+            cdr_psd_preview,
+            cdr_clone_control,
+            cdr_summary,
             assistant_settings,
             assistant_reset_settings,
             assistant_save_settings,

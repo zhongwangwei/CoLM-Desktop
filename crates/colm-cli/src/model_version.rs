@@ -3161,7 +3161,7 @@ fn import_process(store: &Registry, opts: &Opts) -> Result<serde_json::Value> {
     ensure!(
         !matches!(
             relative.as_str(),
-            "case.nml" | "forcing.nml" | "hybrid.toml" | "revision.json" | "model-run.json"
+            "case.nml" | "forcing.nml" | "hybrid.toml" | "cdr.toml" | "revision.json" | "model-run.json"
         ),
         "process asset cannot replace reserved configuration"
     );

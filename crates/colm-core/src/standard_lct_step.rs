@@ -174,6 +174,8 @@ pub struct StandardLctSnowSoilState {
     pub snicar: Option<Box<crate::SnicarColumnState>>,
     /// 任一 family 打开且注册了陆面输运材料：本 patch 的材料状态；否则 `None`。
     pub material: Option<Box<crate::material::step::PatchMaterialTrack>>,
+    /// Carbon CDR / ERW state on soil patches when `cdr.toml` is active; `None` otherwise.
+    pub cdr: Option<Box<crate::cdr::ErwPatchState>>,
 }
 
 impl StandardLctSnowSoilState {

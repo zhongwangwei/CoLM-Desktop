@@ -64,6 +64,7 @@ pub fn member_case(
     )?;
     copy_process_parameters(&mut document, &baseline, &destination)?;
     copy_hybrid_climate(&baseline, &destination)?;
+    copy_cdr_config(&baseline, &destination)?;
     super::model::copy_frozen_hybrid(&baseline, &destination)?;
 
     let mut case_scalars = Vec::new();
@@ -114,6 +115,13 @@ fn copy_hybrid_climate(baseline: &Path, destination: &Path) -> Result<()> {
             .with_context(|| format!("cannot copy {}", file.display()))?;
     }
     Ok(())
+}
+
+fn copy_cdr_config(baseline: &Path, destination: &Path) -> Result<()> {
+    if !baseline.join("cdr.toml").is_file() {
+        return Ok(());
+    }
+    colm_model::copy_cdr_toml_and_assets(baseline, destination, None)
 }
 
 fn pft_value(meta: &colm_case::pft::ParameterMeta, value: f64) -> Value {

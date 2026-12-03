@@ -70,6 +70,7 @@
 //! 文件，时间步长读自强迫场文件 —— 这三样都不问用户。
 
 mod case_runs;
+mod cdr_cmd;
 mod energy_summary;
 mod fingerprint;
 mod flux_diagnostics;
@@ -760,6 +761,13 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
         }
         "history-repos" | "history-sync" | "history-track" | "history-commit" => {
             history::dispatch(cmd, opts)?;
+        }
+        "cdr-config-get"
+        | "cdr-config-set"
+        | "cdr-psd-preview"
+        | "cdr-clone-control"
+        | "cdr-summary" => {
+            cdr_cmd::dispatch(cmd, opts)?;
         }
         "study-params" | "study-parameters" => println!("{}", study::engine::parameters_json()?),
         "study-preflight" | "study-create" => {
@@ -2790,6 +2798,51 @@ fn rust_model_hybrid_arguments(case_nml: &Path) -> Vec<String> {
     })
 }
 
+/// 算例目录里的有效 `cdr.toml`（仅当存在且 `[cdr] enabled = true` 时激活）。
+fn cdr_config(case_nml: &Path) -> Result<Option<PathBuf>> {
+    let case_dir = case_nml
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let path = case_dir.join("cdr.toml");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("cannot read CDR config {}", path.display()))?;
+    let parsed: toml::Value = toml::from_str(&text)
+        .with_context(|| format!("cannot parse CDR config {}", path.display()))?;
+    let enabled = parsed
+        .get("cdr")
+        .and_then(|section| section.get("enabled"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(false);
+    Ok(enabled.then_some(path))
+}
+
+/// 激活 `cdr.toml` 时交给 `colm-rs` 的 `--cdr`。
+fn rust_model_cdr_arguments(case_nml: &Path) -> Result<Vec<String>> {
+    Ok(cdr_config(case_nml)?.map_or_else(Vec::new, |path| {
+        vec!["--cdr".to_owned(), path.display().to_string()]
+    }))
+}
+
+/// `--engine fortran` 不支持 CDR；当 `cdr.toml` 激活时在启动前明确拒绝。
+fn reject_fortran_cdr_config(
+    runs_model: bool,
+    engine: ModelEngine,
+    case_nml: &Path,
+) -> Result<()> {
+    if let (true, ModelEngine::Fortran, Some(path)) = (runs_model, engine, cdr_config(case_nml)?) {
+        bail!(
+            "{} enables Carbon Dioxide Removal (CDR), which only the Rust model engine runs; \
+             use --engine rust, set [cdr] enabled = false, or remove the file",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 fn sidecar_executable(name: &str) -> Result<PathBuf> {
     let name = if cfg!(windows) {
         format!("{name}.exe")
@@ -2941,6 +2994,7 @@ fn preflight_rust_model(case_nml: &Path, kernel: &Kernel, ranks: usize) -> Resul
             rust_case_is_crop(case_nml)?,
         ))
         .args(rust_model_hybrid_arguments(case_nml))
+        .args(rust_model_cdr_arguments(case_nml)?)
         .output()
         .with_context(|| format!("cannot start {}", executable.display()))?;
     if !output.status.success() {
@@ -4011,6 +4065,7 @@ fn run_case(
             path.display()
         );
     }
+    reject_fortran_cdr_config(runs_model, engine, &layout.case_nml())?;
     let crop_case = case_is_crop(&layout.case_nml(), engine == ModelEngine::Rust)?;
     let rust_crop_case = engine == ModelEngine::Rust && crop_case;
     ensure!(
@@ -4237,6 +4292,7 @@ fn run_case(
                 ],
                 rust_model_crop_arguments(&kernel, rust_crop_case),
                 rust_model_hybrid_arguments(&layout.case_nml()),
+                rust_model_cdr_arguments(&layout.case_nml())?,
             ]
             .concat();
             if ranks > 1 {
@@ -8478,7 +8534,7 @@ fn history_files(out: &Path) -> Result<Vec<PathBuf>> {
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains("_hist_") && n.ends_with(".nc"))
+                .is_some_and(|n| (n.contains("_hist_") || n.contains("_cdr_hist_")) && n.ends_with(".nc"))
         })
         .collect();
     // 文件名是 `NAME_hist_YYYY-MM.nc`，月份补零，所以字典序就是时间序。
@@ -8504,10 +8560,15 @@ fn read_history(files: &[PathBuf], var: &str) -> Result<Vec<f64>> {
 }
 
 fn history_stream_name(path: &Path) -> &str {
-    let suffix = path
+    let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .and_then(|name| name.split_once("_hist_"))
+        .unwrap_or_default();
+    if file_name.contains("_cdr_hist_") {
+        return "cdr";
+    }
+    let suffix = file_name
+        .split_once("_hist_")
         .map(|(_, suffix)| suffix)
         .unwrap_or_default();
     let prefix = suffix.split('_').next().unwrap_or_default();
@@ -9053,5 +9114,40 @@ mod option_boundary_tests {
         );
         assert!(Opts::parse(&args(&["--directive"])).is_err());
         assert!(Opts::parse(&args(&["--root", "--host", "server"])).is_err());
+    }
+
+    #[test]
+    fn fortran_engine_rejects_active_cdr_toml_and_allows_disabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "colm_cli_cdr_engine_gate_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let case_nml = dir.join("case.nml");
+        std::fs::write(&case_nml, "&nl_colm\n/\n").unwrap();
+
+        // Missing cdr.toml: Fortran allowed
+        reject_fortran_cdr_config(true, ModelEngine::Fortran, &case_nml).unwrap();
+        assert!(rust_model_cdr_arguments(&case_nml).unwrap().is_empty());
+
+        // [cdr] enabled = false: Fortran allowed, no --cdr arg
+        std::fs::write(dir.join("cdr.toml"), "[cdr]\nenabled = false\n").unwrap();
+        reject_fortran_cdr_config(true, ModelEngine::Fortran, &case_nml).unwrap();
+        assert!(rust_model_cdr_arguments(&case_nml).unwrap().is_empty());
+
+        // [cdr] enabled = true: Fortran rejected, Rust allowed and passes --cdr
+        let cdr_path = dir.join("cdr.toml");
+        std::fs::write(&cdr_path, "[cdr]\nenabled = true\n").unwrap();
+        let err = reject_fortran_cdr_config(true, ModelEngine::Fortran, &case_nml).unwrap_err();
+        assert!(err.to_string().contains("--engine rust"));
+        reject_fortran_cdr_config(true, ModelEngine::Rust, &case_nml).unwrap();
+        reject_fortran_cdr_config(false, ModelEngine::Fortran, &case_nml).unwrap();
+        assert_eq!(
+            rust_model_cdr_arguments(&case_nml).unwrap(),
+            vec!["--cdr".to_owned(), cdr_path.display().to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

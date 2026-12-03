@@ -225,26 +225,47 @@ pub fn book_bgc_nitrogen_leaching(
 }
 
 pub fn material_set_from_document(document: &Document) -> Result<Option<MaterialSet>> {
-    if !colm_namelist::material::any_enabled(document)? {
-        return Ok(None);
-    }
-    let isotope = isotope_parameter_document(document)?;
-    let namelist = MaterialNamelist {
-        use_isotope: crate::physics::logical(document, "DEF_USE_ISOTOPE")?,
-        isotope_species: crate::physics::text(document, "DEF_ISOTOPE_SPECIES")?,
-        ref_ratio_h2_18o: iso_real(document, isotope.as_ref(), "DEF_ISO_REF_RATIO_H2_18O")?,
-        init_delta_h2_18o: iso_real(document, isotope.as_ref(), "DEF_ISO_INIT_DELTA_H2_18O")?,
-        ref_ratio_hdo: iso_real(document, isotope.as_ref(), "DEF_ISO_REF_RATIO_HDO")?,
-        init_delta_hdo: iso_real(document, isotope.as_ref(), "DEF_ISO_INIT_DELTA_HDO")?,
-        solutes: crate::physics::text(document, "DEF_SOLUTE_NAMES")?,
-        use_sediment: crate::physics::logical(document, "DEF_USE_SEDIMENT")?,
-        use_methane: crate::physics::logical(document, "DEF_USE_METHANE")?,
-        use_bgc: crate::physics::logical(document, "DEF_USE_BGC")?,
-        variably_saturated_flow: effective_variably_saturated_flow(document)?,
-        aquifer_mixing_water_mm: crate::physics::real(document, "DEF_MT_AQUIFER_MIXING_WATER_MM")?,
-        param_files: param_files_from_document(document)?,
+    material_set_from_document_with_cdr(document, false).map(|opt| opt.map(|(set, _)| set))
+}
+
+/// Like [`material_set_from_document`], plus auto-mounting the six internal `CDR_*`
+/// conservative tracers when `enable_cdr` is true (returning their indices).
+pub fn material_set_from_document_with_cdr(
+    document: &Document,
+    enable_cdr: bool,
+) -> Result<Option<(MaterialSet, Option<[usize; 6]>)>> {
+    let base = if colm_namelist::material::any_enabled(document)? {
+        let isotope = isotope_parameter_document(document)?;
+        let namelist = MaterialNamelist {
+            use_isotope: crate::physics::logical(document, "DEF_USE_ISOTOPE")?,
+            isotope_species: crate::physics::text(document, "DEF_ISOTOPE_SPECIES")?,
+            ref_ratio_h2_18o: iso_real(document, isotope.as_ref(), "DEF_ISO_REF_RATIO_H2_18O")?,
+            init_delta_h2_18o: iso_real(document, isotope.as_ref(), "DEF_ISO_INIT_DELTA_H2_18O")?,
+            ref_ratio_hdo: iso_real(document, isotope.as_ref(), "DEF_ISO_REF_RATIO_HDO")?,
+            init_delta_hdo: iso_real(document, isotope.as_ref(), "DEF_ISO_INIT_DELTA_HDO")?,
+            solutes: crate::physics::text(document, "DEF_SOLUTE_NAMES")?,
+            use_sediment: crate::physics::logical(document, "DEF_USE_SEDIMENT")?,
+            use_methane: crate::physics::logical(document, "DEF_USE_METHANE")?,
+            use_bgc: crate::physics::logical(document, "DEF_USE_BGC")?,
+            variably_saturated_flow: effective_variably_saturated_flow(document)?,
+            aquifer_mixing_water_mm: crate::physics::real(
+                document,
+                "DEF_MT_AQUIFER_MIXING_WATER_MM",
+            )?,
+            param_files: param_files_from_document(document)?,
+        };
+        Some(MaterialSet::build(&namelist, read_solute_parameter_file)?)
+    } else {
+        None
     };
-    MaterialSet::build(&namelist, read_solute_parameter_file).map(Some)
+
+    if !enable_cdr {
+        return Ok(base.map(|set| (set, None)));
+    }
+
+    let mut set = base.unwrap_or_default();
+    let indices = set.append_cdr_solutes()?;
+    Ok(Some((set, Some(indices))))
 }
 
 /// `read_solute_parameter_file`：文件必须存在；没有 `&nl_colm_solute_parameter` 组时
@@ -375,7 +396,24 @@ impl MaterialRuntime {
     /// 由算例文档建立；没有任何 family 打开时返回 `None`。比值先取描述符默认值，
     /// 强迫配置由 [`MaterialRuntime::configure_forcing`] 落定。
     pub fn from_document(document: &Document) -> Result<Option<Self>> {
-        let Some(set) = material_set_from_document(document)? else {
+        Ok(Self::from_document_with_cdr(document, false)?.map(|(rt, _)| rt))
+    }
+
+    /// Like [`Self::from_document`], plus mounting the six `CDR_*` ERW tracers when
+    /// `enable_cdr` is true and verifying `DEF_USE_VariablySaturatedFlow` is active.
+    pub fn from_document_with_cdr(
+        document: &Document,
+        enable_cdr: bool,
+    ) -> Result<Option<(Self, Option<[usize; 6]>)>> {
+        if enable_cdr {
+            anyhow::ensure!(
+                effective_variably_saturated_flow(document)?,
+                "CDR ERW solute transport requires DEF_USE_VariablySaturatedFlow = .true. \
+                 (or van Genuchten soil hydraulics)"
+            );
+        }
+        let Some((set, cdr_indices)) = material_set_from_document_with_cdr(document, enable_cdr)?
+        else {
             return Ok(None);
         };
         // provider 材料（CH4 的 `methane`、SEDIMENT 的泥沙）各有自己的状态与物理，还没移植；
@@ -412,7 +450,7 @@ impl MaterialRuntime {
             &set,
             &param_files_from_document(document)?,
         )?;
-        Ok(Some(Self {
+        let built = Self {
             has_vapor: vec![false; set.len()],
             forcing_specs,
             physics,
@@ -461,7 +499,8 @@ impl MaterialRuntime {
             resid_abort_nbad: i32::try_from(integer(document, "DEF_MT_RESID_ABORT_NBAD")?)?,
             tracker: Default::default(),
             set,
-        }))
+        };
+        Ok(Some((built, cdr_indices)))
     }
 
     /// `material_forcing_configure`：设定 `trc_runtime_forced` 与 `has_vapor`，返回强迫变量表。

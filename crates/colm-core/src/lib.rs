@@ -123,6 +123,7 @@ pub mod binary128;
 pub mod calendar;
 pub mod canopy_layer_profile;
 pub mod canopy_roughness;
+pub mod cdr;
 pub mod co2;
 pub mod co2_generated;
 pub mod crop_phenology;

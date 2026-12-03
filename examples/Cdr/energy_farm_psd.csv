@@ -1,0 +1,12 @@
+# Representative basalt particle-size distribution matching Blue Ridge / UIUC Energy Farm (P80 ~ 120 um)
+diameter_um,mass_fraction
+5.0,0.04
+12.0,0.08
+25.0,0.14
+45.0,0.18
+75.0,0.20
+110.0,0.16
+150.0,0.10
+220.0,0.06
+350.0,0.03
+500.0,0.01

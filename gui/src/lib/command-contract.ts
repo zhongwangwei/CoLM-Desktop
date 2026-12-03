@@ -505,6 +505,56 @@ export const commandContract = {
       "rust_type": "String"
     }
   },
+  "cdr_get_config": {
+    "caseDir": {
+      "required": true,
+      "rust_type": "String"
+    }
+  },
+  "cdr_save_config": {
+    "caseDir": {
+      "required": true,
+      "rust_type": "String"
+    },
+    "configJson": {
+      "required": true,
+      "rust_type": "String"
+    }
+  },
+  "cdr_psd_preview": {
+    "csvPath": {
+      "required": false,
+      "rust_type": "Option<String>"
+    },
+    "caseDir": {
+      "required": false,
+      "rust_type": "Option<String>"
+    },
+    "p80Um": {
+      "required": false,
+      "rust_type": "Option<f64>"
+    },
+    "nBins": {
+      "required": false,
+      "rust_type": "Option<usize>"
+    }
+  },
+  "cdr_clone_control": {
+    "caseDir": {
+      "required": true,
+      "rust_type": "String"
+    },
+    "destDir": {
+      "required": true,
+      "rust_type": "String"
+    }
+  },
+  "cdr_summary": {
+    "caseDir": {
+      "required": true,
+      "rust_type": "String"
+    }
+  },
   "app_close": {
     "close": {
       "required": true,

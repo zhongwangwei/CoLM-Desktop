@@ -102,6 +102,16 @@ pub fn case_namelist_preview(dir: String) -> Result<NamelistPreview, String> {
         }),
         Err(error) => result.warnings.push(error),
     }
+    let cdr_toml = dir.join("cdr.toml");
+    if cdr_toml.is_file() {
+        match preview_text(&cdr_toml) {
+            Ok(text) => result.files.push(NamelistPreviewFile {
+                name: "cdr.toml".into(),
+                text,
+            }),
+            Err(error) => result.warnings.push(error),
+        }
+    }
     Ok(result)
 }
 

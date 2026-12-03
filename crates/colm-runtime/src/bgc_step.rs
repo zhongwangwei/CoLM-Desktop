@@ -933,6 +933,7 @@ impl BgcRuntime {
     }
 
     /// 一步：（必要时）更新氮沉降 → `bgc_driver` → 写回物理量。
+    #[allow(clippy::too_many_arguments)]
     pub fn step(
         &self,
         begin: colm_core::calendar::CalendarTime,
@@ -941,6 +942,7 @@ impl BgcRuntime {
         partial_pressures_pa: (f64, f64),
         state: &mut StandardLctSnowSoilState,
         output: &StandardLctSnowSoilOutput,
+        cdr: Option<&crate::cdr::CdrRuntime>,
     ) -> Result<()> {
         let deltim = self.deltim;
         let mut bgc = state
@@ -992,6 +994,23 @@ impl BgcRuntime {
             return Ok(());
         }
         let mut physics = self.physics(idate, deltim, forcing, state, output, &bgc)?;
+        let (soil_ph_buf, divalent_buf) = match (cdr, state.cdr.as_deref()) {
+            (Some(cdr_rt), Some(erw_state)) => crate::cdr::extract_bgc_cdr_arrays(
+                cdr_rt,
+                erw_state,
+                state.material.as_deref(),
+                &state.soil_water.liquid_water_kg_m2,
+            ),
+            _ => (
+                [0.0; colm_core::cdr::SOIL_LAYERS],
+                [0.0; colm_core::cdr::SOIL_LAYERS],
+            ),
+        };
+        let is_cropland = physics
+            .pftclass
+            .iter()
+            .any(|&ivt| ivt >= colm_core::bgc_driver::NPCROPMIN)
+            || matches!(self.statics.patchclass, 12 | 14);
         {
             let mut trace = self.trace.lock().expect("trace lock");
             let mut record = |tag: &str, s: &BgcState, p: &BgcPhysics| {
@@ -1012,12 +1031,25 @@ impl BgcRuntime {
                 (None, None) => None,
                 _ => bail!("DEF_USE_IRRIGATION needs both the irrigation settings and state"),
             };
+            let bgc_cdr = match (cdr, state.cdr.as_deref_mut()) {
+                (Some(cdr_rt), Some(erw_state)) => Some(colm_core::cdr::BgcCdrCoupling {
+                    config: cdr_rt.config.bgc_coupling,
+                    is_cropland,
+                    soil_ph: &soil_ph_buf,
+                    baseline_soil_ph: &erw_state.baseline_soil_ph_pw,
+                    divalent_mol_l: &divalent_buf,
+                    baseline_divalent_mol_l: &erw_state.baseline_divalent_mol_l,
+                    diag: &mut erw_state.last_bgc_diag,
+                }),
+                _ => None,
+            };
             let mut step = BgcStep {
                 state: &mut bgc,
                 physics: &mut physics,
                 pft: &self.pft,
                 switches: self.switches,
                 irrigation,
+                cdr: bgc_cdr,
             };
             bgc_driver(&mut step, &mut record)?;
         }

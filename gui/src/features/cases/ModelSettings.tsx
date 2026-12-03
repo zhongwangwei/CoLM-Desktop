@@ -26,6 +26,13 @@ import {
   type ModelParameter,
 } from './model-settings';
 import { parameterKey } from '../versions/model';
+import CdrSettingsDialog from './CdrSettingsDialog';
+import {
+  cdrStatusSummary,
+  controlCloneDestDir,
+  type CdrCloneControlResponse,
+  type CdrConfigResponse,
+} from './cdr-model';
 /** `case_land_cover` 返回的建例结果：真正写进 case.nml 的地类号与来源开关。 */
 type CaseLandCover = { landtype: number | null; use_site_landtype: boolean };
 type Props = {
@@ -82,7 +89,11 @@ export default function ModelSettings({
     [settings, setSettings] = useState<{ id: string; identity: string } | null>(null),
     // 单点算例里真正写进 case.nml 的地类（只读展示，替代隐藏字段的 schema 默认 -1）。
     [landCover, setLandCover] = useState<CaseLandCover | null>(null),
-    [landCoverReady, setLandCoverReady] = useState(false);
+    [landCoverReady, setLandCoverReady] = useState(false),
+    [cdrResponse, setCdrResponse] = useState<CdrConfigResponse | null>(null),
+    [cdrDialogOpen, setCdrDialogOpen] = useState(false),
+    [cdrCloneNotice, setCdrCloneNotice] = useState(''),
+    [cdrCloneError, setCdrCloneError] = useState('');
   const identity = JSON.stringify({
     caseDir,
     runHost,
@@ -149,6 +160,25 @@ export default function ModelSettings({
       live = false;
     };
   }, [caseDir]);
+  useEffect(() => {
+    setCdrCloneNotice('');
+    setCdrCloneError('');
+    if (!caseDir || runHost) {
+      setCdrResponse(null);
+      return;
+    }
+    let live = true;
+    invokeJson<CdrConfigResponse>('cdr_get_config', { caseDir })
+      .then((res) => {
+        if (live) setCdrResponse(res);
+      })
+      .catch(() => {
+        if (live) setCdrResponse(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [caseDir, runHost]);
   const ready = !!version && !loading && !error,
     scopes = [...new Set(catalog.map((item) => item.scope))].sort(),
     filtered = filterModelParameters(catalog, query, scope);
@@ -472,6 +502,111 @@ export default function ModelSettings({
                 : undefined
             }
           />
+          {caseDir && !runHost && (
+            <div
+              style={{
+                marginTop: '12px',
+                padding: '12px 14px',
+                borderRadius: 'var(--r-md)',
+                border: '1px solid var(--border)',
+                background: 'var(--surface)',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div>
+                  <strong>
+                    {t(
+                      '负排放与增强岩石风化（CDR / ERW）',
+                      'Carbon Dioxide Removal & Enhanced Rock Weathering (CDR / ERW)',
+                    )}
+                  </strong>
+                  <p className="muted" style={{ margin: '4px 0 0', fontSize: '12px' }}>
+                    {cdrResponse
+                      ? cdrStatusSummary(cdrResponse.config, en)
+                      : t('正在检查 cdr.toml 配置…', 'Checking cdr.toml configuration…')}
+                  </p>
+                </div>
+                <div className="button-row" style={{ margin: 0 }}>
+                  <ActionButton
+                    action="cdr-open-settings"
+                    label={t('配置 CDR / ERW…', 'Configure CDR / ERW…')}
+                    disabled={disabled || !cdrResponse}
+                    run={() => setCdrDialogOpen(true)}
+                  />
+                  <ActionButton
+                    action="cdr-clone-control"
+                    kind="commit"
+                    label={t('复制为无施岩对照算例 (Control)', 'Clone as Control Case')}
+                    disabled={disabled || !cdrResponse}
+                    run={async () => {
+                      if (!caseDir) return;
+                      setCdrCloneNotice('');
+                      setCdrCloneError('');
+                      try {
+                        const destDir = controlCloneDestDir(caseDir);
+                        const res = await invokeJson<CdrCloneControlResponse>('cdr_clone_control', {
+                          caseDir,
+                          destDir,
+                        });
+                        setCdrCloneNotice(
+                          t(
+                            `已创建无施岩对照算例 ${res.case_name}（路径：${res.control_dir}）。可通过「打开算例」将其加入工作台运行对比。`,
+                            `Created zero-rock Control case ${res.case_name} at ${res.control_dir}. Open it from Cases to run the paired control.`,
+                          ),
+                        );
+                      } catch (err) {
+                        setCdrCloneError(String(err));
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              {cdrResponse?.enabled &&
+                setupEnvironment?.engine &&
+                setupEnvironment.engine !== 'rust' && (
+                  <Notice tone="warning">
+                    {t(
+                      'CDR / ERW 反应输运仅在 Rust 计算引擎（rust）下运行；当前选择了 Fortran 引擎，运行前请切换到 Rust 引擎，否则将阻断运行。',
+                      'CDR / ERW reactive transport requires the Rust engine (rust). Switch from Fortran to Rust before running.',
+                    )}
+                  </Notice>
+                )}
+              {cdrResponse?.enabled &&
+                setupEnvironment?.caseValues?.DEF_USE_VariablySaturatedFlow?.trim().toLowerCase() ===
+                  '.true.' && (
+                  <Notice tone="warning">
+                    {t(
+                      '当前算例同时启用了变饱和流（VSF），与 ERW 水化学耦合尚需进一步标定，请谨慎解读深层淋溶通量。',
+                      'Variably Saturated Flow (VSF) is active; ERW coupling with VSF is experimental for deep leaching fluxes.',
+                    )}
+                  </Notice>
+                )}
+              {cdrResponse?.validation_error && (
+                <Notice tone="warning">{cdrResponse.validation_error}</Notice>
+              )}
+              {cdrCloneNotice && <Notice tone="success">{cdrCloneNotice}</Notice>}
+              {cdrCloneError && <Notice tone="error">{cdrCloneError}</Notice>}
+            </div>
+          )}
+          {cdrDialogOpen && caseDir && cdrResponse && (
+            <CdrSettingsDialog
+              open={cdrDialogOpen}
+              caseDir={caseDir}
+              en={en}
+              disabled={disabled}
+              response={cdrResponse}
+              onSaved={(next) => setCdrResponse(next)}
+              onClose={() => setCdrDialogOpen(false)}
+            />
+          )}
           {error && <Notice tone="error">{error}</Notice>}
           {loading && (
             <p>{t('正在读取模型字段与参数目录…', 'Loading model fields and parameter catalog…')}</p>

@@ -34,6 +34,7 @@ pub(crate) fn relative(path: &str) -> Result<()> {
                 | RUN_MANIFEST
                 | "revision.json"
                 | "hybrid.toml"
+                | "cdr.toml"
         ),
         "reserved asset path: {path}"
     );

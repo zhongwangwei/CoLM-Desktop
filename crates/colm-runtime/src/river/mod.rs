@@ -284,6 +284,8 @@ pub struct RiverModel {
     pub empty_material_transaction: bool,
     /// 注册了 CH4 provider：每次汇流末推到 patch 的淹没比例（见 [`MethaneFlood`]）。
     pub methane_flood: Option<MethaneFlood>,
+    /// Grid river-lake ERW chemistry and ocean/inland accounting; `None` when CDR is disabled.
+    pub cdr: Option<material::RiverCdrRuntime>,
     /// 本次汇流每个单元流域的 `[total_floodarea, total_flooddepth, levee_floodarea]`；
     /// 不在任何河系里的单元流域保持 0（上游每次汇流重新分配、置 0）。
     flood_uc: Vec<[f64; 3]>,
@@ -483,6 +485,7 @@ impl RiverModel {
             sediment: None,
             empty_material_transaction: false,
             methane_flood: None,
+            cdr: None,
             flood_uc: Vec::new(),
         })
     }
@@ -503,6 +506,83 @@ impl RiverModel {
     pub fn with_materials(mut self, materials: material::RiverMaterials) -> Result<Self> {
         self.materials = Some(materials);
         Ok(self)
+    }
+
+    /// Enable grid river-lake ERW chemistry (degassing, calcite precip, terminal ocean/inland accounting).
+    pub fn with_cdr(
+        mut self,
+        config: colm_core::cdr::RiverCdrConfig,
+        solute_indices: [usize; 6],
+    ) -> Result<Self> {
+        let materials = self
+            .materials
+            .as_ref()
+            .context("river CDR requires RiverMaterials to be mounted")?;
+        for (k, &idx) in solute_indices.iter().enumerate() {
+            ensure!(
+                idx < materials.set.len(),
+                "CDR solute index {idx} ({}) out of RiverMaterials bounds {}",
+                colm_core::cdr::CDR_SOLUTE_NAMES[k],
+                materials.set.len()
+            );
+            ensure!(
+                materials.set.materials[idx].name == colm_core::cdr::CDR_SOLUTE_NAMES[k],
+                "CDR solute slot {idx} expected {}, found {}",
+                colm_core::cdr::CDR_SOLUTE_NAMES[k],
+                materials.set.materials[idx].name
+            );
+        }
+        self.cdr = Some(material::RiverCdrRuntime::new(
+            config,
+            solute_indices,
+            self.network.len(),
+        ));
+        Ok(self)
+    }
+
+    /// Populate per-cell background river chemistry (`TA/DIC/Ca/Mg`) from a gridded NetCDF file.
+    pub fn with_cdr_background(mut self, background_file: &std::path::Path) -> Result<Self> {
+        let Some(cdr) = self.cdr.as_mut() else {
+            return Ok(self);
+        };
+        let cells = crate::cdr_data::load_river_cell_background(
+            background_file,
+            &self.network,
+            &cdr.config,
+        )?;
+        cdr.cell_background = Some(cells);
+        Ok(self)
+    }
+
+    /// Map patch air temperature `[K]` and atmospheric `pCO2` `[atm]` onto unit catchments for river CDR.
+    pub fn update_cdr_forcing(
+        &mut self,
+        patch_air_temp_k: &[f64],
+        included: &[bool],
+        atm_pco2_atm: f64,
+    ) {
+        let Some(cdr) = self.cdr.as_mut() else {
+            return;
+        };
+        cdr.atm_pco2_atm = atm_pco2_atm.max(1.0e-6);
+        let n = self.network.len();
+        if patch_air_temp_k.len() != self.routing.patch_parts.len()
+            || included.len() != patch_air_temp_k.len()
+        {
+            return;
+        }
+        let valid: Vec<bool> = included
+            .iter()
+            .zip(patch_air_temp_k)
+            .map(|(&keep, &t)| keep && t.is_finite() && t > 150.0 && t < 360.0)
+            .collect();
+        let temp_sum = remap_to_catchments(&self.routing, patch_air_temp_k, &valid, n);
+        let area_sum = remap_to_catchments(&self.routing, &vec![1.0; valid.len()], &valid, n);
+        for i in 0..n {
+            if area_sum[i] > 0.0 {
+                cdr.air_temp_k[i] = temp_sum[i] / area_sum[i];
+            }
+        }
     }
 
     /// 挂上河道泥沙（`grid_sediment_init`）：按汇流的堤防与分汊配置打开堤内泥沙池与路径毛水量。
@@ -855,12 +935,28 @@ impl RiverModel {
         }
         // 材料按全局子步重放这次汇流（见 [`material`]）。
         if let Some(materials) = self.materials.as_mut() {
+            let cdr_terminal_before = self
+                .cdr
+                .as_ref()
+                .map(|cdr| materials.snapshot_terminal_out(&self.network, cdr.solute_indices));
             materials.replay(
                 &self.network,
                 self.levee.as_ref(),
                 self.bifurcation.as_ref().map(|(bif, _)| bif),
                 &tapes,
             )?;
+            if let (Some(cdr), Some(before)) = (self.cdr.as_mut(), cdr_terminal_before.as_ref()) {
+                materials.apply_cdr_after_replay(
+                    &self.network,
+                    &self.state,
+                    self.levee.as_ref(),
+                    self.reservoir.as_ref(),
+                    year,
+                    acctime,
+                    before,
+                    cdr,
+                )?;
+            }
         }
         // `material_lifecycle_route_calc(acctime_rnof)`：一次汇流之后的泥沙形态步。
         if let Some(sediment) = self.sediment.as_mut() {

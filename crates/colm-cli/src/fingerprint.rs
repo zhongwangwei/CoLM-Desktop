@@ -258,6 +258,40 @@ pub fn compute(stage: &str, case_nml: &Path, kernel: &str) -> Result<Fingerprint
                 );
             }
         }
+        // Carbon Dioxide Removal (`cdr.toml`)：仅在 `[cdr].enabled = true` 时纳入 `colm` 段指纹，
+        // 连同引用的外部文件（`psd_file`、`soil_ph_file`、`cec_file`、`background_file`）；
+        // 关闭或缺少 `cdr.toml` 时完全不记（现有算例与前处理阶段指纹不变）。
+        if let Some(cdr_path) = active_cdr_config(case_dir)? {
+            let cdr_bytes = std::fs::read(&cdr_path)
+                .with_context(|| format!("cannot read {}", cdr_path.display()))?;
+            let cdr_sha = colm_hybrid::sha256_hex(&cdr_bytes);
+            inputs.insert("cdr (cdr.toml)".into(), cdr_sha);
+            record_file(&mut files, cdr_path.clone(), FileKind::SmallConfig);
+            for (key, ext_path) in cdr_external_files(&cdr_path)? {
+                if excluded.contains(&ext_path) {
+                    continue;
+                }
+                let is_large = ext_path.is_dir() || is_large_data(&ext_path);
+                let kind = if is_large {
+                    FileKind::LargeData
+                } else {
+                    FileKind::SmallConfig
+                };
+                record_file(&mut files, ext_path.clone(), kind);
+                let val = if is_large {
+                    std::fs::metadata(&ext_path).map_or_else(
+                        |error| format!("missing:{:?}", error.kind()),
+                        |meta| metadata_signature(&meta),
+                    )
+                } else {
+                    std::fs::read(&ext_path).map_or_else(
+                        |error| format!("error: {error}"),
+                        |bytes| colm_hybrid::sha256_hex(&bytes),
+                    )
+                };
+                inputs.insert(format!("cdr file ({key})"), val);
+            }
+        }
     }
     // Process parameter files are case-local by contract. Include manually
     // added files even when an older case.nml does not list them yet.
@@ -291,6 +325,82 @@ fn is_material_param_field(field: &str) -> bool {
     colm_namelist::material::PARAM_FILE_FIELDS
         .iter()
         .any(|name| field.eq_ignore_ascii_case(name))
+}
+
+fn active_cdr_config(case_dir: &Path) -> Result<Option<PathBuf>> {
+    let path = case_dir.join("cdr.toml");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("cannot read CDR config {}", path.display()))?;
+    let parsed: toml::Value = toml::from_str(&text)
+        .with_context(|| format!("cannot parse CDR config {}", path.display()))?;
+    let enabled = parsed
+        .get("cdr")
+        .and_then(|section| section.get("enabled"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(false);
+    Ok(enabled.then_some(path))
+}
+
+fn cdr_external_files(cdr_toml: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let text = std::fs::read_to_string(cdr_toml)
+        .with_context(|| format!("cannot read CDR config {}", cdr_toml.display()))?;
+    let parsed: toml::Value = toml::from_str(&text)
+        .with_context(|| format!("cannot parse CDR config {}", cdr_toml.display()))?;
+    let base_dir = cdr_toml
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    let mut out = Vec::new();
+    for (section_chain, field, label) in [
+        (&["erw", "feedstock"][..], "psd_csv", "erw.feedstock.psd_csv"),
+        (
+            &["erw", "application"][..],
+            "application_map_file",
+            "erw.application.application_map_file",
+        ),
+        (&["erw", "soil"][..], "soilgrids_dir", "erw.soil.soilgrids_dir"),
+        (&["erw", "soil"][..], "soil_ph_file", "erw.soil.soil_ph_file"),
+        (&["erw", "soil"][..], "cec_file", "erw.soil.cec_file"),
+        (&["erw", "river"][..], "background_file", "erw.river.background_file"),
+    ] {
+        let mut cursor = Some(&parsed);
+        for seg in section_chain {
+            cursor = cursor.and_then(|val| val.get(*seg));
+        }
+        if let Some(raw) = cursor
+            .and_then(|val| val.get(field))
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let p = expand_tilde_path(Path::new(raw));
+            let resolved = if p.is_absolute() {
+                p
+            } else {
+                base_dir.join(p)
+            };
+            out.push((label.to_owned(), resolved));
+        }
+    }
+    Ok(out)
+}
+
+fn expand_tilde_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else {
+        return path.to_path_buf();
+    };
+    if text == "~" {
+        return PathBuf::from(home);
+    }
+    if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+        return PathBuf::from(home).join(rest);
+    }
+    path.to_path_buf()
 }
 
 fn looks_like_config_path(field: &str) -> bool {

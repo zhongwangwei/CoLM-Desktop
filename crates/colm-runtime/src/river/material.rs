@@ -24,7 +24,7 @@ use colm_numeric::Contract;
 
 use super::bifurcation::Bifurcation;
 use super::levee::Levee;
-use super::network::RiverNetwork;
+use super::network::{RiverNetwork, INLAND_DEPRESSION, RIVER_MOUTH};
 
 /// `TRC_RESTART_NEGATIVE_DUST`。
 const NEGATIVE_DUST: f64 = 1.0e-12;
@@ -1559,6 +1559,229 @@ impl RiverMaterials {
             }
         }
         Ok(())
+    }
+}
+
+const KMOL_TO_MOL: f64 = 1000.0;
+const MOL_TO_KMOL: f64 = 1.0e-3;
+
+/// Runtime state and meteorological forcing buffers for grid river-lake CDR chemistry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RiverCdrRuntime {
+    pub config: colm_core::cdr::RiverCdrConfig,
+    pub solute_indices: [usize; 6],
+    pub state: colm_core::cdr::RiverCdrState,
+    pub air_temp_k: Vec<f64>,
+    pub atm_pco2_atm: f64,
+    pub cell_background: Option<Vec<crate::cdr_data::RiverCellBackground>>,
+}
+
+impl RiverCdrRuntime {
+    pub fn new(
+        config: colm_core::cdr::RiverCdrConfig,
+        solute_indices: [usize; 6],
+        ncell: usize,
+    ) -> Self {
+        Self {
+            config,
+            solute_indices,
+            state: colm_core::cdr::RiverCdrState::new(ncell),
+            air_temp_k: vec![288.15; ncell],
+            atm_pco2_atm: 400.0e-6,
+            cell_background: None,
+        }
+    }
+}
+
+/// Snapshot of cumulative `history.out` `[kmol]` at `RIVER_MOUTH` and `INLAND_DEPRESSION` cells
+/// used to extract the exact per-routing-step terminal export delta.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TerminalOutSnapshot {
+    pub ocean_kmol: [f64; 6],
+    pub inland_kmol: [f64; 6],
+}
+
+impl RiverMaterials {
+    /// Snapshot cumulative `history.out` (`kmol`) across ocean-mouth and inland-depression terminals.
+    pub fn snapshot_terminal_out(
+        &self,
+        net: &RiverNetwork,
+        solute_indices: [usize; 6],
+    ) -> TerminalOutSnapshot {
+        let mut snap = TerminalOutSnapshot::default();
+        for (i, &next) in net.next.iter().enumerate() {
+            if next == RIVER_MOUTH {
+                for (k, &itrc) in solute_indices.iter().enumerate() {
+                    if let Some(row) = self.history.out.get(itrc) {
+                        snap.ocean_kmol[k] += row[i];
+                    }
+                }
+            } else if next == INLAND_DEPRESSION {
+                for (k, &itrc) in solute_indices.iter().enumerate() {
+                    if let Some(row) = self.history.out.get(itrc) {
+                        snap.inland_kmol[k] += row[i];
+                    }
+                }
+            }
+        }
+        snap
+    }
+
+    /// Apply river CO2 degassing, secondary calcite precipitation, and ocean/inland accounting
+    /// after `replay()` completes on a routing cycle (`RiverMaterials` stores masses in `kmol`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_cdr_after_replay(
+        &mut self,
+        net: &RiverNetwork,
+        state: &super::RiverState,
+        levee: Option<&Levee>,
+        reservoir: Option<&super::reservoir::Reservoir>,
+        year: i32,
+        dt_s: f64,
+        before_terminal: &TerminalOutSnapshot,
+        cdr: &mut RiverCdrRuntime,
+    ) -> Result<colm_core::cdr::RiverStepSummary> {
+        let after_terminal = self.snapshot_terminal_out(net, cdr.solute_indices);
+        let mut ocean_mol = [0.0_f64; 6];
+        let mut inland_mol = [0.0_f64; 6];
+        for k in 0..6 {
+            ocean_mol[k] = (after_terminal.ocean_kmol[k] - before_terminal.ocean_kmol[k]).max(0.0)
+                * KMOL_TO_MOL;
+            inland_mol[k] = (after_terminal.inland_kmol[k] - before_terminal.inland_kmol[k])
+                .max(0.0)
+                * KMOL_TO_MOL;
+        }
+        colm_core::cdr::record_terminal_exports(
+            &mut cdr.state,
+            &cdr.config,
+            cdr.atm_pco2_atm,
+            ocean_mol,
+            inland_mol,
+        );
+
+        let n = net.len();
+        let idx_ca = cdr.solute_indices[colm_core::cdr::IDX_CDR_CA];
+        let idx_dic = cdr.solute_indices[colm_core::cdr::IDX_CDR_DIC];
+        let mut summary = colm_core::cdr::RiverStepSummary::default();
+
+        for i in 0..n {
+            let built_resv = reservoir.and_then(|table| {
+                table.of_catchment[i].filter(|&r| table.is_built(r, year))
+            });
+            let visible_vol_m3 = match built_resv {
+                Some(r) => state
+                    .volresv
+                    .as_ref()
+                    .and_then(|v| v.get(r).copied())
+                    .filter(|v| v.is_finite() && *v != colm_core::MISSING)
+                    .unwrap_or(state.volwater[i])
+                    .max(0.0),
+                None => state.volwater[i].max(0.0),
+            };
+            let has_levee = levee.is_some_and(|l| l.has[i]) && built_resv.is_none();
+            let protected_vol_m3 = if has_levee {
+                state
+                    .levsto
+                    .as_ref()
+                    .and_then(|v| v.get(i).copied())
+                    .unwrap_or(0.0)
+                    .max(0.0)
+            } else {
+                0.0
+            };
+
+            let depth_m = net.curves[i].depth(visible_vol_m3).max(0.0);
+            let surface_area_m2 =
+                net.rivare[i].max(1.0) + net.curves[i].floodarea(depth_m).max(0.0);
+            let slope = if net.next[i] >= 0
+                && net.bedelv_next[i].is_finite()
+                && net.bedelv_next[i] != colm_core::MISSING
+                && net.rivlen[i] > 0.0
+            {
+                ((net.rivelv[i] - net.bedelv_next[i]) / net.rivlen[i]).max(1.0e-5)
+            } else {
+                1.0e-4
+            };
+            let velocity_m_s = state.veloc[i].abs();
+            let air_t_k = cdr.air_temp_k.get(i).copied().unwrap_or(288.15);
+            let temp_k = colm_core::cdr::river_temp_k_from_air_k(air_t_k);
+
+            let mut forcing = colm_core::cdr::RiverCellForcing::from_config_defaults(&cdr.config);
+            if let Some(bg) = cdr.cell_background.as_ref().and_then(|v| v.get(i)) {
+                forcing.bg_alk_mol_l = bg.alk_mol_l;
+                forcing.bg_dic_mol_l = bg.dic_mol_l;
+                forcing.bg_ca_mol_l = bg.ca_mol_l;
+                forcing.bg_mg_mol_l = bg.mg_mol_l;
+            }
+            forcing.visible_vol_m3 = visible_vol_m3;
+            forcing.protected_vol_m3 = protected_vol_m3;
+            forcing.depth_m = depth_m;
+            forcing.surface_area_m2 = surface_area_m2;
+            forcing.velocity_m_s = velocity_m_s;
+            forcing.slope = slope;
+            forcing.temp_k = temp_k;
+            forcing.atm_pco2_atm = cdr.atm_pco2_atm;
+
+            let mut vis_arr = [0.0_f64; 6];
+            for (k, &itrc) in cdr.solute_indices.iter().enumerate() {
+                vis_arr[k] = self.mass[itrc][i].max(0.0) * KMOL_TO_MOL;
+            }
+            let mut vis_pools = colm_core::cdr::RiverAqueousPools::from_array(vis_arr);
+            let vis_ca_before = vis_pools.ca_mol;
+            let vis_dic_before = vis_pools.dic_mol;
+
+            let mut prot_storage = (protected_vol_m3 > colm_core::cdr::RIVER_V_DRY_OFF_M3)
+                .then(|| {
+                    let mut p_arr = [0.0_f64; 6];
+                    for (k, &itrc) in cdr.solute_indices.iter().enumerate() {
+                        p_arr[k] = self.levsto[itrc][i].max(0.0) * KMOL_TO_MOL;
+                    }
+                    colm_core::cdr::RiverAqueousPools::from_array(p_arr)
+                });
+            let prot_ca_before = prot_storage.map_or(0.0, |p| p.ca_mol);
+            let prot_dic_before = prot_storage.map_or(0.0, |p| p.dic_mol);
+
+            let res = colm_core::cdr::river_cell_step(
+                &cdr.config,
+                &forcing,
+                dt_s,
+                &mut vis_pools,
+                prot_storage.as_mut(),
+            );
+            colm_core::cdr::accumulate_cell_cdr_state(
+                &mut cdr.state,
+                &mut summary,
+                i,
+                visible_vol_m3,
+                dt_s,
+                &res,
+            );
+
+            let vis_after = vis_pools.to_array();
+            for (k, &itrc) in cdr.solute_indices.iter().enumerate() {
+                let kmol = vis_after[k].max(0.0) * MOL_TO_KMOL;
+                self.mass[itrc][i] = kmol;
+                self.conc[itrc][i] = if visible_vol_m3 > V_DRY_OFF {
+                    kmol / visible_vol_m3
+                } else {
+                    0.0
+                };
+            }
+            let mut d_ca_mol = vis_pools.ca_mol - vis_ca_before;
+            let mut d_dic_mol = vis_pools.dic_mol - vis_dic_before;
+            if let Some(prot) = prot_storage {
+                let p_after = prot.to_array();
+                for (k, &itrc) in cdr.solute_indices.iter().enumerate() {
+                    self.levsto[itrc][i] = p_after[k].max(0.0) * MOL_TO_KMOL;
+                }
+                d_ca_mol += prot.ca_mol - prot_ca_before;
+                d_dic_mol += prot.dic_mol - prot_dic_before;
+            }
+            self.reactive_source[idx_ca][i] += d_ca_mol * MOL_TO_KMOL;
+            self.reactive_source[idx_dic][i] += d_dic_mol * MOL_TO_KMOL;
+        }
+
+        Ok(summary)
     }
 }
 

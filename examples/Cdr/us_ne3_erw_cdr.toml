@@ -1,0 +1,41 @@
+# Paired ERW treatment config for US-Ne3 cropland / UIUC Energy Farm style experiment.
+# Copy as `cdr.toml` inside your CoLM case directory and run with `--engine rust`.
+
+[cdr]
+enabled = true
+pathways = ["erw"]
+
+[erw.feedstock]
+preset = "preset:Blue_Ridge_2_CaCO3"
+psd_csv = "energy_farm_psd.csv"
+p80_um = 120.0
+fractal_dim = 0.33
+field_factor = 0.33
+
+[erw.application]
+mode = "annual"
+rate_t_ha = 50.0
+tillage_depth_m = 0.20
+apply_day_of_year = 125
+cropland_only = true
+
+[erw.soil]
+buffer_mode = "cec_appelo"
+default_soil_ph = 6.1
+default_texture = "loam"
+wetting_mode = "pore_scale"
+enable_biotic_enhancement = true
+enable_al_inhibition = true
+enable_secondary_amsi = true
+
+[erw.bgc_coupling]
+enable_n_ph_coupling = true
+enable_soc_ph_scaling = true
+enable_soc_ca_stabilization = true
+crop_ph_floor = true
+
+[erw.river]
+enabled = false
+
+[erw.output]
+write_layered_diagnostics = true
