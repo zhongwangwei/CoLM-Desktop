@@ -3088,37 +3088,25 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
         !(has_windowed && has_legacy),
         "CDR history mixes legacy records (missing CDR_WINDOW_START_SECONDS/CDR_WINDOW_END_SECONDS) with windowed records; refusing to order or integrate ambiguous mixed-format history"
     );
+    ensure!(
+        has_windowed || rows.len() <= 1,
+        "legacy CDR history with {} records lacks CDR_WINDOW_START_SECONDS/CDR_WINDOW_END_SECONDS; refusing to aggregate multi-record legacy history because equal-length shifted timestamps cannot distinguish overlapping runs (re-run with windowed CDR history or migrate records)",
+        rows.len()
+    );
 
-    let row_sort_key = |r: &HistoryRecordRow| -> (f64, f64, f64) {
-        if has_windowed {
-            (r.win_start_raw, r.win_end_raw, r.time_s_1900)
-        } else {
-            let start_1900 = if is_valid(r.interval_raw) && r.interval_raw > 0.0 {
-                r.time_s_1900 - r.interval_raw
-            } else {
-                r.time_s_1900
-            };
-            (start_1900, r.time_s_1900, r.time_s_1900)
-        }
-    };
     rows.sort_by(|a, b| {
-        let ka = row_sort_key(a);
-        let kb = row_sort_key(b);
-        ka.0.total_cmp(&kb.0)
-            .then_with(|| ka.1.total_cmp(&kb.1))
-            .then_with(|| ka.2.total_cmp(&kb.2))
+        if has_windowed {
+            a.win_start_raw
+                .total_cmp(&b.win_start_raw)
+                .then_with(|| a.win_end_raw.total_cmp(&b.win_end_raw))
+                .then_with(|| a.time_s_1900.total_cmp(&b.time_s_1900))
+        } else {
+            a.time_s_1900.total_cmp(&b.time_s_1900)
+        }
     });
 
     // Use exact recorded `CDR_INTERVAL_SECONDS` when available; fall back to exact window width
-    // or adjacent 1900-epoch timestamp differences (or 86400 s for single-record legacy files).
-    if !has_windowed && rows.len() >= 2 && cdr_files.len() > 1 {
-        for (i, row) in rows.iter().enumerate() {
-            ensure!(
-                is_valid(row.interval_raw) && row.interval_raw > 0.0,
-                "legacy CDR history across multiple files requires valid positive CDR_INTERVAL_SECONDS on record {i}; migrate to windowed history (CDR_WINDOW_START_SECONDS/CDR_WINDOW_END_SECONDS) or re-run"
-            );
-        }
-    }
+    // (or 86400 s for single-record legacy files without CDR_INTERVAL_SECONDS).
     let mut step_dt = vec![0.0_f64; rows.len()];
     for i in 0..rows.len() {
         let recorded = rows[i].interval_raw;
@@ -3126,20 +3114,14 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
             step_dt[i] = recorded;
         } else if has_windowed {
             step_dt[i] = (rows[i].win_end_raw - rows[i].win_start_raw).max(1.0e-6);
-        } else if rows.len() >= 2 {
-            step_dt[i] = if i == 0 {
-                (rows[1].time_s_1900 - rows[0].time_s_1900).max(1.0)
-            } else {
-                (rows[i].time_s_1900 - rows[i - 1].time_s_1900).max(1.0)
-            };
         } else {
             step_dt[i] = 86_400.0;
         }
     }
 
-    let tol = 1.0e-3;
-    for i in 0..rows.len() {
-        if has_windowed {
+    if has_windowed {
+        let tol = 1.0e-3;
+        for i in 0..rows.len() {
             let s = rows[i].win_start_raw;
             let e = rows[i].win_end_raw;
             ensure!(
@@ -3154,128 +3136,6 @@ fn build_single_summary(case: &Path) -> Result<SingleSummaryResult> {
                     i,
                     s,
                     prev_e
-                );
-            }
-        } else if i > 0 {
-            ensure!(
-                rows[i].time_s_1900 > rows[i - 1].time_s_1900,
-                "CDR history contains duplicate or out-of-order timestamp ({} <= {}); remove stale/overlapping _cdr_hist_*.nc records",
-                rows[i].time_unix,
-                rows[i - 1].time_unix
-            );
-            let cur_start_s = rows[i].time_s_1900 - step_dt[i];
-            let prev_end_s = rows[i - 1].time_s_1900;
-            ensure!(
-                cur_start_s >= prev_end_s - tol,
-                "CDR history contains overlapping time intervals (record {} starts at {} before previous record ended at {}); refusing to double-count carbon ledger",
-                i,
-                cur_start_s,
-                prev_end_s
-            );
-        }
-    }
-
-    if !has_windowed && rows.len() >= 2 {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        enum LegacyCadence {
-            Yearly,
-            Monthly,
-            Daily,
-            Hourly,
-            Fixed(i64),
-        }
-
-        let civil_from_seconds_1900 = |sec_1900: i64| -> (i32, u32, u32, i64) {
-            let days_1900 = sec_1900.div_euclid(86_400);
-            let rem_s = sec_1900.rem_euclid(86_400);
-            let z = days_1900 - 25_567 + 719_468;
-            let era = z.div_euclid(146_097);
-            let doe = (z - era * 146_097) as u64;
-            let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-            let y = yoe as i64 + era * 400;
-            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-            let mp = (5 * doy + 2) / 153;
-            let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-            let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
-            let year = (y + i64::from(m <= 2)) as i32;
-            (year, m, d, rem_s)
-        };
-
-        let classify_legacy_cadence = |idx: usize,
-                                       time_s_1900: f64,
-                                       dt_s: f64|
-         -> Result<(LegacyCadence, Option<(i64, i64)>)> {
-            ensure!(
-                dt_s.is_finite() && dt_s > 0.0,
-                "legacy CDR history record {idx} has non-positive interval {dt_s}"
-            );
-            if (dt_s - 365.0 * 86_400.0).abs() <= 1.0 || (dt_s - 366.0 * 86_400.0).abs() <= 1.0 {
-                let end_s = (time_s_1900 + 262_800.0 * 60.0).round() as i64;
-                let start_s = end_s - dt_s.round() as i64;
-                let (ye, me, de, se) = civil_from_seconds_1900(end_s);
-                let (ys, ms, ds, ss) = civil_from_seconds_1900(start_s);
-                ensure!(
-                        (me, de, se) == (1, 1, 0)
-                            && (ms, ds, ss) == (1, 1, 0)
-                            && ys + 1 == ye,
-                        "legacy CDR history record {idx} has yearly duration ({dt_s} s) without valid YEARLY calendar boundaries"
-                    );
-                return Ok((LegacyCadence::Yearly, Some((start_s, end_s))));
-            }
-            if [28.0, 29.0, 30.0, 31.0]
-                .iter()
-                .any(|&d| (dt_s - d * 86_400.0).abs() <= 1.0)
-            {
-                let end_s = (time_s_1900 + 21_600.0 * 60.0).round() as i64;
-                let start_s = end_s - dt_s.round() as i64;
-                let (ye, me, de, se) = civil_from_seconds_1900(end_s);
-                let (ys, ms, ds, ss) = civil_from_seconds_1900(start_s);
-                let expected_prev = if me == 1 { (ye - 1, 12) } else { (ye, me - 1) };
-                ensure!(
-                        (de, se) == (1, 0)
-                            && (ds, ss) == (1, 0)
-                            && (ys, ms) == expected_prev,
-                        "legacy CDR history record {idx} has monthly duration ({dt_s} s) without valid MONTHLY calendar boundaries"
-                    );
-                return Ok((LegacyCadence::Monthly, Some((start_s, end_s))));
-            }
-            if (dt_s - 86_400.0).abs() <= 1.0 {
-                return Ok((LegacyCadence::Daily, None));
-            }
-            if (dt_s - 3_600.0).abs() <= 1.0 {
-                return Ok((LegacyCadence::Hourly, None));
-            }
-            Ok((LegacyCadence::Fixed((dt_s * 1000.0).round() as i64), None))
-        };
-
-        let mut cadences = Vec::with_capacity(rows.len());
-        for (i, row) in rows.iter().enumerate() {
-            cadences.push(classify_legacy_cadence(i, row.time_s_1900, step_dt[i])?);
-        }
-        let expected_cadence = cadences[0].0;
-        for (i, &(cadence, bounds)) in cadences.iter().enumerate().skip(1) {
-            ensure!(
-                cadence == expected_cadence,
-                "legacy CDR history mixes output cadences ({expected_cadence:?} at record 0 vs {cadence:?} at record {i}); strict single-cadence legacy compatibility refuses to mix cadences without CDR_WINDOW_START_SECONDS/CDR_WINDOW_END_SECONDS"
-            );
-            if let (Some((_, prev_end)), Some((cur_start, _))) = (cadences[i - 1].1, bounds) {
-                ensure!(
-                    cur_start >= prev_end,
-                    "legacy CDR history contains overlapping calendar intervals (record {i} starts at {cur_start} before previous ended at {prev_end})"
-                );
-            } else {
-                let delta_s = rows[i].time_s_1900 - rows[i - 1].time_s_1900;
-                let grid = match expected_cadence {
-                    LegacyCadence::Daily => 86_400.0,
-                    LegacyCadence::Hourly => 3_600.0,
-                    _ => step_dt[i],
-                };
-                let rem = delta_s.rem_euclid(grid);
-                ensure!(
-                    rem <= 1.0 || (grid - rem) <= 1.0,
-                    "legacy CDR history has misaligned cadence phase between records {} and {} (delta={delta_s} s not aligned to {grid} s grid); refusing to integrate ambiguous legacy history without CDR_WINDOW_START_SECONDS/CDR_WINDOW_END_SECONDS",
-                    i - 1,
-                    i
                 );
             }
         }
@@ -3975,6 +3835,14 @@ mod tests {
                 .unwrap()
                 .put_values(&[56_802_240.0, 56_803_680.0], ..)
                 .unwrap();
+            file.add_variable::<f64>("CDR_WINDOW_START_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[56_802_240.0 * 60.0 - 86_400.0, 56_802_240.0 * 60.0], ..)
+                .unwrap();
+            file.add_variable::<f64>("CDR_WINDOW_END_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[56_802_240.0 * 60.0, 56_803_680.0 * 60.0], ..)
+                .unwrap();
 
             for (name, val) in [
                 ("CDR_DISS_RATE", 1.0e-7),
@@ -4046,7 +3914,15 @@ mod tests {
                 .unwrap()
                 .put_values(&[1000_i32, 1030_i32], ..)
                 .unwrap();
-            // Simulate legacy row 0 getting NC_FILL_DOUBLE (9.969209968386869e+36) when row 1 added CDR_INTERVAL_SECONDS!
+            f.add_variable::<f64>("CDR_WINDOW_START_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[1000.0 * 60.0 - 1800.0, 1000.0 * 60.0], ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_WINDOW_END_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&[1000.0 * 60.0, 1030.0 * 60.0], ..)
+                .unwrap();
+            // Simulate row 0 getting NC_FILL_DOUBLE (9.969209968386869e+36) in CDR_INTERVAL_SECONDS:
             let nc_fill_double: f64 = 9.969209968386869e+36;
             f.add_variable::<f64>("CDR_INTERVAL_SECONDS", &["time"])
                 .unwrap()
@@ -4343,6 +4219,20 @@ mod tests {
                 .unwrap()
                 .put_values(intervals, ..)
                 .unwrap();
+            let win_ends: Vec<f64> = times.iter().map(|&m| f64::from(m) * 60.0).collect();
+            let win_starts: Vec<f64> = win_ends
+                .iter()
+                .zip(intervals)
+                .map(|(&e, &dt)| e - dt)
+                .collect();
+            f.add_variable::<f64>("CDR_WINDOW_START_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&win_starts, ..)
+                .unwrap();
+            f.add_variable::<f64>("CDR_WINDOW_END_SECONDS", &["time"])
+                .unwrap()
+                .put_values(&win_ends, ..)
+                .unwrap();
             let nt = times.len();
             let total = nt * n_patch;
             f.add_variable::<f64>("CDR_APPLIED_ROCK_CUM", &["time", "patch"])
@@ -4446,13 +4336,12 @@ mod tests {
             true,
         );
         assert!(
-            format!("{:#}", build_summary_json(&overlap_dir).unwrap_err())
-                .contains("overlapping time intervals")
+            format!("{:#}", build_summary_json(&overlap_dir).unwrap_err()).contains("overlapping")
         );
 
         // Duplicate timestamps -> rejected
         let dup_dir = write_hist("dup", 4.0, &[1440, 1440], &[86_400.0, 86_400.0], 1, true);
-        assert!(format!("{:#}", build_summary_json(&dup_dir).unwrap_err()).contains("duplicate"));
+        assert!(format!("{:#}", build_summary_json(&dup_dir).unwrap_err()).contains("overlapping"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -5144,20 +5033,15 @@ mod tests {
             "got: {rev_err:#}"
         );
 
-        // 3. Pure legacy multi-file history still works normally.
-        let pure_legacy = tmp.join("pure_legacy");
+        // 3. Single-record legacy history without window bounds still works cleanly.
+        let single_legacy = tmp.join("single_legacy");
         write_hist_file(
-            &pure_legacy,
+            &single_legacy,
             "demo_cdr_hist_2020-01-01.nc",
             &[(jan1_00_min + 720, day_s, None)],
         );
-        write_hist_file(
-            &pure_legacy,
-            "demo_cdr_hist_2020-01-02.nc",
-            &[(jan1_00_min + 1440 + 720, day_s, None)],
-        );
-        let leg_res = build_single_summary(&pure_legacy).unwrap();
-        assert_eq!(leg_res.time_unix.len(), 2);
+        let leg_res = build_single_summary(&single_legacy).unwrap();
+        assert_eq!(leg_res.time_unix.len(), 1);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -5239,9 +5123,9 @@ mod tests {
     }
 
     #[test]
-    fn cdr_summary_enforces_strict_single_cadence_for_legacy_history_and_rejects_overlap() {
+    fn cdr_summary_rejects_multi_record_legacy_history_without_window_bounds() {
         let _guard = crate::netcdf_test_guard();
-        let tmp = std::env::temp_dir().join(format!("colm_cdr_leg_cadence_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("colm_cdr_leg_multi_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
 
         let write_legacy_file = |case_dir: &Path, fname: &str, recs: &[(i32, Option<f64>)]| {
@@ -5291,144 +5175,91 @@ mod tests {
             }
         };
 
-        // 2024-01-01 00:00 in minutes since 1900-01-01 (2024 is leap year):
-        let jan1_min = colm_hist::schedule::tick_seconds(2024, 1, 0).unwrap() / 60;
-        let jan1_min = i32::try_from(jan1_min).unwrap();
+        let jan1_min =
+            i32::try_from(colm_hist::schedule::tick_seconds(2024, 1, 0).unwrap() / 60).unwrap();
         let monthly_shift = 21_600_i32;
         let daily_shift = 720_i32;
         let hourly_shift = 30_i32;
 
-        // 1. All-legacy Monthly Jan (31d, ends 2024-02-01, label 2024-01-17) + Daily Jan 20 (ends Jan 21) -> REJECTED!
-        let mix_mon_day = tmp.join("mix_mon_day");
+        // 1. Equal-length label-aligned DAILY [Jan1 00:00..Jan2 00:00] + noon-started 86400s
+        //    TIMESTEP [Jan1 12:00..Jan2 12:00] (byte-identical to consecutive DAILY) -> REJECTED!
+        let aligned_daily = tmp.join("aligned_daily");
+        write_legacy_file(
+            &aligned_daily,
+            "demo_cdr_hist_2024-01-01.nc",
+            &[(jan1_min + 1440 - daily_shift, Some(86_400.0))],
+        );
+        write_legacy_file(
+            &aligned_daily,
+            "demo_cdr_hist_2024-01-02.nc",
+            &[(jan1_min + 2 * 1440 - daily_shift, Some(86_400.0))],
+        );
+        let err_daily = build_summary_json(&aligned_daily).unwrap_err();
+        assert!(
+            format!("{err_daily:#}").contains("multi-record legacy history"),
+            "got: {err_daily:#}"
+        );
+
+        // 2. Equal-length label-aligned HOURLY :30 + half-hour 3600s TIMESTEP -> REJECTED!
+        let aligned_hourly = tmp.join("aligned_hourly");
+        write_legacy_file(
+            &aligned_hourly,
+            "demo_cdr_hist_2024-01-01_01.nc",
+            &[(jan1_min + 60 - hourly_shift, Some(3_600.0))],
+        );
+        write_legacy_file(
+            &aligned_hourly,
+            "demo_cdr_hist_2024-01-01_02.nc",
+            &[(jan1_min + 120 - hourly_shift, Some(3_600.0))],
+        );
+        assert!(
+            format!("{:#}", build_summary_json(&aligned_hourly).unwrap_err())
+                .contains("multi-record legacy history")
+        );
+
+        // 3. Multi-record legacy MONTHLY across files -> REJECTED!
+        let multi_monthly = tmp.join("multi_monthly");
         let feb1_label = jan1_min + 31 * 1440 - monthly_shift;
-        let jan21_daily_label = jan1_min + 21 * 1440 - daily_shift;
-        write_legacy_file(
-            &mix_mon_day,
-            "demo_cdr_hist_2024-01.nc",
-            &[(feb1_label, Some(31.0 * 86_400.0))],
-        );
-        write_legacy_file(
-            &mix_mon_day,
-            "demo_cdr_hist_2024-01-20.nc",
-            &[(jan21_daily_label, Some(86_400.0))],
-        );
-        let err_md = build_summary_json(&mix_mon_day).unwrap_err();
-        assert!(
-            format!("{err_md:#}").contains("mixes output cadences"),
-            "got: {err_md:#}"
-        );
-
-        // 2. All-legacy Daily Jan 1 + Hourly Jan 1 18:00 -> REJECTED!
-        let mix_day_hr = tmp.join("mix_day_hr");
-        write_legacy_file(
-            &mix_day_hr,
-            "demo_cdr_hist_2024-01-01a.nc",
-            &[(jan1_min + 1440 - daily_shift, Some(86_400.0))],
-        );
-        write_legacy_file(
-            &mix_day_hr,
-            "demo_cdr_hist_2024-01-01b.nc",
-            &[(jan1_min + 18 * 60 - hourly_shift, Some(3_600.0))],
-        );
-        let err_dh = build_summary_json(&mix_day_hr).unwrap_err();
-        assert!(
-            format!("{err_dh:#}").contains("mixes output cadences"),
-            "got: {err_dh:#}"
-        );
-
-        // 3. Phase-mismatched 86400s TIMESTEP after DAILY (DAILY 12:00 vs TIMESTEP 18:00 -> 18h overlap) -> REJECTED!
-        let phase_bad = tmp.join("phase_bad");
-        write_legacy_file(
-            &phase_bad,
-            "demo_cdr_hist_2024-01-01.nc",
-            &[(jan1_min + 1440 - daily_shift, Some(86_400.0))],
-        );
-        write_legacy_file(
-            &phase_bad,
-            "demo_cdr_hist_2024-01-02.nc",
-            &[(jan1_min + 2 * 1440 - 360, Some(86_400.0))],
-        );
-        let err_phase = build_summary_json(&phase_bad).unwrap_err();
-        assert!(
-            format!("{err_phase:#}").contains("misaligned cadence phase"),
-            "got: {err_phase:#}"
-        );
-
-        // 4. Apr 2024 MONTHLY (30d) + 30d non-calendar TIMESTEP -> REJECTED!
-        let apr_end_min =
-            i32::try_from(colm_hist::schedule::tick_seconds(2024, 122, 0).unwrap() / 60).unwrap(); // May 1 in leap 2024 (doy 31+29+31+30+1=122)
-        let fake_mon = tmp.join("fake_mon");
-        write_legacy_file(
-            &fake_mon,
-            "demo_cdr_hist_2024-04.nc",
-            &[(apr_end_min - monthly_shift, Some(30.0 * 86_400.0))],
-        );
-        write_legacy_file(
-            &fake_mon,
-            "demo_cdr_hist_2024-05.nc",
-            &[(
-                apr_end_min + 30 * 1440 - monthly_shift,
-                Some(30.0 * 86_400.0),
-            )],
-        );
-        let err_fake_mon = build_summary_json(&fake_mon).unwrap_err();
-        assert!(
-            format!("{err_fake_mon:#}").contains("MONTHLY calendar boundaries"),
-            "got: {err_fake_mon:#}"
-        );
-
-        // 5. Multi-file all-legacy missing `CDR_INTERVAL_SECONDS` -> REJECTED!
-        let no_interval = tmp.join("no_interval");
-        write_legacy_file(
-            &no_interval,
-            "demo_cdr_hist_2024-01-01.nc",
-            &[(jan1_min + 1440 - daily_shift, None)],
-        );
-        write_legacy_file(
-            &no_interval,
-            "demo_cdr_hist_2024-01-02.nc",
-            &[(jan1_min + 2 * 1440 - daily_shift, None)],
-        );
-        let err_noint = build_summary_json(&no_interval).unwrap_err();
-        assert!(
-            format!("{err_noint:#}").contains("CDR_INTERVAL_SECONDS"),
-            "got: {err_noint:#}"
-        );
-
-        // 6. Valid pure single-cadence legacy Monthly (2024-01 31d + 2024-02 29d) & Yearly (2024 366d + 2025 365d) -> PASS!
-        let ok_monthly = tmp.join("ok_monthly");
         let mar1_label = jan1_min + (31 + 29) * 1440 - monthly_shift;
         write_legacy_file(
-            &ok_monthly,
+            &multi_monthly,
             "demo_cdr_hist_2024-01.nc",
             &[(feb1_label, Some(31.0 * 86_400.0))],
         );
         write_legacy_file(
-            &ok_monthly,
+            &multi_monthly,
             "demo_cdr_hist_2024-02.nc",
             &[(mar1_label, Some(29.0 * 86_400.0))],
         );
-        let res_mon = build_single_summary(&ok_monthly).unwrap();
-        assert_eq!(res_mon.time_unix.len(), 2);
+        assert!(
+            format!("{:#}", build_summary_json(&multi_monthly).unwrap_err())
+                .contains("multi-record legacy history")
+        );
 
-        let ok_yearly = tmp.join("ok_yearly");
-        let yearly_shift = 262_800_i32;
-        let y2025_jan1 =
-            i32::try_from(colm_hist::schedule::tick_seconds(2025, 1, 0).unwrap() / 60).unwrap();
-        let y2026_jan1 =
-            i32::try_from(colm_hist::schedule::tick_seconds(2026, 1, 0).unwrap() / 60).unwrap();
+        // 4. Single-file multi-record legacy without window bounds -> REJECTED!
+        let single_file_multi = tmp.join("single_file_multi");
         write_legacy_file(
-            &ok_yearly,
-            "demo_cdr_hist_2024.nc",
-            &[(y2025_jan1 - yearly_shift, Some(366.0 * 86_400.0))],
+            &single_file_multi,
+            "demo_cdr_hist_2024-01.nc",
+            &[
+                (jan1_min + 1440 - daily_shift, Some(86_400.0)),
+                (jan1_min + 2 * 1440 - daily_shift, Some(86_400.0)),
+            ],
         );
+        assert!(
+            format!("{:#}", build_summary_json(&single_file_multi).unwrap_err())
+                .contains("multi-record legacy history")
+        );
+
+        // 5. Single-record legacy without window bounds -> STILL ACCEPTED!
+        let single_ok = tmp.join("single_ok");
         write_legacy_file(
-            &ok_yearly,
-            "demo_cdr_hist_2025.nc",
-            &[(y2026_jan1 - yearly_shift, Some(365.0 * 86_400.0))],
+            &single_ok,
+            "demo_cdr_hist_2024-01.nc",
+            &[(jan1_min + 1440 - daily_shift, Some(86_400.0))],
         );
-        let res_yr = build_single_summary(&ok_yearly).unwrap();
-        assert_eq!(res_yr.time_unix.len(), 2);
+        let res_single = build_single_summary(&single_ok).unwrap();
+        assert_eq!(res_single.time_unix.len(), 1);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

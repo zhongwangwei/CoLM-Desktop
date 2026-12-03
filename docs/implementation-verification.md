@@ -46772,3 +46772,28 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 - `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
 - `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。
+
+---
+
+### 第十一轮复审 3 项 P1 根治与全量复验（单锁纪律消交叉互锁、Unix 目录 fd 内核锁消权限位旁路、拒算多记录无窗口旧历史）
+
+1. **全链路单锁纪律彻底消除单点/空间交叉写出 AB-BA 互锁**（[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：
+   - 单点与空间路径均在捕获 `RestartTemplateIdentity` 后、进入模拟主循环前即释放启动 `restart_read_guard`（移除跨越整个运行周期的长持读锁与平铺特判）；写出阶段 `write_evolved_restart` 内部短时获取输入目录读锁 → `verify_restart_template_identity` 校验 `main`/`pft`/`bgc`/`urban` 未发生跨代替换 → 写入暂存并随即释放输入锁，之后 `publish_staged_checkpoint_dir` 再单独持有输出目录排他锁。任意时刻单进程持锁深度恒 $\le 1$，经 8 轮并发交叉写出压测 `cdr_cross_writing_runs_never_deadlock_between_input_and_output_dirs` 实测无互锁。
+2. **Unix 改锁目录描述符（`dir_shared`/`dir_exclusive`）并封死无锁权限位旁路**（[file_lock.rs](crates/colm-case/src/file_lock.rs)、[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：
+   - `colm_case::file_lock` 提取共享 `flock_file` 并新增 Unix 目录描述符锁 `dir_shared` / `dir_exclusive` / `dir_exclusive_timeout`；Unix 下 `prepare_restart_dir_for_read`、恢复与发布锁统一直接锁重启目录 fd（无需在目录内建文件，因此 `0o555`/`0o575`/ACL/异主目录均可获取真实内核共享锁，彻底删除基于 `mode & 0o222` 的无锁旁路；仅真正 `EROFS` 在 `verify_clean_readonly_restart_dir` 后放行无锁读；Windows 侧亦删除 `permissions().readonly()` 目录误判，仅限 `ReadOnlyFilesystem` 无锁回退）。
+   - `cdr_readonly_dir_holds_real_directory_lock_without_lockless_bypass` 实测验证：`0o555`/`0o575` 及含已提交残留 `.cdr-mirror-*` 的 `0o555` 目录均真实持有内核 `LOCK_SH` 并阻塞写锁（即使随后 `chmod 0o755` 亦无法绕过），含 `.cdr-publish-txn.tmp` 的脏只读目录则明确报错拒读。
+3. **拒算缺失窗口起止的多记录旧格式历史，清零等长对齐重叠重复计量**（[cdr_cmd.rs](crates/colm-cli/src/cdr_cmd.rs)）：
+   - 按方案 A 在 `build_single_summary` 对缺乏 `CDR_WINDOW_START_SECONDS`/`CDR_WINDOW_END_SECONDS` 的多记录（`rows.len() > 1`）历史直接显式报错拒算（消除 `DAILY 12:00` 与午间起跑 `86400s TIMESTEP` 等字节不可区分场景导致的碳账本重复计量），仅单条记录旧文件保持兼容。更新了多记录测试夹具窗口元数据并新增 `cdr_summary_rejects_multi_record_legacy_history_without_window_bounds`。
+
+**第十一轮全量实测验证（全部通过，0 警告 / 0 失败）**：
+- `cargo fmt --all --check` & `(cd gui/src-tauri && cargo fmt --all --check)`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 错误、0 工作区警告。
+- `cargo test -p colm-case -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-case` lib：`90 passed; 0 failed`（含 `dir_locks_work_on_readonly_directories_and_block_writers`）。
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`；集成测试 `drift_co2` `1 passed`、`drift_landcover` `1 passed`。
+  - `colm-model` lib：`62 passed; 0 failed`。
+  - `colm-runtime` lib：`296 passed; 0 failed; 2 ignored`；`colm-rs` bin：`19 passed; 0 failed`（含 `cdr_readonly_dir_holds_real_directory_lock_without_lockless_bypass` 与 `cdr_cross_writing_runs_never_deadlock_between_input_and_output_dirs`）。
+  - `colm-cli`：`930 passed; 0 failed; 1 ignored` + `engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`（含 `cdr_summary_rejects_multi_record_legacy_history_without_window_bounds`）。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。

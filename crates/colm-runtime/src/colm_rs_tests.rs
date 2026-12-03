@@ -1254,76 +1254,150 @@ fn cdr_prepare_restart_dir_concurrent_recovery_does_not_deadlock_spmd_barrier() 
 
 #[cfg(unix)]
 #[test]
-fn cdr_readonly_fallback_refuses_lock_bypass_on_writable_or_unreadable_lock_dirs() {
+fn cdr_readonly_dir_holds_real_directory_lock_without_lockless_bypass() {
     use std::os::unix::fs::PermissionsExt;
 
-    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_ro_bypass_{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_ro_dirlock_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let main_name = "case_restart_2020-01-02_lc2020_b0.nc";
 
-    // 1. Existing `.cdr-publish.lock` that cannot be opened read-only (e.g. peer's `0o600` or
-    //    `0o000`) MUST fail instead of silently returning `CheckpointReadGuard { _lock: None }`.
-    let unred_dir = tmp_dir.join("unreadable_lock");
-    std::fs::create_dir_all(&unred_dir).unwrap();
-    std::fs::write(unred_dir.join(main_name), b"main").unwrap();
-    let unred_lock = unred_dir.join(CDR_PUBLISH_LOCK_FILE);
-    std::fs::write(&unred_lock, b"").unwrap();
-    std::fs::set_permissions(&unred_lock, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let err_unred = match prepare_restart_dir_for_read(&unred_dir) {
-        Ok(_) => panic!("must refuse to bypass unreadable .cdr-publish.lock"),
-        Err(err) => err,
-    };
-    assert!(
-        format!("{err_unred:#}").contains("cannot lock"),
-        "got: {err_unred:#}"
-    );
-    std::fs::set_permissions(&unred_lock, std::fs::Permissions::from_mode(0o644)).unwrap();
+    // 1. Clean `0o555` directory (and `0o575` group-writable dir) acquire a REAL kernel `LOCK_SH`
+    //    on the directory fd without creating any lock file: `chmod 0o755` cannot bypass it!
+    for (label, mode) in [("ro_555", 0o555_u32), ("grp_writable_575", 0o575_u32)] {
+        let dir = tmp_dir.join(label);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(main_name), b"main").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
 
-    // 2. Existing `0o444` `.cdr-publish.lock` triggers PermissionDenied on `shared_readable`,
-    //    then acquires a REAL `LOCK_SH` via `shared_readonly` that still blocks writers.
-    let ro_lock_dir = tmp_dir.join("ro_lock_file");
-    std::fs::create_dir_all(&ro_lock_dir).unwrap();
-    std::fs::write(ro_lock_dir.join(main_name), b"main").unwrap();
-    let ro_lock = ro_lock_dir.join(CDR_PUBLISH_LOCK_FILE);
-    std::fs::write(&ro_lock, b"").unwrap();
-    std::fs::set_permissions(&ro_lock, std::fs::Permissions::from_mode(0o444)).unwrap();
-    let ro_lock_guard = prepare_restart_dir_for_read(&ro_lock_dir).unwrap();
-    // Restore write bit so writer can open the file, without dropping `ro_lock_guard`'s inode lock:
-    std::fs::set_permissions(&ro_lock, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let guard = prepare_restart_dir_for_read(&dir).unwrap();
+        // Even if permissions change (or ACL/owner allows write), writer still blocks on dir LOCK_SH:
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let writer_blocked =
+            try_acquire_checkpoint_publish_lock(&dir, std::time::Duration::from_millis(40))
+                .unwrap_err();
+        assert!(
+            is_lock_timeout_err(&writer_blocked),
+            "{label}: got {writer_blocked:#}"
+        );
+        drop(guard);
+        let writer_ok =
+            try_acquire_checkpoint_publish_lock(&dir, std::time::Duration::from_millis(40))
+                .unwrap();
+        drop(writer_ok);
+    }
+
+    // 2. Clean `0o555` dir with only a committed `.cdr-mirror-*` leftover still holds real LOCK_SH.
+    let mirror_ro = tmp_dir.join("mirror_ro");
+    std::fs::create_dir_all(mirror_ro.join(format!("{CDR_PUBLISH_MIRROR_PREFIX}stale"))).unwrap();
+    std::fs::write(mirror_ro.join(main_name), b"main").unwrap();
+    std::fs::set_permissions(&mirror_ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let mirror_guard = prepare_restart_dir_for_read(&mirror_ro).unwrap();
     let writer_blocked =
-        try_acquire_checkpoint_publish_lock(&ro_lock_dir, std::time::Duration::from_millis(40))
+        try_acquire_checkpoint_publish_lock(&mirror_ro, std::time::Duration::from_millis(40))
             .unwrap_err();
     assert!(is_lock_timeout_err(&writer_blocked));
-    drop(ro_lock_guard);
-    let writer_ok =
-        try_acquire_checkpoint_publish_lock(&ro_lock_dir, std::time::Duration::from_millis(40))
-            .unwrap();
-    drop(writer_ok);
+    drop(mirror_guard);
+    std::fs::set_permissions(&mirror_ro, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    // 3. Non-strictly-read-only directory (`0o575`, writable by another user/group) without a
-    //    lock file must refuse `_lock: None` bypass.
-    let peer_writable_dir = tmp_dir.join("peer_writable");
-    std::fs::create_dir_all(&peer_writable_dir).unwrap();
-    std::fs::write(peer_writable_dir.join(main_name), b"main").unwrap();
-    std::fs::set_permissions(&peer_writable_dir, std::fs::Permissions::from_mode(0o575)).unwrap();
-    let err_non_ro = match prepare_restart_dir_for_read(&peer_writable_dir) {
-        Ok(_) => panic!("must refuse lockless bypass on 0o575 group-writable dir"),
+    // 3. Dirty `0o555` dir containing `.cdr-publish-txn.tmp` refuses read clearly without mutating dir.
+    let dirty_ro = tmp_dir.join("dirty_ro");
+    std::fs::create_dir_all(&dirty_ro).unwrap();
+    std::fs::write(dirty_ro.join(CDR_PUBLISH_TXN_TMP), b"incomplete").unwrap();
+    std::fs::set_permissions(&dirty_ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let dirty_err = match prepare_restart_dir_for_read(&dirty_ro) {
+        Ok(_) => panic!("dirty read-only dir with .cdr-publish-txn.tmp must fail"),
         Err(err) => err,
     };
     assert!(
-        format!("{err_non_ro:#}").contains("not strictly read-only"),
-        "got: {err_non_ro:#}"
+        format!("{dirty_err:#}").contains("read-only restart directory"),
+        "got: {dirty_err:#}"
     );
-    std::fs::set_permissions(&peer_writable_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&dirty_ro, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    // 4. Strictly read-only `0o555` directory without `.cdr-publish.lock` still succeeds.
-    let strict_ro = tmp_dir.join("strict_ro");
-    std::fs::create_dir_all(&strict_ro).unwrap();
-    std::fs::write(strict_ro.join(main_name), b"main").unwrap();
-    std::fs::set_permissions(&strict_ro, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let strict_guard = prepare_restart_dir_for_read(&strict_ro).unwrap();
-    drop(strict_guard);
-    std::fs::set_permissions(&strict_ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn cdr_cross_writing_runs_never_deadlock_between_input_and_output_dirs() {
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_cross_lock_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let dir_a = tmp_dir.join("dir_a");
+    let dir_b = tmp_dir.join("dir_b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    let in_a = dir_a.join("a_restart_2020-01-01-00000_lc2020_w180_s90.nc");
+    let in_b = dir_b.join("b_restart_2020-01-01-00000_lc2020_w180_s90.nc");
+    {
+        let mut fa = netcdf::create(&in_a).unwrap();
+        fa.add_attribute("cdr_checkpoint_id", "ckpt-a").unwrap();
+        let mut fb = netcdf::create(&in_b).unwrap();
+        fb.add_attribute("cdr_checkpoint_id", "ckpt-b").unwrap();
+    }
+
+    // Both runs capture startup identity and drop startup guard before entering the run loop,
+    // then cross-write `dir_a -> dir_b` and `dir_b -> dir_a` concurrently.
+    let guard_a = prepare_restart_dir_for_read(&dir_a).unwrap();
+    let id_a = capture_restart_template_identity(&in_a, false, false, false).unwrap();
+    drop(guard_a);
+
+    let guard_b = prepare_restart_dir_for_read(&dir_b).unwrap();
+    let id_b = capture_restart_template_identity(&in_b, false, false, false).unwrap();
+    drop(guard_b);
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let (tx, rx) = std::sync::mpsc::channel();
+
+    let spawn_cross = |in_file: PathBuf,
+                       id: RestartTemplateIdentity,
+                       out_dir: PathBuf,
+                       out_name: &'static str,
+                       b: std::sync::Arc<std::sync::Barrier>,
+                       tx: std::sync::mpsc::Sender<&'static str>| {
+        std::thread::spawn(move || {
+            for round in 0..8 {
+                b.wait();
+                let stage_dir = out_dir.join(format!(".stage-{out_name}-{round}"));
+                std::fs::create_dir_all(&stage_dir).unwrap();
+                let staged_main = stage_dir.join(out_name);
+                // Short-lived input lock inside `write_evolved_restart` drops on return, strictly
+                // before `publish_staged_checkpoint_dir` acquires output LOCK_EX.
+                let err = write_evolved_restart(&[], &[], &[], &in_file, &staged_main, Some(&id))
+                    .unwrap_err();
+                assert!(format!("{err:#}").contains("every written patch needs its own overrides"));
+                std::fs::write(&staged_main, format!("out-{out_name}-{round}")).unwrap();
+                publish_staged_checkpoint_dir(&stage_dir, &out_dir, &[staged_main], &[]).unwrap();
+                let _ = std::fs::remove_dir(&stage_dir);
+            }
+            tx.send(out_name).unwrap();
+        })
+    };
+
+    let h1 = spawn_cross(
+        in_a,
+        id_a,
+        dir_b.clone(),
+        "a_to_b_restart.nc",
+        barrier.clone(),
+        tx.clone(),
+    );
+    let h2 = spawn_cross(in_b, id_b, dir_a.clone(), "b_to_a_restart.nc", barrier, tx);
+
+    for _ in 0..2 {
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("cross-writing single-point runs deadlocked");
+    }
+    h1.join().unwrap();
+    h2.join().unwrap();
+
+    assert_eq!(
+        std::fs::read(dir_b.join("a_to_b_restart.nc")).unwrap(),
+        b"out-a_to_b_restart.nc-7"
+    );
+    assert_eq!(
+        std::fs::read(dir_a.join("b_to_a_restart.nc")).unwrap(),
+        b"out-b_to_a_restart.nc-7"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

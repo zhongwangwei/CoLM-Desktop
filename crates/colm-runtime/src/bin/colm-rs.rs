@@ -547,30 +547,10 @@ fn run() -> Result<()> {
         templates.first().is_some_and(|t| t.bgc.is_some()),
         templates.iter().any(|t| t.urban.is_some()),
     )?;
-    let initial_dir = restarts
-        .initial
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let final_out_dir = outputs
-        .restart_out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let initial_overlaps_outputs = same_dir_path(initial_dir, final_out_dir)
-        || outputs
-            .periodic
-            .as_ref()
-            .is_some_and(|p| path_is_under(initial_dir, &p.directory));
-    // 单点平铺布局允许 `restarts.initial` 与输出共享父目录，若在写出阶段仍持读锁会在发布
-    // 互斥锁处自锁；因此仅在目录重叠时提前释放，写入前再通过 `_input_guard + identity`
-    // 二次校验防止跨代混读。
-    let restart_read_guard = if initial_overlaps_outputs {
-        drop(restart_read_guard);
-        None
-    } else {
-        restart_read_guard
-    };
+    // 单进程任一时刻最多只持一把目录锁：启动读取与指纹捕获完毕后立即释放输入读锁，
+    // 写出时再短时持输入读锁并校验 `RestartTemplateIdentity`、随即释放后再申请输出写锁，
+    // 从根本上消除交叉写出（`dirA <-> dirB`）及同目录平铺布局中的 AB-BA 互锁。
+    drop(restart_read_guard);
     let mut runtime = PointRuntime::open(config)?;
     if let Some(downscaling) = downscaling {
         runtime = runtime.with_downscaling(downscaling);
@@ -592,7 +572,6 @@ fn run() -> Result<()> {
         run_end,
         cdr_history.as_mut(),
     )?;
-    drop(restart_read_guard);
     println!(
         "colm-rs: {} step(s) on patch(es) {:?}; wrote {}",
         summary.steps,
@@ -2747,6 +2726,7 @@ fn run_spatial_segment(
             )
         })
         .collect::<Result<Vec<_>>>()?;
+    drop(restart_read_guard);
     let window_end = clock_style_end(config.end);
     let steps = runtime.run(
         &templates,
@@ -3265,7 +3245,6 @@ fn run_spatial_segment(
         }
         written
     };
-    drop(restart_read_guard);
     // 逐个列出全部块的重启路径会占满一行，只报个数与目录。多进程时只让 root 打，
     // worker 的日志留给失败诊断。
     if spmd.is_none_or(|plan| plan.is_root()) {
@@ -6914,16 +6893,6 @@ fn same_dir_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn path_is_under(path: &Path, root: &Path) -> bool {
-    if path.starts_with(root) {
-        return true;
-    }
-    match (std::fs::canonicalize(path), std::fs::canonicalize(root)) {
-        (Ok(cp), Ok(cr)) => cp.starts_with(&cr),
-        _ => false,
-    }
-}
-
 fn is_read_only_io_err(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         cause
@@ -6954,24 +6923,6 @@ fn is_lock_timeout_err(err: &anyhow::Error) -> bool {
             .downcast_ref::<std::io::Error>()
             .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::TimedOut)
     })
-}
-
-fn is_truly_readonly_restart_dir(dir: &Path, err: &anyhow::Error) -> bool {
-    if is_rofs_io_err(err) {
-        return true;
-    }
-    let Ok(meta) = std::fs::metadata(dir) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o222) == 0
-    }
-    #[cfg(not(unix))]
-    {
-        meta.permissions().readonly()
-    }
 }
 
 fn verify_clean_readonly_restart_dir(dir: &Path) -> Result<()> {
@@ -7021,6 +6972,86 @@ fn dir_needs_checkpoint_recovery_or_sweep(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
+#[cfg(unix)]
+fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
+    if !dir.is_dir() {
+        return Ok(CheckpointReadGuard { _lock: None });
+    }
+    for _ in 0..64 {
+        match colm_case::file_lock::dir_shared(dir) {
+            Ok(sh_lock) => {
+                if !dir_needs_checkpoint_recovery_or_sweep(dir)? {
+                    return Ok(CheckpointReadGuard {
+                        _lock: Some(sh_lock),
+                    });
+                }
+                drop(sh_lock);
+                match try_acquire_checkpoint_publish_lock(
+                    dir,
+                    std::time::Duration::from_millis(100),
+                ) {
+                    Ok(ex_lock) => {
+                        let probe_path = dir.join(format!(
+                            "{CDR_RESTORE_TMP_PREFIX}probe-{}",
+                            colm_runtime::cdr_io::new_cdr_checkpoint_id()
+                        ));
+                        match std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&probe_path)
+                        {
+                            Ok(_) => {
+                                let _ = std::fs::remove_file(&probe_path);
+                                let _ = recover_incomplete_checkpoint_publish_locked(dir)?;
+                                drop(ex_lock);
+                            }
+                            Err(probe_err) => {
+                                let wrapped = anyhow::Error::new(probe_err).context(format!(
+                                    "cannot write recovery probe in restart directory {}",
+                                    dir.display()
+                                ));
+                                if is_read_only_io_err(&wrapped) {
+                                    drop(ex_lock);
+                                    let sh_lock = colm_case::file_lock::dir_shared(dir)
+                                        .with_context(|| {
+                                            format!(
+                                                "cannot re-acquire directory lock {}",
+                                                dir.display()
+                                            )
+                                        })?;
+                                    verify_clean_readonly_restart_dir(dir)?;
+                                    return Ok(CheckpointReadGuard {
+                                        _lock: Some(sh_lock),
+                                    });
+                                }
+                                return Err(wrapped);
+                            }
+                        }
+                    }
+                    Err(err) if is_lock_timeout_err(&err) => {
+                        // Another rank/reader already owns LOCK_EX to recover or already
+                        // transitioned back to LOCK_SH (e.g. SPMD barrier): re-enter the shared
+                        // lock path instead of deadlocking on a blocking LOCK_EX upgrade.
+                        std::thread::yield_now();
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            Err(err) if is_rofs_io_err(&err) => {
+                verify_clean_readonly_restart_dir(dir)?;
+                return Ok(CheckpointReadGuard { _lock: None });
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    bail!(
+        "restart directory {} kept changing during checkpoint recovery",
+        dir.display()
+    )
+}
+
+#[cfg(not(unix))]
 fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
     if !dir.is_dir() {
         return Ok(CheckpointReadGuard { _lock: None });
@@ -7051,9 +7082,6 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
                         drop(ex_lock);
                     }
                     Err(err) if is_lock_timeout_err(&err) => {
-                        // Another rank/reader already owns LOCK_EX to recover or already
-                        // transitioned back to LOCK_SH (e.g. SPMD barrier): re-enter the shared
-                        // lock path instead of deadlocking on a blocking LOCK_EX upgrade.
                         std::thread::yield_now();
                         continue;
                     }
@@ -7076,11 +7104,11 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
                 }
                 Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
                     ensure!(
-                            is_truly_readonly_restart_dir(dir, &err),
-                            "cannot acquire checkpoint lock {} and directory {} is not strictly read-only; refusing to bypass publish lock",
-                            lock_path.display(),
-                            dir.display()
-                        );
+                        is_rofs_io_err(&err),
+                        "cannot acquire checkpoint lock {} and directory {} is not on a read-only filesystem; refusing to bypass publish lock",
+                        lock_path.display(),
+                        dir.display()
+                    );
                     verify_clean_readonly_restart_dir(dir)?;
                     match std::fs::symlink_metadata(&lock_path) {
                         Err(recheck) if recheck.kind() == std::io::ErrorKind::NotFound => {
@@ -7112,6 +7140,13 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
     )
 }
 
+#[cfg(unix)]
+fn acquire_checkpoint_publish_lock(dir: &Path) -> Result<std::fs::File> {
+    colm_case::file_lock::dir_exclusive(dir)
+        .with_context(|| format!("cannot acquire checkpoint directory lock {}", dir.display()))
+}
+
+#[cfg(not(unix))]
 fn acquire_checkpoint_publish_lock(dir: &Path) -> Result<std::fs::File> {
     let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
     if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
@@ -7125,6 +7160,16 @@ fn acquire_checkpoint_publish_lock(dir: &Path) -> Result<std::fs::File> {
         .with_context(|| format!("cannot acquire checkpoint lock {}", lock_path.display()))
 }
 
+#[cfg(unix)]
+fn try_acquire_checkpoint_publish_lock(
+    dir: &Path,
+    timeout: std::time::Duration,
+) -> Result<std::fs::File> {
+    colm_case::file_lock::dir_exclusive_timeout(dir, timeout)
+        .with_context(|| format!("cannot acquire checkpoint directory lock {}", dir.display()))
+}
+
+#[cfg(not(unix))]
 fn try_acquire_checkpoint_publish_lock(
     dir: &Path,
     timeout: std::time::Duration,
