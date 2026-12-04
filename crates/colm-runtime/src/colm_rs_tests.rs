@@ -1656,9 +1656,12 @@ fn cdr_publish_staged_checkpoint_rejects_reserved_metadata_output_and_stale_name
 
     for (idx, bad_name) in [
         ".cdr-restore-tmp-case_restart.nc",
+        ".CDR-RESTORE-TMP-case.nc",
         CDR_PUBLISH_TXN_TMP,
+        ".CDR-PUBLISH-TXN.TMP",
         CDR_PUBLISH_TXN_FILE,
         CDR_PUBLISH_LOCK_FILE,
+        ".CDR-PUBLISH.LOCK",
         ".cdr-backup-case.nc",
         ".cdr-mirror-case.nc",
         ".cdr-stage-case.nc",

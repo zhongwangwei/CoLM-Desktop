@@ -164,10 +164,51 @@ fn rename_staged_files_into(
     Ok(())
 }
 
+fn publish_staged_file(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(parent) = dst.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(dst) {
+        ensure!(
+            !meta.file_type().is_symlink() && !meta.is_dir(),
+            "refusing to overwrite unsafe init target {}",
+            dst.display()
+        );
+    }
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        #[cfg(unix)]
+        Err(rename_err) if matches!(rename_err.raw_os_error(), Some(18)) => {
+            copy_and_replace_staged_file(src, dst)
+        }
+        #[cfg(windows)]
+        Err(rename_err) if matches!(rename_err.raw_os_error(), Some(17)) => {
+            copy_and_replace_staged_file(src, dst)
+        }
+        Err(rename_err) => Err(rename_err)
+            .with_context(|| format!("cannot publish {} -> {}", src.display(), dst.display())),
+    }
+}
+
+fn copy_and_replace_staged_file(src: &Path, dst: &Path) -> Result<()> {
+    let tmp = dst.with_extension(format!("nc.tmp-{}", std::process::id()));
+    std::fs::copy(src, &tmp)
+        .with_context(|| format!("cannot copy {} -> {}", src.display(), tmp.display()))?;
+    if let Err(err) = std::fs::rename(&tmp, dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err)
+            .with_context(|| format!("cannot publish {} -> {}", src.display(), dst.display()));
+    }
+    let _ = std::fs::remove_file(src);
+    Ok(())
+}
+
 fn publish_staged_init_restart_dir(
     stage_root: &Path,
     final_restart: &Path,
     date: RestartDate,
+    staged_regional: Option<(&Path, &Path)>,
 ) -> Result<()> {
     let time_label = format!(
         "{:04}-{:03}-{:05}",
@@ -177,6 +218,9 @@ fn publish_staged_init_restart_dir(
     let time_files = collect_staged_init_files(&stage_root.join(&time_label))?;
     let final_time = restart_time_dir(final_restart, date);
     let _lock = lock_clean_restart_time_dir_exclusive(&final_time)?;
+    if let Some((src_regional, dst_regional)) = staged_regional {
+        publish_staged_file(src_regional, dst_regional)?;
+    }
     if !const_files.is_empty() {
         let final_const = final_restart.join("const");
         std::fs::create_dir_all(&final_const)
@@ -605,7 +649,9 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
         "--catch-lateral does not support multi-process sharding; run single-process"
     );
 
-    let write_outputs = |target_run: &SpatialNamelistRun| -> Result<()> {
+    let write_outputs = |target_run: &SpatialNamelistRun,
+                         regional_stage_root: Option<&Path>|
+     -> Result<Option<StagedRegionalNetwork>> {
         match target_run.subgrid {
             SpatialSubgrid::Lct => {
                 let lc = land_cover.expect("validated above for spatial LCT");
@@ -654,33 +700,72 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
             )?;
             wrote(&path);
         }
+        let mut staged_regional = None;
         if grid_river && is_root {
-            let path = write_gridriver_namelist_restart(namelist, target_run)?;
-            wrote(&path);
+            let output =
+                write_gridriver_namelist_restart_staged(namelist, target_run, regional_stage_root)?;
+            wrote(&output.restart_path);
+            staged_regional = output.staged_regional;
         }
         if catch_lateral && is_root {
             let path = write_catch_lateral_namelist_restart(namelist, target_run)?;
             wrote(&path);
         }
-        Ok(())
+        Ok(staged_regional)
     };
 
     if let Some(rank) = rank.filter(|r| r.size() > 1) {
         let stage = StagedInitDir::new(&run.restart, rank)?;
         let mut staged_run = run.clone();
         staged_run.restart = stage.path().to_path_buf();
-        write_outputs(&staged_run)?;
-        publish_staged_init_restart_dir(stage.path(), &run.restart, run.date)?;
+        let staged_regional = write_outputs(&staged_run, Some(stage.path()))?;
+        publish_staged_init_restart_dir(
+            stage.path(),
+            &run.restart,
+            run.date,
+            staged_regional
+                .as_ref()
+                .map(|r| (r.staged_file.as_path(), r.final_file.as_path())),
+        )?;
+        if let Some(reg) = staged_regional {
+            println!(
+                "Regional unit-catchment network: {} unit catchments in {} river systems, written to {}",
+                reg.kept,
+                reg.systems,
+                reg.final_file.display()
+            );
+        }
         remap_written_paths(stage.path(), &run.restart);
     } else {
         let _time_dir_lock =
             lock_clean_restart_time_dir_exclusive(&restart_time_dir(&run.restart, run.date))?;
-        write_outputs(&run)?;
+        let _ = write_outputs(&run, None)?;
     }
     Ok(())
 }
 
+struct StagedRegionalNetwork {
+    staged_file: PathBuf,
+    final_file: PathBuf,
+    kept: usize,
+    systems: usize,
+}
+
+struct GridRiverInitOutput {
+    restart_path: PathBuf,
+    staged_regional: Option<StagedRegionalNetwork>,
+}
+
+#[cfg(test)]
 fn write_gridriver_namelist_restart(namelist: &Path, run: &SpatialNamelistRun) -> Result<PathBuf> {
+    Ok(write_gridriver_namelist_restart_staged(namelist, run, None)?.restart_path)
+}
+
+fn write_gridriver_namelist_restart_staged(
+    namelist: &Path,
+    run: &SpatialNamelistRun,
+    regional_stage_root: Option<&Path>,
+) -> Result<GridRiverInitOutput> {
     let text = std::fs::read_to_string(namelist)
         .with_context(|| format!("cannot read case namelist {}", namelist.display()))?;
     let document = parse(&text)
@@ -701,29 +786,63 @@ fn write_gridriver_namelist_restart(namelist: &Path, run: &SpatialNamelistRun) -
     // （`unitcatchment_regional_build`），之后各处读的都是它（`get_unitcatchment_file`）。
     // Rust 的 mksrfdata 拿不到面积映射，在这里生成（第 547 轮）。
     let regional = namelist_bool(&document, "DEF_UnitCatchment_regional", false)?;
-    let unit_catchment = if regional {
+    let (unit_catchment, staged_regional) = if regional {
         // 上游写在 `<DEF_dir_output>/<case>/riverlake/` 下，不是 `landdata/` 下
-        // （见 `regional_file` 的注释）。
+        // （见 `regional_file` 的注释）。多进程分片时先写私有暂存目录，通过 `LOCK_EX` + 脏检查后再发布。
         let case_dir = run
             .landdata
             .parent()
             .context("landdata has no case directory")?;
-        let (kept, systems) = colm_init::unitcatchment_regional::build(
-            &source_catchment,
-            case_dir,
-            &run.landdata,
-            run.land_cover_year,
-            namelist_bool(&document, "DEF_USE_BIFURCATION", false)?,
-            namelist_bool(&document, "DEF_USE_LULCC", false)?,
-        )?;
-        let file = colm_init::unitcatchment_regional::regional_file(case_dir);
-        println!(
-            "Regional unit-catchment network: {kept} unit catchments in {systems} river systems, written to {}",
-            file.display()
-        );
-        file
+        let final_file = colm_init::unitcatchment_regional::regional_file(case_dir);
+        let bifurcation = namelist_bool(&document, "DEF_USE_BIFURCATION", false)?;
+        let merge_existing = namelist_bool(&document, "DEF_USE_LULCC", false)?;
+        if let Some(stage_case_dir) = regional_stage_root {
+            let staged_file = colm_init::unitcatchment_regional::regional_file(stage_case_dir);
+            if merge_existing && final_file.is_file() {
+                if let Some(parent) = staged_file.parent() {
+                    std::fs::create_dir_all(parent)
+                        .with_context(|| format!("cannot create {}", parent.display()))?;
+                }
+                std::fs::copy(&final_file, &staged_file).with_context(|| {
+                    format!(
+                        "cannot stage existing regional network {} -> {}",
+                        final_file.display(),
+                        staged_file.display()
+                    )
+                })?;
+            }
+            let (kept, systems) = colm_init::unitcatchment_regional::build(
+                &source_catchment,
+                stage_case_dir,
+                &run.landdata,
+                run.land_cover_year,
+                bifurcation,
+                merge_existing,
+            )?;
+            let staged_info = StagedRegionalNetwork {
+                staged_file: staged_file.clone(),
+                final_file,
+                kept,
+                systems,
+            };
+            (staged_file, Some(staged_info))
+        } else {
+            let (kept, systems) = colm_init::unitcatchment_regional::build(
+                &source_catchment,
+                case_dir,
+                &run.landdata,
+                run.land_cover_year,
+                bifurcation,
+                merge_existing,
+            )?;
+            println!(
+                "Regional unit-catchment network: {kept} unit catchments in {systems} river systems, written to {}",
+                final_file.display()
+            );
+            (final_file, None)
+        }
     } else {
-        source_catchment
+        (source_catchment, None)
     };
     let file = write_gridriver_cold_restart(GridRiverColdStartConfig {
         compression_level: run.compression_level,
@@ -738,7 +857,10 @@ fn write_gridriver_namelist_restart(namelist: &Path, run: &SpatialNamelistRun) -
         reservoir_parameters: reservoir_parameters.as_deref(),
         regional: regional.then_some(unit_catchment.as_path()),
     })?;
-    Ok(file.path)
+    Ok(GridRiverInitOutput {
+        restart_path: file.path,
+        staged_regional,
+    })
 }
 
 fn write_catch_lateral_namelist_restart(
@@ -2855,7 +2977,7 @@ mod checkpoint_lock_tests {
         let stage_path = stage.path().to_path_buf();
         let final_bg = final_restart.clone();
         let handle = std::thread::spawn(move || {
-            publish_staged_init_restart_dir(&stage_path, &final_bg, date).unwrap();
+            publish_staged_init_restart_dir(&stage_path, &final_bg, date, None).unwrap();
             published_bg.store(true, std::sync::atomic::Ordering::SeqCst);
         });
         std::thread::sleep(std::time::Duration::from_millis(80));
@@ -2880,7 +3002,7 @@ mod checkpoint_lock_tests {
         );
         drop(stage);
 
-        // Dirty txn prevents publishing new staged files.
+        // Dirty txn prevents publishing both restart files and staged regional river network.
         let stage_dirty = StagedInitDir::new(&final_restart, rank).unwrap();
         let stage_dirty_time = restart_time_dir(stage_dirty.path(), date);
         std::fs::create_dir_all(&stage_dirty_time).unwrap();
@@ -2889,13 +3011,24 @@ mod checkpoint_lock_tests {
             b"should-not-overwrite",
         )
         .unwrap();
+        let staged_regional = colm_init::unitcatchment_regional::regional_file(stage_dirty.path());
+        std::fs::create_dir_all(staged_regional.parent().unwrap()).unwrap();
+        std::fs::write(&staged_regional, b"new-regional").unwrap();
+        let final_regional = colm_init::unitcatchment_regional::regional_file(&root);
+        std::fs::create_dir_all(final_regional.parent().unwrap()).unwrap();
+        std::fs::write(&final_regional, b"keep-old-regional").unwrap();
         std::fs::write(
             final_time.join(colm_case::file_lock::CDR_PUBLISH_TXN_FILE),
             b"{}",
         )
         .unwrap();
-        let dirty_err =
-            publish_staged_init_restart_dir(stage_dirty.path(), &final_restart, date).unwrap_err();
+        let dirty_err = publish_staged_init_restart_dir(
+            stage_dirty.path(),
+            &final_restart,
+            date,
+            Some((&staged_regional, &final_regional)),
+        )
+        .unwrap_err();
         assert!(
             format!("{dirty_err:#}").contains("incomplete checkpoint transaction"),
             "got: {dirty_err:#}"
@@ -2904,16 +3037,38 @@ mod checkpoint_lock_tests {
             std::fs::read(final_time.join("case_restart_2008-001-00000_b0.nc")).unwrap(),
             b"new"
         );
+        assert_eq!(
+            std::fs::read(&final_regional).unwrap(),
+            b"keep-old-regional"
+        );
         drop(stage_dirty);
         std::fs::remove_file(final_time.join(colm_case::file_lock::CDR_PUBLISH_TXN_FILE)).unwrap();
 
-        // Reserved metadata filename in staged output is rejected.
+        // Clean publish moves staged regional network into final case dir under LOCK_EX.
+        let stage_reg_ok = StagedInitDir::new(&final_restart, rank).unwrap();
+        let staged_reg_ok = colm_init::unitcatchment_regional::regional_file(stage_reg_ok.path());
+        std::fs::create_dir_all(staged_reg_ok.parent().unwrap()).unwrap();
+        std::fs::write(&staged_reg_ok, b"published-regional").unwrap();
+        publish_staged_init_restart_dir(
+            stage_reg_ok.path(),
+            &final_restart,
+            date,
+            Some((&staged_reg_ok, &final_regional)),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(&final_regional).unwrap(),
+            b"published-regional"
+        );
+        drop(stage_reg_ok);
+
+        // Reserved metadata filename (including uppercase variants) in staged output is rejected.
         let stage_bad = StagedInitDir::new(&final_restart, rank).unwrap();
         let stage_bad_time = restart_time_dir(stage_bad.path(), date);
         std::fs::create_dir_all(&stage_bad_time).unwrap();
-        std::fs::write(stage_bad_time.join(".cdr-restore-tmp-bad.nc"), b"bad").unwrap();
-        let bad_err =
-            publish_staged_init_restart_dir(stage_bad.path(), &final_restart, date).unwrap_err();
+        std::fs::write(stage_bad_time.join(".CDR-RESTORE-TMP-bad.nc"), b"bad").unwrap();
+        let bad_err = publish_staged_init_restart_dir(stage_bad.path(), &final_restart, date, None)
+            .unwrap_err();
         assert!(
             format!("{bad_err:#}").contains("reserved checkpoint metadata"),
             "got: {bad_err:#}"

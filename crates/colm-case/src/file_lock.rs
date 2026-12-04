@@ -12,15 +12,16 @@ pub const CDR_STAGE_PREFIX: &str = ".cdr-stage-";
 pub const CDR_MIRROR_MARKER_FILE: &str = ".cdr-mirror-non-destructive";
 
 /// Returns `true` when `name` is an exact internal checkpoint metadata file or starts with an
-/// internal transaction/recovery/staging prefix.
+/// internal transaction/recovery/staging prefix (ASCII case-insensitive for macOS/Windows safety).
 pub fn is_reserved_checkpoint_metadata_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
     matches!(
-        name,
+        lower.as_str(),
         CDR_PUBLISH_LOCK_FILE | CDR_PUBLISH_TXN_FILE | CDR_PUBLISH_TXN_TMP | CDR_MIRROR_MARKER_FILE
-    ) || name.starts_with(CDR_PUBLISH_MIRROR_PREFIX)
-        || name.starts_with(CDR_LEGACY_BACKUP_PREFIX)
-        || name.starts_with(CDR_RESTORE_TMP_PREFIX)
-        || name.starts_with(CDR_STAGE_PREFIX)
+    ) || lower.starts_with(CDR_PUBLISH_MIRROR_PREFIX)
+        || lower.starts_with(CDR_LEGACY_BACKUP_PREFIX)
+        || lower.starts_with(CDR_RESTORE_TMP_PREFIX)
+        || lower.starts_with(CDR_STAGE_PREFIX)
 }
 
 /// Validates that `name` is a single normal path component that does not collide with reserved
@@ -65,16 +66,24 @@ pub fn ensure_clean_checkpoint_dir_for_init(dir: &Path) -> Result<()> {
         .with_context(|| format!("cannot inspect checkpoint directory {}", dir.display()))?
     {
         let entry = entry?;
-        if entry.file_name().to_str().is_some_and(|n| {
-            n.starts_with(CDR_LEGACY_BACKUP_PREFIX)
-                || n.starts_with(CDR_PUBLISH_MIRROR_PREFIX)
-                || n.starts_with(CDR_RESTORE_TMP_PREFIX)
-        }) {
-            anyhow::bail!(
-                "restart directory {} contains unrecovered checkpoint artifact {}; recover or clear the directory before re-initializing",
-                dir.display(),
-                entry.path().display()
-            );
+        if let Some(lower) = entry.file_name().to_str().map(str::to_ascii_lowercase) {
+            if lower == CDR_PUBLISH_TXN_FILE || lower == CDR_PUBLISH_TXN_TMP {
+                anyhow::bail!(
+                    "restart directory {} contains an incomplete checkpoint transaction ({}); recover or clear the directory before re-initializing",
+                    dir.display(),
+                    entry.path().display()
+                );
+            }
+            if lower.starts_with(CDR_LEGACY_BACKUP_PREFIX)
+                || lower.starts_with(CDR_PUBLISH_MIRROR_PREFIX)
+                || lower.starts_with(CDR_RESTORE_TMP_PREFIX)
+            {
+                anyhow::bail!(
+                    "restart directory {} contains unrecovered checkpoint artifact {}; recover or clear the directory before re-initializing",
+                    dir.display(),
+                    entry.path().display()
+                );
+            }
         }
     }
     Ok(())
@@ -613,10 +622,18 @@ mod tests {
             CDR_PUBLISH_TXN_TMP,
             CDR_PUBLISH_LOCK_FILE,
             CDR_MIRROR_MARKER_FILE,
+            ".CDR-PUBLISH-TXN.JSON",
+            ".CDR-PUBLISH-TXN.TMP",
+            ".CDR-PUBLISH.LOCK",
+            ".CDR-MIRROR-NON-DESTRUCTIVE",
             ".cdr-restore-tmp-x.nc",
+            ".CDR-RESTORE-TMP-x.nc",
             ".cdr-mirror-x.nc",
+            ".Cdr-Mirror-x.nc",
             ".cdr-backup-x.nc",
+            ".CDR-BACKUP-x.nc",
             ".cdr-stage-x.nc",
+            ".CDR-STAGE-x.nc",
             "../a.nc",
             "a/b.nc",
             "a\\b.nc",
@@ -649,7 +666,7 @@ mod tests {
             );
             std::fs::remove_file(&p).unwrap();
         }
-        for dir_artifact in [".cdr-backup-1", ".cdr-mirror-1"] {
+        for dir_artifact in [".cdr-backup-1", ".cdr-mirror-1", ".CDR-BACKUP-2"] {
             let p = dir.join(dir_artifact);
             std::fs::create_dir_all(&p).unwrap();
             assert!(
