@@ -51,17 +51,44 @@ pub fn shared_readable(path: &Path) -> Result<std::fs::File> {
     acquire(path, None, LockMode::Shared, false, 0o644)
 }
 
+fn check_safe_checkpoint_lock_path(lock_path: &Path) -> Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(lock_path) {
+        anyhow::ensure!(
+            !meta.file_type().is_symlink() && !meta.is_dir(),
+            "refusing to lock unsafe checkpoint lock path {}",
+            lock_path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Ensures `dir` exists, creates or opens `dir/.cdr-publish.lock` (`0o644` subject to umask),
+/// and returns an exclusive (`LOCK_EX`) guard held until dropped.
+pub fn lock_checkpoint_dir_exclusive(dir: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("cannot create checkpoint directory {}", dir.display()))?;
+    let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
+    check_safe_checkpoint_lock_path(&lock_path)?;
+    exclusive_shared_readable(&lock_path)
+        .with_context(|| format!("cannot lock checkpoint directory {}", dir.display()))
+}
+
+/// Ensures `dir` exists, creates or opens `dir/.cdr-publish.lock` (`0o644` subject to umask),
+/// and returns a shared (`LOCK_SH`) guard held until dropped.
+pub fn lock_checkpoint_dir_shared(dir: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("cannot create checkpoint directory {}", dir.display()))?;
+    let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
+    check_safe_checkpoint_lock_path(&lock_path)?;
+    shared_readable(&lock_path)
+        .with_context(|| format!("cannot lock checkpoint directory {}", dir.display()))
+}
+
 /// Ensures `dir/.cdr-publish.lock` exists as a regular `0o644` (subject to umask) file
 /// so subsequent read-only mounts or `0o555` restart directories can acquire a real `LOCK_SH`.
 pub fn ensure_checkpoint_lock_file(dir: &Path) -> Result<()> {
     let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
-    if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
-        anyhow::ensure!(
-            !meta.file_type().is_symlink() && !meta.is_dir(),
-            "refusing to create unsafe checkpoint lock path {}",
-            lock_path.display()
-        );
-    }
+    check_safe_checkpoint_lock_path(&lock_path)?;
     let _guard = shared_readable(&lock_path)
         .with_context(|| format!("cannot initialize checkpoint lock {}", lock_path.display()))?;
     Ok(())
@@ -452,6 +479,99 @@ mod tests {
             assert!(
                 format!("{sym_err:#}").contains("unsafe checkpoint lock path"),
                 "got: {sym_err:#}"
+            );
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lock_checkpoint_dir_guards_enforce_exclusion_and_reject_unsafe_paths() {
+        let dir = std::env::temp_dir().join(format!("colm-dir-guards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 1. Exclusive guard creates dir + 0o644 lock file and blocks concurrent exclusive lock.
+        let ex_dir = dir.join("exclusive_case/2008-001-00000");
+        let ex_guard = lock_checkpoint_dir_exclusive(&ex_dir).unwrap();
+        let ex_lock = ex_dir.join(CDR_PUBLISH_LOCK_FILE);
+        assert!(ex_lock.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&ex_lock).unwrap().permissions().mode();
+            assert_eq!(mode & 0o022, 0);
+            assert_eq!(mode & 0o600, 0o600);
+        }
+        let blocked =
+            exclusive_timeout_shared_readable(&ex_lock, std::time::Duration::from_millis(40))
+                .unwrap_err();
+        assert_eq!(
+            blocked.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        drop(ex_guard);
+        let reacquired =
+            exclusive_timeout_shared_readable(&ex_lock, std::time::Duration::from_millis(40))
+                .unwrap();
+        drop(reacquired);
+
+        // 2. Shared guard allows multiple concurrent holders while blocking exclusive writers.
+        let sh_dir = dir.join("shared_case/2008-001-00000");
+        let sh1 = lock_checkpoint_dir_shared(&sh_dir).unwrap();
+        let sh2 = lock_checkpoint_dir_shared(&sh_dir).unwrap();
+        let sh_lock = sh_dir.join(CDR_PUBLISH_LOCK_FILE);
+        let blocked_ex =
+            exclusive_timeout_shared_readable(&sh_lock, std::time::Duration::from_millis(40))
+                .unwrap_err();
+        assert_eq!(
+            blocked_ex.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        drop(sh1);
+        let still_blocked =
+            exclusive_timeout_shared_readable(&sh_lock, std::time::Duration::from_millis(40))
+                .unwrap_err();
+        assert_eq!(
+            still_blocked
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        drop(sh2);
+        let ex_after_sh =
+            exclusive_timeout_shared_readable(&sh_lock, std::time::Duration::from_millis(40))
+                .unwrap();
+        drop(ex_after_sh);
+
+        // 3. Reject directory and symlink conflicts at `.cdr-publish.lock`.
+        let dir_conflict = dir.join("dir_conflict");
+        std::fs::create_dir_all(dir_conflict.join(CDR_PUBLISH_LOCK_FILE)).unwrap();
+        assert!(format!(
+            "{:#}",
+            lock_checkpoint_dir_exclusive(&dir_conflict).unwrap_err()
+        )
+        .contains("unsafe checkpoint lock path"));
+        assert!(format!(
+            "{:#}",
+            lock_checkpoint_dir_shared(&dir_conflict).unwrap_err()
+        )
+        .contains("unsafe checkpoint lock path"));
+
+        #[cfg(unix)]
+        {
+            let sym_dir = dir.join("sym_conflict");
+            std::fs::create_dir_all(&sym_dir).unwrap();
+            let target = sym_dir.join("target");
+            std::fs::write(&target, b"").unwrap();
+            std::os::unix::fs::symlink(&target, sym_dir.join(CDR_PUBLISH_LOCK_FILE)).unwrap();
+            assert!(
+                format!("{:#}", lock_checkpoint_dir_exclusive(&sym_dir).unwrap_err())
+                    .contains("unsafe checkpoint lock path")
+            );
+            assert!(
+                format!("{:#}", lock_checkpoint_dir_shared(&sym_dir).unwrap_err())
+                    .contains("unsafe checkpoint lock path")
             );
         }
 

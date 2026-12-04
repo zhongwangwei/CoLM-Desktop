@@ -46843,3 +46843,27 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 - `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
 - `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。
+
+---
+
+### 第十四轮复审修复与全量复验（写入前先持 `.cdr-publish.lock` 锁、全链路非 CDR 检查点并入暂存原子发布）
+
+1. **`mkinidata-rs` 改为写出重启前先建目录并持锁，消除“先写后查锁”竞态**（[file_lock.rs](crates/colm-case/src/file_lock.rs)、[mkinidata-rs.rs](crates/colm-init/src/bin/mkinidata-rs.rs)）：
+   - `colm_case::file_lock` 新增 `lock_checkpoint_dir_exclusive`（`LOCK_EX`）与 `lock_checkpoint_dir_shared`（`LOCK_SH`），统一通过 `check_safe_checkpoint_lock_path` 在加锁前拦截符号链接/目录冲突并生成 `0o644 .cdr-publish.lock`。
+   - `mkinidata-rs` 删除 `main()` 末尾的事后补锁；在单点 `run_namelist`、空间 `run_namelist`、`run_spatial_lct` 与 `run_spatial_pft`（待 namelist / SNICAR / 地类适配 / 输入目录等前置校验全部通过后、写入任何重启 `.nc` 之前）对目标时间重启目录先取锁再写出：单进程路径持 `LOCK_EX` 直至写出完成（阻塞并发读写），多进程分片空间冷启动持 `LOCK_SH`（不串行化同批各 rank 并行写块，且与外部排他发布互斥并预先校验锁路径）。
+2. **`colm-rs` 全部非 CDR 检查点并入 `StagedCheckpointDir` + `publish_staged_checkpoint_dir` 原子发布**（[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)）：
+   - 删除事后补锁 `ensure_checkpoint_lock_for_written_files`，单点与空间（周期及终态）检查点无论是否启用 CDR，均统一先在 `.cdr-stage-*` 暂存写出（`write_evolved_restart` 内部短持并释放输入端 `LOCK_SH`），再统一调用 `publish_staged_checkpoint_dir` 在目标目录 `LOCK_EX` 下镜像备份并原子覆盖发布（多 rank SPMD 暂存目录按 `r<rank>-` 隔离，CDR 旁车与校验逻辑按开关条件执行）。
+
+**第十四轮全量实测验证（全部通过，0 警告 / 0 失败）**：
+- `cargo fmt --all --check` & `(cd gui/src-tauri && cargo fmt --all --check)`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 错误、0 工作区警告。
+- `cargo test -p colm-case -p colm-init -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-case` lib：`91 passed; 0 failed`（含新增 `lock_checkpoint_dir_guards_enforce_exclusion_and_reject_unsafe_paths`）。
+  - `colm-init` lib：`217 passed; 0 failed; 9 ignored`；`mkinidata-rs` bin：`24 passed; 0 failed`（含 `lock_restart_time_dir_locks_before_write_for_single_and_multi_rank`）；`native_binary`：`1 passed; 0 failed; 1 ignored`；`native_pipeline`：`0 passed; 0 failed; 8 ignored`。
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`；集成测试 `drift_co2` `1 passed`、`drift_landcover` `1 passed`。
+  - `colm-model` lib：`62 passed; 0 failed`。
+  - `colm-runtime` lib：`296 passed; 0 failed; 2 ignored`；`colm-rs` bin：`19 passed; 0 failed`。
+  - `colm-cli`：`930 passed; 0 failed; 1 ignored` + `engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。

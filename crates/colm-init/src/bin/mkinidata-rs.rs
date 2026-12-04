@@ -49,7 +49,6 @@ fn main() -> Result<()> {
         ensure_single_process_subcommand(launcher, "the explicit single-point form")?;
         run_explicit(first, args)?;
     }
-    ensure_checkpoint_lock_files()?;
     report_written();
     // Match the marker expected from upstream MKINIDATA.F90 by the stage runner.
     println!("CoLM Initialization Execution Completed");
@@ -77,26 +76,19 @@ fn wrote(path: impl AsRef<Path>) {
         .push(path.as_ref().to_path_buf());
 }
 
-fn ensure_checkpoint_lock_files_for_paths(paths: &[PathBuf]) -> Result<()> {
-    let dirs: std::collections::BTreeSet<PathBuf> = paths
-        .iter()
-        .filter_map(|p| p.parent())
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .filter(|dir| dir.file_name() != Some(std::ffi::OsStr::new("const")))
-        .map(Path::to_path_buf)
-        .collect();
-    for dir in dirs {
-        colm_case::file_lock::ensure_checkpoint_lock_file(&dir)?;
-    }
-    Ok(())
+fn restart_time_dir(restart_root: &Path, date: RestartDate) -> PathBuf {
+    restart_root.join(format!(
+        "{:04}-{:03}-{:05}",
+        date.year, date.julian_day, date.seconds
+    ))
 }
 
-fn ensure_checkpoint_lock_files() -> Result<()> {
-    let paths: Vec<PathBuf> = WRITTEN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    ensure_checkpoint_lock_files_for_paths(&paths)
+fn lock_restart_time_dir(dir: &Path, multi_process: bool) -> Result<std::fs::File> {
+    if multi_process {
+        colm_case::file_lock::lock_checkpoint_dir_shared(dir)
+    } else {
+        colm_case::file_lock::lock_checkpoint_dir_exclusive(dir)
+    }
 }
 
 /// `wrote 20 file(s) under <restart>: const (12), 2003-032-00000 (8)`
@@ -270,6 +262,25 @@ fn run_namelist(
         block.as_deref(),
         subgrid.map(single_point_subgrid),
     )?;
+    let urban_albedo = if high_resolution.enabled {
+        Some(high_resolution.urban_albedo.as_deref().context(
+            "HYPERSPECTRAL cold start needs --highres-urban-albedo because upstream mkinidata always reads DEF_HighResUrban_albedo",
+        )?)
+    } else {
+        None
+    };
+    let document = parse(&std::fs::read_to_string(&run.namelist)?)?;
+    let _time_dir_lock = run
+        .static_run
+        .surface
+        .is_file()
+        .then(|| {
+            lock_restart_time_dir(
+                &restart_time_dir(&run.static_run.restart_dir, run.date),
+                false,
+            )
+        })
+        .transpose()?;
     let files = if high_resolution.enabled {
         write_single_point_hyperspectral_constant_restarts(&run)?
     } else {
@@ -282,9 +293,7 @@ fn run_namelist(
                 leaf_optics: high_resolution.leaf_optics.as_deref(),
                 water_optics: high_resolution.water_optics.as_deref(),
                 radiation: high_resolution.radiation.as_deref(),
-                urban_albedo: high_resolution.urban_albedo.as_deref().context(
-                    "HYPERSPECTRAL cold start needs --highres-urban-albedo because upstream mkinidata always reads DEF_HighResUrban_albedo",
-                )?,
+                urban_albedo: urban_albedo.expect("validated when hyperspectral is enabled"),
             },
         )?
     } else {
@@ -312,7 +321,6 @@ fn run_namelist(
         wrote(&path);
     }
     // 任一 family 打开（`mt_any_enabled`）：时间重启带空材料事务（mkinidata 不注册材料）。
-    let document = parse(&std::fs::read_to_string(&run.namelist)?)?;
     if colm_namelist::material::any_enabled(&document)? {
         colm_init::write_empty_land_material_transaction(
             &time.common.block,
@@ -472,6 +480,10 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
                 "spatial LCT case needs --land-cover igbp or usgs because a landpatch block stores only its selected class table",
             )?;
             ensure_land_classes_fit(&run, land_cover)?;
+            let _time_dir_lock = lock_restart_time_dir(
+                &restart_time_dir(&run.restart, run.date),
+                rank.is_some_and(|r| r.size() > 1),
+            )?;
             for block in &blocks {
                 write_spatial_lct_namelist_block(
                     &run,
@@ -480,8 +492,29 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
                     data_assimilation_ensembles,
                 )?;
             }
+            if is_root {
+                let path = colm_init::write_shared_constant_restart(
+                    &run.restart,
+                    &run.case_name,
+                    run.land_cover_year,
+                    run.tuning,
+                )?;
+                wrote(&path);
+            }
+            if grid_river && is_root {
+                let path = write_gridriver_namelist_restart(namelist, &run)?;
+                wrote(&path);
+            }
+            if catch_lateral && is_root {
+                let path = write_catch_lateral_namelist_restart(namelist, &run)?;
+                wrote(&path);
+            }
         }
         SpatialSubgrid::Pft | SpatialSubgrid::Pc => {
+            let _time_dir_lock = lock_restart_time_dir(
+                &restart_time_dir(&run.restart, run.date),
+                rank.is_some_and(|r| r.size() > 1),
+            )?;
             for block in &blocks {
                 write_spatial_pft_namelist_block(
                     namelist,
@@ -492,6 +525,23 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
                     crop,
                 )?;
             }
+            if is_root {
+                let path = colm_init::write_shared_constant_restart(
+                    &run.restart,
+                    &run.case_name,
+                    run.land_cover_year,
+                    run.tuning,
+                )?;
+                wrote(&path);
+            }
+            if grid_river && is_root {
+                let path = write_gridriver_namelist_restart(namelist, &run)?;
+                wrote(&path);
+            }
+            if catch_lateral && is_root {
+                let path = write_catch_lateral_namelist_restart(namelist, &run)?;
+                wrote(&path);
+            }
         }
         SpatialSubgrid::Urban => {
             let land_cover = land_cover.unwrap_or(LandCoverScheme::Igbp);
@@ -500,6 +550,10 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
                 "spatial urban cold starts always use the IGBP parent land-cover table"
             );
             ensure_land_classes_fit(&run, land_cover)?;
+            let _time_dir_lock = lock_restart_time_dir(
+                &restart_time_dir(&run.restart, run.date),
+                rank.is_some_and(|r| r.size() > 1),
+            )?;
             for block in &blocks {
                 write_spatial_urban_namelist_block(
                     &run,
@@ -508,24 +562,24 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
                     data_assimilation_ensembles,
                 )?;
             }
+            if is_root {
+                let path = colm_init::write_shared_constant_restart(
+                    &run.restart,
+                    &run.case_name,
+                    run.land_cover_year,
+                    run.tuning,
+                )?;
+                wrote(&path);
+            }
+            if grid_river && is_root {
+                let path = write_gridriver_namelist_restart(namelist, &run)?;
+                wrote(&path);
+            }
+            if catch_lateral && is_root {
+                let path = write_catch_lateral_namelist_restart(namelist, &run)?;
+                wrote(&path);
+            }
         }
-    }
-    if is_root {
-        let path = colm_init::write_shared_constant_restart(
-            &run.restart,
-            &run.case_name,
-            run.land_cover_year,
-            run.tuning,
-        )?;
-        wrote(&path);
-    }
-    if grid_river && is_root {
-        let path = write_gridriver_namelist_restart(namelist, &run)?;
-        wrote(&path);
-    }
-    if catch_lateral && is_root {
-        let path = write_catch_lateral_namelist_restart(namelist, &run)?;
-        wrote(&path);
     }
     Ok(())
 }
@@ -1395,6 +1449,10 @@ fn run_spatial_lct(mut args: impl Iterator<Item = String>) -> Result<()> {
             "spatial-lct hyperspectral cold time is unavailable: upstream has no supported LCT class-to-spectral-optics mapping; Rust refuses to write an unverified restart"
         );
     }
+    let _time_dir_lock = cold_time
+        .filter(|_| landdata.is_dir())
+        .map(|date| lock_restart_time_dir(&restart_time_dir(&restart, date), false))
+        .transpose()?;
     let files = write_spatial_lct_constant_restart(config)?;
     wrote(&files.constants);
     wrote(&files.block);
@@ -1508,6 +1566,10 @@ fn run_spatial_pft(mut args: impl Iterator<Item = String>) -> Result<()> {
         .then(|| SnicarInitialization::from_document(&document))
         .transpose()?
         .flatten();
+    let _time_dir_lock = cold_time
+        .filter(|_| landdata.is_dir())
+        .map(|date| lock_restart_time_dir(&restart_time_dir(&restart, date), false))
+        .transpose()?;
     let static_config = SpatialPftStaticConfig::new(
         &namelist,
         &landdata,
@@ -2601,26 +2663,61 @@ mod checkpoint_lock_tests {
     use super::*;
 
     #[test]
-    fn ensure_checkpoint_lock_files_initializes_time_dirs_and_skips_const() {
+    fn lock_restart_time_dir_locks_before_write_for_single_and_multi_rank() {
         let root = std::env::temp_dir().join(format!("colm-init-lock-init-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let const_dir = root.join("restart/const");
-        let time_dir = root.join("restart/2008-001-00000");
-        std::fs::create_dir_all(&const_dir).unwrap();
-        std::fs::create_dir_all(&time_dir).unwrap();
-        let const_file = const_dir.join("case_restart_const_lc2005.nc");
-        let time_file = time_dir.join("case_restart_2008-001-00000_lc2005.nc");
-        std::fs::write(&const_file, b"").unwrap();
-        std::fs::write(&time_file, b"").unwrap();
+        let date = RestartDate {
+            year: 2008,
+            julian_day: 1,
+            seconds: 0,
+        };
+        let time_dir = restart_time_dir(&root.join("restart"), date);
+        assert_eq!(time_dir, root.join("restart/2008-001-00000"));
+        let lock_file = time_dir.join(colm_case::file_lock::CDR_PUBLISH_LOCK_FILE);
 
-        ensure_checkpoint_lock_files_for_paths(&[const_file, time_file]).unwrap();
+        // Single-process acquires LOCK_EX before writing, blocking concurrent readers/writers.
+        let single_guard = lock_restart_time_dir(&time_dir, false).unwrap();
+        assert!(lock_file.is_file());
+        let blocked = colm_case::file_lock::exclusive_timeout_shared_readable(
+            &lock_file,
+            std::time::Duration::from_millis(40),
+        )
+        .unwrap_err();
+        assert_eq!(
+            blocked.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        drop(single_guard);
 
-        assert!(!const_dir
-            .join(colm_case::file_lock::CDR_PUBLISH_LOCK_FILE)
-            .exists());
-        assert!(time_dir
-            .join(colm_case::file_lock::CDR_PUBLISH_LOCK_FILE)
-            .is_file());
+        // Multi-process ranks share LOCK_SH concurrently without serializing each other,
+        // while blocking concurrent exclusive writers until released.
+        let r0 = lock_restart_time_dir(&time_dir, true).unwrap();
+        let r1 = lock_restart_time_dir(&time_dir, true).unwrap();
+        let blocked_mp = colm_case::file_lock::exclusive_timeout_shared_readable(
+            &lock_file,
+            std::time::Duration::from_millis(40),
+        )
+        .unwrap_err();
+        assert_eq!(
+            blocked_mp.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        drop(r0);
+        drop(r1);
+        let after = colm_case::file_lock::exclusive_timeout_shared_readable(
+            &lock_file,
+            std::time::Duration::from_millis(40),
+        )
+        .unwrap();
+        drop(after);
+
+        // Pre-existing unsafe lock path is rejected BEFORE writing restarts.
+        let bad_dir = restart_time_dir(&root.join("bad_restart"), date);
+        std::fs::create_dir_all(bad_dir.join(colm_case::file_lock::CDR_PUBLISH_LOCK_FILE)).unwrap();
+        assert!(
+            format!("{:#}", lock_restart_time_dir(&bad_dir, false).unwrap_err())
+                .contains("unsafe checkpoint lock path")
+        );
 
         std::fs::remove_dir_all(&root).unwrap();
     }
