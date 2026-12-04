@@ -46820,3 +46820,26 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 - `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
 - `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。
+
+---
+
+### 第十三轮复审 1 项 P1 根治与 1 项历史噪音说明（彻底删除 `EROFS` 无锁回退路径、全链路写出预初始化 `.cdr-publish.lock`）
+
+1. **彻底清零无锁绕过路径，`CheckpointReadGuard` 改为非空内核锁句柄**（[file_lock.rs](crates/colm-case/src/file_lock.rs)、[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[mkinidata-rs.rs](crates/colm-init/src/bin/mkinidata-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：
+   - 原先仅剩的 `EROFS` 无锁回退在“RO bind-mount + RW 同源挂载”或“NFS 混合 RO/RW 导出”且目录缺失 `.cdr-publish.lock` 时仍存在理论无锁窗口；同时中间未发布提交 `7085702f` 的目录 fd 锁因已在第十二轮回退、无任何发布版本依赖，保持不叠加双锁（wontfix）。
+   - `CheckpointReadGuard._lock` 收紧为非空 `std::fs::File`：删除 `is_rofs_io_err` 与全部 `CheckpointReadGuard { _lock: None }` 分支，`prepare_restart_dir_for_read` 在缺失目录直接快速失败，在任意只读目录/只读挂载（含 `EROFS`/`0o555`/`0o575`）且 `.cdr-publish.lock` 缺失时均无条件拒绝无锁绕过；`write_evolved_restart` 归一化空父路径为 `.`，消除裸文件名跳过读锁的缝隙。
+   - 在 `colm_case::file_lock` 公开 `CDR_PUBLISH_LOCK_FILE` 与 `ensure_checkpoint_lock_file`（`0o644` 受 umask 约束，拒绝符号链接与目录冲突），并在 `mkinidata-rs`（跳过 `restart/const`）与 `colm-rs` 全部非 CDR 周期/终态写出路径（空间陆面/河湖与单点重启目录，避开 `.cdr-stage-*` 暂存目录）预先初始化 `.cdr-publish.lock`，确保全套 Rust 产出的重启目录在 `0o555` 与只读挂载下直接持真 `LOCK_SH` 正常续跑。
+
+**第十三轮全量实测验证（全部通过，0 警告 / 0 失败）**：
+- `cargo fmt --all --check` & `(cd gui/src-tauri && cargo fmt --all --check)`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 错误、0 工作区警告。
+- `cargo test -p colm-case -p colm-init -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-case` lib：`90 passed; 0 failed`（含 `ensure_checkpoint_lock_file_creates_shared_readable_lock_and_rejects_symlinks`）。
+  - `colm-init` lib：`217 passed; 0 failed; 9 ignored`；`mkinidata-rs` bin：`24 passed; 0 failed`（含 `ensure_checkpoint_lock_files_initializes_time_dirs_and_skips_const`）；`native_binary`：`1 passed; 0 failed; 1 ignored`；`native_pipeline`：`0 passed; 0 failed; 8 ignored`。
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`；集成测试 `drift_co2` `1 passed`、`drift_landcover` `1 passed`。
+  - `colm-model` lib：`62 passed; 0 failed`。
+  - `colm-runtime` lib：`296 passed; 0 failed; 2 ignored`；`colm-rs` bin：`19 passed; 0 failed`（含更新后覆盖 `0o555`/`0o575`/缺失目录/预初始化 `.cdr-publish.lock` 后只读持真 `LOCK_SH` 的 `cdr_publish_lock_file_enforces_nfs_safe_locking_and_rejects_lockless_bypass_on_rw_fs`）。
+  - `colm-cli`：`930 passed; 0 failed; 1 ignored` + `engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。

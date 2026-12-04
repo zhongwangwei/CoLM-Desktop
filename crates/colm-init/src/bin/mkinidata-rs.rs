@@ -49,6 +49,7 @@ fn main() -> Result<()> {
         ensure_single_process_subcommand(launcher, "the explicit single-point form")?;
         run_explicit(first, args)?;
     }
+    ensure_checkpoint_lock_files()?;
     report_written();
     // Match the marker expected from upstream MKINIDATA.F90 by the stage runner.
     println!("CoLM Initialization Execution Completed");
@@ -74,6 +75,28 @@ fn wrote(path: impl AsRef<Path>) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(path.as_ref().to_path_buf());
+}
+
+fn ensure_checkpoint_lock_files_for_paths(paths: &[PathBuf]) -> Result<()> {
+    let dirs: std::collections::BTreeSet<PathBuf> = paths
+        .iter()
+        .filter_map(|p| p.parent())
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .filter(|dir| dir.file_name() != Some(std::ffi::OsStr::new("const")))
+        .map(Path::to_path_buf)
+        .collect();
+    for dir in dirs {
+        colm_case::file_lock::ensure_checkpoint_lock_file(&dir)?;
+    }
+    Ok(())
+}
+
+fn ensure_checkpoint_lock_files() -> Result<()> {
+    let paths: Vec<PathBuf> = WRITTEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    ensure_checkpoint_lock_files_for_paths(&paths)
 }
 
 /// `wrote 20 file(s) under <restart>: const (12), 2003-032-00000 (8)`
@@ -2570,5 +2593,35 @@ mod lct_hyperspectral_tests {
         assert!(error
             .to_string()
             .contains("class-to-spectral-optics mapping"));
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_lock_tests {
+    use super::*;
+
+    #[test]
+    fn ensure_checkpoint_lock_files_initializes_time_dirs_and_skips_const() {
+        let root = std::env::temp_dir().join(format!("colm-init-lock-init-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let const_dir = root.join("restart/const");
+        let time_dir = root.join("restart/2008-001-00000");
+        std::fs::create_dir_all(&const_dir).unwrap();
+        std::fs::create_dir_all(&time_dir).unwrap();
+        let const_file = const_dir.join("case_restart_const_lc2005.nc");
+        let time_file = time_dir.join("case_restart_2008-001-00000_lc2005.nc");
+        std::fs::write(&const_file, b"").unwrap();
+        std::fs::write(&time_file, b"").unwrap();
+
+        ensure_checkpoint_lock_files_for_paths(&[const_file, time_file]).unwrap();
+
+        assert!(!const_dir
+            .join(colm_case::file_lock::CDR_PUBLISH_LOCK_FILE)
+            .exists());
+        assert!(time_dir
+            .join(colm_case::file_lock::CDR_PUBLISH_LOCK_FILE)
+            .is_file());
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

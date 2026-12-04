@@ -2937,7 +2937,7 @@ fn run_spatial_segment(
                         let _ = std::fs::remove_dir(&staged_root);
                         stage.disarm();
                     } else {
-                        write_block_restarts(
+                        let written = write_block_restarts(
                             &topology.blocks,
                             &block_files,
                             &block_identities,
@@ -2953,6 +2953,7 @@ fn run_spatial_segment(
                             empty_land_material,
                             cdr_ckpt_pair,
                         )?;
+                        let mut river_written = None;
                         if let Some(river) = river {
                             if write_river_restart {
                                 let label = date_label(normalized_day_end(step.clock.end_time));
@@ -2985,6 +2986,7 @@ fn run_spatial_segment(
                                         rest_compression,
                                     )?;
                                 }
+                                river_written = Some(path);
                             }
                         }
                         if let Some(lateral) = lateral {
@@ -2999,6 +3001,12 @@ fn run_spatial_segment(
                                 rest_compression,
                             )?;
                         }
+                        ensure_checkpoint_lock_for_written_files(
+                            written
+                                .iter()
+                                .map(PathBuf::as_path)
+                                .chain(river_written.as_deref()),
+                        )?;
                     }
                 }
             }
@@ -3216,6 +3224,7 @@ fn run_spatial_segment(
                 rest_compression,
             )?;
         }
+        let mut river_written = None;
         if let (Some(river), SegmentEnd::Run, true) =
             (runtime.river(), segment.end, write_river_restart)
         {
@@ -3242,7 +3251,14 @@ fn run_spatial_segment(
             if let Some(sediment) = river.sediment.as_ref() {
                 sediment.write_restart(&path, &river.network, rest_compression)?;
             }
+            river_written = Some(path);
         }
+        ensure_checkpoint_lock_for_written_files(
+            written
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(river_written.as_deref()),
+        )?;
         written
     };
     // 逐个列出全部块的重启路径会占满一行，只报个数与目录。多进程时只让 root 打，
@@ -6149,6 +6165,7 @@ fn write_single_point_checkpoint(
             sidecar_materials(templates, states)?.as_ref(),
             end_time,
         )?;
+        ensure_checkpoint_lock_for_written_files([restart_out])?;
     }
     Ok(())
 }
@@ -6740,7 +6757,7 @@ fn verify_staged_cdr_checkpoint(
 
 const CDR_PUBLISH_TXN_FILE: &str = ".cdr-publish-txn.json";
 const CDR_PUBLISH_TXN_TMP: &str = ".cdr-publish-txn.tmp";
-const CDR_PUBLISH_LOCK_FILE: &str = ".cdr-publish.lock";
+const CDR_PUBLISH_LOCK_FILE: &str = colm_case::file_lock::CDR_PUBLISH_LOCK_FILE;
 const CDR_PUBLISH_MIRROR_PREFIX: &str = ".cdr-mirror-";
 const CDR_LEGACY_BACKUP_PREFIX: &str = ".cdr-backup-";
 const CDR_RESTORE_TMP_PREFIX: &str = ".cdr-restore-tmp-";
@@ -6754,7 +6771,7 @@ struct CdrPublishTxn {
 }
 
 struct CheckpointReadGuard {
-    _lock: Option<std::fs::File>,
+    _lock: std::fs::File,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -6906,17 +6923,6 @@ fn is_read_only_io_err(err: &anyhow::Error) -> bool {
     })
 }
 
-fn is_rofs_io_err(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| {
-        cause
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|io_err| {
-                io_err.kind() == std::io::ErrorKind::ReadOnlyFilesystem
-                    || matches!(io_err.raw_os_error(), Some(30))
-            })
-    })
-}
-
 fn is_lock_timeout_err(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         cause
@@ -6973,9 +6979,11 @@ fn dir_needs_checkpoint_recovery_or_sweep(dir: &Path) -> Result<bool> {
 }
 
 fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
-    if !dir.is_dir() {
-        return Ok(CheckpointReadGuard { _lock: None });
-    }
+    ensure!(
+        dir.is_dir(),
+        "restart directory {} does not exist; run mksrfdata and mkinidata for this case first",
+        dir.display()
+    );
     let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
     for _ in 0..64 {
         if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
@@ -6988,9 +6996,7 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
         match colm_case::file_lock::shared_readable(&lock_path) {
             Ok(sh_lock) => {
                 if !dir_needs_checkpoint_recovery_or_sweep(dir)? {
-                    return Ok(CheckpointReadGuard {
-                        _lock: Some(sh_lock),
-                    });
+                    return Ok(CheckpointReadGuard { _lock: sh_lock });
                 }
                 drop(sh_lock);
                 match try_acquire_checkpoint_publish_lock(
@@ -7024,9 +7030,7 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
                                             format!("cannot lock {}", lock_path.display())
                                         })?;
                                     verify_clean_readonly_restart_dir(dir)?;
-                                    return Ok(CheckpointReadGuard {
-                                        _lock: Some(sh_lock),
-                                    });
+                                    return Ok(CheckpointReadGuard { _lock: sh_lock });
                                 }
                                 return Err(wrapped);
                             }
@@ -7052,33 +7056,16 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
                     let sh_lock = colm_case::file_lock::shared_readonly(&lock_path)
                         .with_context(|| format!("cannot lock {}", lock_path.display()))?;
                     verify_clean_readonly_restart_dir(dir)?;
-                    return Ok(CheckpointReadGuard {
-                        _lock: Some(sh_lock),
-                    });
+                    return Ok(CheckpointReadGuard { _lock: sh_lock });
                 }
                 Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
-                    ensure!(
-                        is_rofs_io_err(&err),
-                        "cannot acquire checkpoint lock {} and directory {} is not on a read-only filesystem; refusing to bypass publish lock (pre-create readable {} or mount read-only)",
+                    bail!(
+                        "cannot acquire checkpoint lock {}: restart directory {} is read-only and {} is missing; refusing to bypass publish lock (pre-create readable {} while writable before mounting or marking read-only)",
                         lock_path.display(),
                         dir.display(),
-                        CDR_PUBLISH_LOCK_FILE
+                        CDR_PUBLISH_LOCK_FILE,
+                        CDR_PUBLISH_LOCK_FILE,
                     );
-                    verify_clean_readonly_restart_dir(dir)?;
-                    match std::fs::symlink_metadata(&lock_path) {
-                        Err(recheck) if recheck.kind() == std::io::ErrorKind::NotFound => {
-                            return Ok(CheckpointReadGuard { _lock: None });
-                        }
-                        Ok(_) => {
-                            std::thread::yield_now();
-                            continue;
-                        }
-                        Err(recheck) => {
-                            return Err(recheck).with_context(|| {
-                                format!("cannot inspect checkpoint lock {}", lock_path.display())
-                            });
-                        }
-                    }
                 }
                 Err(meta_err) => {
                     return Err(meta_err).with_context(|| {
@@ -7093,6 +7080,26 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
         "restart directory {} kept changing during checkpoint recovery",
         dir.display()
     )
+}
+
+fn ensure_checkpoint_lock_for_written_files<'a>(
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> Result<()> {
+    let dirs: std::collections::BTreeSet<&Path> = paths
+        .into_iter()
+        .filter_map(|p| p.parent())
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+        })
+        .collect();
+    for dir in dirs {
+        colm_case::file_lock::ensure_checkpoint_lock_file(dir)?;
+    }
+    Ok(())
 }
 
 fn acquire_checkpoint_publish_lock(dir: &Path) -> Result<std::fs::File> {
@@ -8112,14 +8119,26 @@ fn write_evolved_restart(
         templates.len() == states.len() && templates.len() == snapshots.len(),
         "every written patch needs a template, a state, and a snapshot"
     );
-    let in_dir = restart_in.parent().filter(|p| !p.as_os_str().is_empty());
+    let in_dir = restart_in.parent().map(|p| {
+        if p.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            p
+        }
+    });
     let _input_guard = in_dir.map(prepare_restart_dir_for_read).transpose()?;
     let pft_in = colm_runtime::pft::pft_restart_path(restart_in)?;
     let needs_pft = templates.iter().any(|template| template.pft.is_some());
     let _pft_guard = if needs_pft || expected_identity.is_some_and(|id| id.pft.is_some()) {
         pft_in
             .parent()
-            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| {
+                if p.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    p
+                }
+            })
             .filter(|p| in_dir.is_none_or(|d| !same_dir_path(p, d)))
             .map(prepare_restart_dir_for_read)
             .transpose()?

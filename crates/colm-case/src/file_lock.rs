@@ -2,6 +2,8 @@
 use anyhow::{Context, Result};
 use std::path::Path;
 
+pub const CDR_PUBLISH_LOCK_FILE: &str = ".cdr-publish.lock";
+
 #[derive(Clone, Copy)]
 enum LockMode {
     Exclusive,
@@ -47,6 +49,22 @@ pub fn exclusive_timeout_shared_readable(
 /// umask) so read-only peers can open them for `shared_readonly`.
 pub fn shared_readable(path: &Path) -> Result<std::fs::File> {
     acquire(path, None, LockMode::Shared, false, 0o644)
+}
+
+/// Ensures `dir/.cdr-publish.lock` exists as a regular `0o644` (subject to umask) file
+/// so subsequent read-only mounts or `0o555` restart directories can acquire a real `LOCK_SH`.
+pub fn ensure_checkpoint_lock_file(dir: &Path) -> Result<()> {
+    let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
+    if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
+        anyhow::ensure!(
+            !meta.file_type().is_symlink() && !meta.is_dir(),
+            "refusing to create unsafe checkpoint lock path {}",
+            lock_path.display()
+        );
+    }
+    let _guard = shared_readable(&lock_path)
+        .with_context(|| format!("cannot initialize checkpoint lock {}", lock_path.display()))?;
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -386,5 +404,57 @@ mod tests {
         drop(r2);
 
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn ensure_checkpoint_lock_file_creates_shared_readable_lock_and_rejects_symlinks() {
+        let dir = std::env::temp_dir().join(format!("colm-ensure-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        ensure_checkpoint_lock_file(&dir).unwrap();
+        let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
+        assert!(lock_path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&lock_path).unwrap().permissions().mode();
+            assert_eq!(
+                mode & 0o022,
+                0,
+                "lock file must not be group/world writable: {mode:#o}"
+            );
+            assert_eq!(
+                mode & 0o600,
+                0o600,
+                "lock file must keep owner rw: {mode:#o}"
+            );
+        }
+        // Idempotent when already present.
+        ensure_checkpoint_lock_file(&dir).unwrap();
+
+        let dir_conflict = dir.join("dir_conflict");
+        std::fs::create_dir_all(dir_conflict.join(CDR_PUBLISH_LOCK_FILE)).unwrap();
+        let err = ensure_checkpoint_lock_file(&dir_conflict).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("unsafe checkpoint lock path"),
+            "got: {err:#}"
+        );
+
+        #[cfg(unix)]
+        {
+            let sym_dir = dir.join("sym_conflict");
+            std::fs::create_dir_all(&sym_dir).unwrap();
+            let target = sym_dir.join("target");
+            std::fs::write(&target, b"").unwrap();
+            std::os::unix::fs::symlink(&target, sym_dir.join(CDR_PUBLISH_LOCK_FILE)).unwrap();
+            let sym_err = ensure_checkpoint_lock_file(&sym_dir).unwrap_err();
+            assert!(
+                format!("{sym_err:#}").contains("unsafe checkpoint lock path"),
+                "got: {sym_err:#}"
+            );
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

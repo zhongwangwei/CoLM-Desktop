@@ -1340,19 +1340,19 @@ fn cdr_publish_lock_file_enforces_nfs_safe_locking_and_rejects_lockless_bypass_o
     );
     std::fs::set_permissions(&unred_lock, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-    // 4. `0o555` and `0o575` dirs WITHOUT `.cdr-publish.lock` on a writable filesystem MUST refuse
-    //    lockless read (`not on a read-only filesystem; refusing to bypass publish lock`).
+    // 4. `0o555` and `0o575` dirs WITHOUT `.cdr-publish.lock` unconditionally refuse lockless bypass
+    //    (`refusing to bypass publish lock`).
     for (label, mode) in [("ro_555_nolock", 0o555_u32), ("grp_575_nolock", 0o575_u32)] {
         let dir = tmp_dir.join(label);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(main_name), b"main").unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
         let err = match prepare_restart_dir_for_read(&dir) {
-            Ok(_) => panic!("{label}: must refuse lockless bypass on writable filesystem"),
+            Ok(_) => panic!("{label}: must refuse lockless bypass"),
             Err(err) => err,
         };
         assert!(
-            format!("{err:#}").contains("not on a read-only filesystem"),
+            format!("{err:#}").contains("refusing to bypass publish lock"),
             "{label}: got {err:#}"
         );
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1374,6 +1374,32 @@ fn cdr_publish_lock_file_enforces_nfs_safe_locking_and_rejects_lockless_bypass_o
         "got: {dirty_err:#}"
     );
     std::fs::set_permissions(&dirty_ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 6. Non-existent restart directory fails fast rather than returning a lockless guard.
+    let missing_dir = tmp_dir.join("does_not_exist");
+    let missing_err = match prepare_restart_dir_for_read(&missing_dir) {
+        Ok(_) => panic!("missing restart dir must fail"),
+        Err(err) => err,
+    };
+    assert!(
+        format!("{missing_err:#}").contains("does not exist; run mksrfdata and mkinidata"),
+        "got: {missing_err:#}"
+    );
+
+    // 7. Pre-initializing `.cdr-publish.lock` via `ensure_checkpoint_lock_file` lets subsequent
+    //    `0o555` read-only directories acquire a real `LOCK_SH` that blocks concurrent writers.
+    let pre_dir = tmp_dir.join("pre_initialized_ro");
+    std::fs::create_dir_all(&pre_dir).unwrap();
+    std::fs::write(pre_dir.join(main_name), b"main").unwrap();
+    colm_case::file_lock::ensure_checkpoint_lock_file(&pre_dir).unwrap();
+    std::fs::set_permissions(&pre_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let pre_guard = prepare_restart_dir_for_read(&pre_dir).unwrap();
+    std::fs::set_permissions(&pre_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let blocked =
+        try_acquire_checkpoint_publish_lock(&pre_dir, std::time::Duration::from_millis(40))
+            .unwrap_err();
+    assert!(is_lock_timeout_err(&blocked), "got: {blocked:#}");
+    drop(pre_guard);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
