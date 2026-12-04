@@ -6589,13 +6589,13 @@ fn verify_staged_cdr_checkpoint(
     Ok(())
 }
 
-const CDR_PUBLISH_TXN_FILE: &str = ".cdr-publish-txn.json";
-const CDR_PUBLISH_TXN_TMP: &str = ".cdr-publish-txn.tmp";
+const CDR_PUBLISH_TXN_FILE: &str = colm_case::file_lock::CDR_PUBLISH_TXN_FILE;
+const CDR_PUBLISH_TXN_TMP: &str = colm_case::file_lock::CDR_PUBLISH_TXN_TMP;
 const CDR_PUBLISH_LOCK_FILE: &str = colm_case::file_lock::CDR_PUBLISH_LOCK_FILE;
-const CDR_PUBLISH_MIRROR_PREFIX: &str = ".cdr-mirror-";
-const CDR_LEGACY_BACKUP_PREFIX: &str = ".cdr-backup-";
-const CDR_RESTORE_TMP_PREFIX: &str = ".cdr-restore-tmp-";
-const CDR_MIRROR_MARKER_FILE: &str = ".cdr-mirror-non-destructive";
+const CDR_PUBLISH_MIRROR_PREFIX: &str = colm_case::file_lock::CDR_PUBLISH_MIRROR_PREFIX;
+const CDR_LEGACY_BACKUP_PREFIX: &str = colm_case::file_lock::CDR_LEGACY_BACKUP_PREFIX;
+const CDR_RESTORE_TMP_PREFIX: &str = colm_case::file_lock::CDR_RESTORE_TMP_PREFIX;
+const CDR_MIRROR_MARKER_FILE: &str = colm_case::file_lock::CDR_MIRROR_MARKER_FILE;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CdrPublishTxn {
@@ -6945,19 +6945,19 @@ fn try_acquire_checkpoint_publish_lock(
         .with_context(|| format!("cannot acquire checkpoint lock {}", lock_path.display()))
 }
 
-fn validate_txn_single_name(label: &str, name: &str, reserved: &[&str]) -> Result<()> {
+fn validate_txn_backup_dir(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty() && !name.contains('/') && !name.contains('\\'),
-        "invalid checkpoint txn {label} {name:?}: must be a single path component"
+        "invalid checkpoint txn backup_dir {name:?}: must be a single path component"
     );
     let mut comps = Path::new(name).components();
     ensure!(
         matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none(),
-        "invalid checkpoint txn {label} {name:?}: path traversal is forbidden"
+        "invalid checkpoint txn backup_dir {name:?}: path traversal is forbidden"
     );
     ensure!(
-        !reserved.contains(&name) && !name.starts_with(CDR_RESTORE_TMP_PREFIX),
-        "invalid checkpoint txn {label} {name:?}: reserved metadata filename"
+        name.starts_with(CDR_PUBLISH_MIRROR_PREFIX),
+        "invalid checkpoint txn backup_dir {name:?}: unexpected prefix"
     );
     Ok(())
 }
@@ -7023,24 +7023,12 @@ fn recover_incomplete_checkpoint_publish_locked(dir: &Path) -> Result<bool> {
                 .with_context(|| format!("cannot read checkpoint txn {}", txn_path.display()))?,
         )
         .with_context(|| format!("invalid checkpoint txn JSON {}", txn_path.display()))?;
-        validate_txn_single_name("backup_dir", &txn.backup_dir, &[])?;
-        ensure!(
-            txn.backup_dir.starts_with(CDR_PUBLISH_MIRROR_PREFIX),
-            "invalid checkpoint txn backup_dir {:?}: unexpected prefix",
-            txn.backup_dir
-        );
-        let reserved = [
-            CDR_PUBLISH_TXN_FILE,
-            CDR_PUBLISH_TXN_TMP,
-            CDR_PUBLISH_LOCK_FILE,
-            CDR_MIRROR_MARKER_FILE,
-            txn.backup_dir.as_str(),
-        ];
+        validate_txn_backup_dir(&txn.backup_dir)?;
         for name in &txn.backed_up_files {
-            validate_txn_single_name("backed_up_file", name, &reserved)?;
+            colm_case::file_lock::validate_checkpoint_output_name("backed_up_file", name)?;
         }
         for name in &txn.published_files {
-            validate_txn_single_name("published_file", name, &reserved)?;
+            colm_case::file_lock::validate_checkpoint_output_name("published_file", name)?;
         }
         let bak_root = dir.join(&txn.backup_dir);
         if !txn.backed_up_files.is_empty() {
@@ -7226,11 +7214,12 @@ fn publish_staged_checkpoint_dir(
 
     let mut ordered_names = Vec::with_capacity(ordered.len());
     for (_, name) in &ordered {
-        ordered_names.push(
-            name.to_str()
-                .context("checkpoint filename is not valid UTF-8")?
-                .to_owned(),
-        );
+        let name = name
+            .to_str()
+            .context("checkpoint filename is not valid UTF-8")?
+            .to_owned();
+        colm_case::file_lock::validate_checkpoint_output_name("published_file", &name)?;
+        ordered_names.push(name);
     }
 
     let mut backup_names = std::collections::BTreeSet::new();
@@ -7238,12 +7227,12 @@ fn publish_staged_checkpoint_dir(
         backup_names.insert(name.clone());
     }
     for stale in remove_stale_in_final {
-        backup_names.insert(
-            stale
-                .to_str()
-                .context("stale checkpoint filename is not valid UTF-8")?
-                .to_owned(),
-        );
+        let stale_name = stale
+            .to_str()
+            .context("stale checkpoint filename is not valid UTF-8")?
+            .to_owned();
+        colm_case::file_lock::validate_checkpoint_output_name("stale_file", &stale_name)?;
+        backup_names.insert(stale_name);
     }
 
     // Phase A (non-destructive mirror): mirror every pre-existing target via hardlink/copy

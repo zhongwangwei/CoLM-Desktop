@@ -1643,3 +1643,71 @@ fn cdr_write_evolved_restart_locks_input_and_rejects_replaced_main_or_pft_genera
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn cdr_publish_staged_checkpoint_rejects_reserved_metadata_output_and_stale_names() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("colm_rs_reserved_names_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let final_dir = tmp_dir.join("final");
+    std::fs::create_dir_all(&final_dir).unwrap();
+    let existing = final_dir.join("existing_restart.nc");
+    std::fs::write(&existing, b"keep-me").unwrap();
+
+    for (idx, bad_name) in [
+        ".cdr-restore-tmp-case_restart.nc",
+        CDR_PUBLISH_TXN_TMP,
+        CDR_PUBLISH_TXN_FILE,
+        CDR_PUBLISH_LOCK_FILE,
+        ".cdr-backup-case.nc",
+        ".cdr-mirror-case.nc",
+        ".cdr-stage-case.nc",
+        colm_case::file_lock::CDR_MIRROR_MARKER_FILE,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let stage_bad = tmp_dir.join(format!("stage_bad_{idx}"));
+        std::fs::create_dir_all(&stage_bad).unwrap();
+        let staged_file = stage_bad.join(bad_name);
+        std::fs::write(&staged_file, b"bad").unwrap();
+        let err =
+            publish_staged_checkpoint_dir(&stage_bad, &final_dir, &[staged_file], &[]).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("reserved checkpoint metadata"),
+            "{bad_name}: got {err:#}"
+        );
+        assert!(
+            !final_dir.join(CDR_PUBLISH_TXN_FILE).exists(),
+            "{bad_name}: failed validation must not leave txn file"
+        );
+    }
+
+    // Valid staged file with a reserved name passed in `remove_stale_in_final` must also fail
+    // BEFORE backing up or modifying `final_dir`.
+    let stage_stale = tmp_dir.join("stage_stale");
+    std::fs::create_dir_all(&stage_stale).unwrap();
+    let valid_main = stage_stale.join("case_restart.nc");
+    std::fs::write(&valid_main, b"good").unwrap();
+    for bad_stale in [
+        ".cdr-restore-tmp-old",
+        CDR_PUBLISH_LOCK_FILE,
+        ".cdr-backup-old",
+    ] {
+        let stale_err = publish_staged_checkpoint_dir(
+            &stage_stale,
+            &final_dir,
+            std::slice::from_ref(&valid_main),
+            &[std::ffi::OsString::from(bad_stale)],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{stale_err:#}").contains("reserved checkpoint metadata"),
+            "{bad_stale}: got {stale_err:#}"
+        );
+        assert!(!final_dir.join("case_restart.nc").exists());
+    }
+
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep-me");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

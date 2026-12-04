@@ -83,11 +83,118 @@ fn restart_time_dir(restart_root: &Path, date: RestartDate) -> PathBuf {
     ))
 }
 
-fn lock_restart_time_dir(dir: &Path, multi_process: bool) -> Result<std::fs::File> {
-    if multi_process {
-        colm_case::file_lock::lock_checkpoint_dir_shared(dir)
-    } else {
-        colm_case::file_lock::lock_checkpoint_dir_exclusive(dir)
+fn lock_clean_restart_time_dir_exclusive(dir: &Path) -> Result<std::fs::File> {
+    let lock = colm_case::file_lock::lock_checkpoint_dir_exclusive(dir)?;
+    colm_case::file_lock::ensure_clean_checkpoint_dir_for_init(dir)?;
+    Ok(lock)
+}
+
+struct StagedInitDir(Option<PathBuf>);
+
+impl StagedInitDir {
+    fn new(final_restart: &Path, rank: RankInfo) -> Result<Self> {
+        static STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        std::fs::create_dir_all(final_restart)
+            .with_context(|| format!("cannot create {}", final_restart.display()))?;
+        let nanos = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .map_or(0_u128, |d| d.as_nanos());
+        let seq = STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = final_restart.join(format!(
+            ".mkinidata-stage-r{}-{}-{nanos:016x}-{seq}",
+            rank.rank(),
+            std::process::id(),
+        ));
+        std::fs::create_dir_all(&root)
+            .with_context(|| format!("cannot create init staging {}", root.display()))?;
+        Ok(Self(Some(root)))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_deref().expect("init stage still active")
+    }
+}
+
+impl Drop for StagedInitDir {
+    fn drop(&mut self) {
+        if let Some(root) = self.0.take() {
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+}
+
+fn collect_staged_init_files(dir: &Path) -> Result<Vec<(PathBuf, std::ffi::OsString)>> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)
+        .with_context(|| format!("cannot read init staging directory {}", dir.display()))?
+    {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_file() {
+            let name = entry.file_name();
+            let name_str = name
+                .to_str()
+                .context("staged init filename is not valid UTF-8")?;
+            colm_case::file_lock::validate_checkpoint_output_name("init_restart_file", name_str)?;
+            files.push((path, name));
+        }
+    }
+    Ok(files)
+}
+
+fn rename_staged_files_into(
+    files: &[(PathBuf, std::ffi::OsString)],
+    dest_dir: &Path,
+) -> Result<()> {
+    for (src, name) in files {
+        let dst = dest_dir.join(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&dst) {
+            ensure!(
+                !meta.file_type().is_symlink() && !meta.is_dir(),
+                "refusing to overwrite unsafe init restart target {}",
+                dst.display()
+            );
+        }
+        std::fs::rename(src, &dst)
+            .with_context(|| format!("cannot publish {} -> {}", src.display(), dst.display()))?;
+    }
+    Ok(())
+}
+
+fn publish_staged_init_restart_dir(
+    stage_root: &Path,
+    final_restart: &Path,
+    date: RestartDate,
+) -> Result<()> {
+    let time_label = format!(
+        "{:04}-{:03}-{:05}",
+        date.year, date.julian_day, date.seconds
+    );
+    let const_files = collect_staged_init_files(&stage_root.join("const"))?;
+    let time_files = collect_staged_init_files(&stage_root.join(&time_label))?;
+    let final_time = restart_time_dir(final_restart, date);
+    let _lock = lock_clean_restart_time_dir_exclusive(&final_time)?;
+    if !const_files.is_empty() {
+        let final_const = final_restart.join("const");
+        std::fs::create_dir_all(&final_const)
+            .with_context(|| format!("cannot create {}", final_const.display()))?;
+        rename_staged_files_into(&const_files, &final_const)?;
+    }
+    rename_staged_files_into(&time_files, &final_time)?;
+    Ok(())
+}
+
+fn remap_written_paths(stage_root: &Path, final_restart: &Path) {
+    let mut written = WRITTEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for path in written.iter_mut() {
+        if let Ok(rel) = path.strip_prefix(stage_root) {
+            *path = final_restart.join(rel);
+        }
     }
 }
 
@@ -275,10 +382,10 @@ fn run_namelist(
         .surface
         .is_file()
         .then(|| {
-            lock_restart_time_dir(
-                &restart_time_dir(&run.static_run.restart_dir, run.date),
-                false,
-            )
+            lock_clean_restart_time_dir_exclusive(&restart_time_dir(
+                &run.static_run.restart_dir,
+                run.date,
+            ))
         })
         .transpose()?;
     let files = if high_resolution.enabled {
@@ -474,112 +581,101 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
         None => blocks,
     };
     let is_root = rank.is_none_or(|rank| rank.is_root());
-    match run.subgrid {
+    let land_cover = match run.subgrid {
         SpatialSubgrid::Lct => {
-            let land_cover = land_cover.context(
+            let lc = land_cover.context(
                 "spatial LCT case needs --land-cover igbp or usgs because a landpatch block stores only its selected class table",
             )?;
-            ensure_land_classes_fit(&run, land_cover)?;
-            let _time_dir_lock = lock_restart_time_dir(
-                &restart_time_dir(&run.restart, run.date),
-                rank.is_some_and(|r| r.size() > 1),
-            )?;
-            for block in &blocks {
-                write_spatial_lct_namelist_block(
-                    &run,
-                    land_cover,
-                    block,
-                    data_assimilation_ensembles,
-                )?;
-            }
-            if is_root {
-                let path = colm_init::write_shared_constant_restart(
-                    &run.restart,
-                    &run.case_name,
-                    run.land_cover_year,
-                    run.tuning,
-                )?;
-                wrote(&path);
-            }
-            if grid_river && is_root {
-                let path = write_gridriver_namelist_restart(namelist, &run)?;
-                wrote(&path);
-            }
-            if catch_lateral && is_root {
-                let path = write_catch_lateral_namelist_restart(namelist, &run)?;
-                wrote(&path);
-            }
-        }
-        SpatialSubgrid::Pft | SpatialSubgrid::Pc => {
-            let _time_dir_lock = lock_restart_time_dir(
-                &restart_time_dir(&run.restart, run.date),
-                rank.is_some_and(|r| r.size() > 1),
-            )?;
-            for block in &blocks {
-                write_spatial_pft_namelist_block(
-                    namelist,
-                    &run,
-                    block,
-                    high_resolution,
-                    data_assimilation_ensembles,
-                    crop,
-                )?;
-            }
-            if is_root {
-                let path = colm_init::write_shared_constant_restart(
-                    &run.restart,
-                    &run.case_name,
-                    run.land_cover_year,
-                    run.tuning,
-                )?;
-                wrote(&path);
-            }
-            if grid_river && is_root {
-                let path = write_gridriver_namelist_restart(namelist, &run)?;
-                wrote(&path);
-            }
-            if catch_lateral && is_root {
-                let path = write_catch_lateral_namelist_restart(namelist, &run)?;
-                wrote(&path);
-            }
+            ensure_land_classes_fit(&run, lc)?;
+            Some(lc)
         }
         SpatialSubgrid::Urban => {
-            let land_cover = land_cover.unwrap_or(LandCoverScheme::Igbp);
+            let lc = land_cover.unwrap_or(LandCoverScheme::Igbp);
             ensure!(
-                land_cover == LandCoverScheme::Igbp,
+                lc == LandCoverScheme::Igbp,
                 "spatial urban cold starts always use the IGBP parent land-cover table"
             );
-            ensure_land_classes_fit(&run, land_cover)?;
-            let _time_dir_lock = lock_restart_time_dir(
-                &restart_time_dir(&run.restart, run.date),
-                rank.is_some_and(|r| r.size() > 1),
-            )?;
-            for block in &blocks {
-                write_spatial_urban_namelist_block(
-                    &run,
-                    run.urban.as_ref().expect("urban subgrid has controls"),
-                    block,
-                    data_assimilation_ensembles,
-                )?;
+            ensure_land_classes_fit(&run, lc)?;
+            Some(lc)
+        }
+        SpatialSubgrid::Pft | SpatialSubgrid::Pc => land_cover,
+    };
+    ensure!(
+        !(catch_lateral && rank.is_some_and(|r| r.size() > 1)),
+        "--catch-lateral does not support multi-process sharding; run single-process"
+    );
+
+    let write_outputs = |target_run: &SpatialNamelistRun| -> Result<()> {
+        match target_run.subgrid {
+            SpatialSubgrid::Lct => {
+                let lc = land_cover.expect("validated above for spatial LCT");
+                for block in &blocks {
+                    write_spatial_lct_namelist_block(
+                        target_run,
+                        lc,
+                        block,
+                        data_assimilation_ensembles,
+                    )?;
+                }
             }
-            if is_root {
-                let path = colm_init::write_shared_constant_restart(
-                    &run.restart,
-                    &run.case_name,
-                    run.land_cover_year,
-                    run.tuning,
-                )?;
-                wrote(&path);
+            SpatialSubgrid::Pft | SpatialSubgrid::Pc => {
+                for block in &blocks {
+                    write_spatial_pft_namelist_block(
+                        namelist,
+                        target_run,
+                        block,
+                        high_resolution,
+                        data_assimilation_ensembles,
+                        crop,
+                    )?;
+                }
             }
-            if grid_river && is_root {
-                let path = write_gridriver_namelist_restart(namelist, &run)?;
-                wrote(&path);
-            }
-            if catch_lateral && is_root {
-                let path = write_catch_lateral_namelist_restart(namelist, &run)?;
-                wrote(&path);
+            SpatialSubgrid::Urban => {
+                let urban = target_run
+                    .urban
+                    .as_ref()
+                    .expect("urban subgrid has controls");
+                for block in &blocks {
+                    write_spatial_urban_namelist_block(
+                        target_run,
+                        urban,
+                        block,
+                        data_assimilation_ensembles,
+                    )?;
+                }
             }
         }
+        if is_root {
+            let path = colm_init::write_shared_constant_restart(
+                &target_run.restart,
+                &target_run.case_name,
+                target_run.land_cover_year,
+                target_run.tuning,
+            )?;
+            wrote(&path);
+        }
+        if grid_river && is_root {
+            let path = write_gridriver_namelist_restart(namelist, target_run)?;
+            wrote(&path);
+        }
+        if catch_lateral && is_root {
+            let path = write_catch_lateral_namelist_restart(namelist, target_run)?;
+            wrote(&path);
+        }
+        Ok(())
+    };
+
+    if let Some(rank) = rank.filter(|r| r.size() > 1) {
+        let stage = StagedInitDir::new(&run.restart, rank)?;
+        let mut staged_run = run.clone();
+        staged_run.restart = stage.path().to_path_buf();
+        write_outputs(&staged_run)?;
+        publish_staged_init_restart_dir(stage.path(), &run.restart, run.date)?;
+        remap_written_paths(stage.path(), &run.restart);
+    } else {
+        let _time_dir_lock =
+            lock_clean_restart_time_dir_exclusive(&restart_time_dir(&run.restart, run.date))?;
+        write_outputs(&run)?;
     }
     Ok(())
 }
@@ -1451,7 +1547,7 @@ fn run_spatial_lct(mut args: impl Iterator<Item = String>) -> Result<()> {
     }
     let _time_dir_lock = cold_time
         .filter(|_| landdata.is_dir())
-        .map(|date| lock_restart_time_dir(&restart_time_dir(&restart, date), false))
+        .map(|date| lock_clean_restart_time_dir_exclusive(&restart_time_dir(&restart, date)))
         .transpose()?;
     let files = write_spatial_lct_constant_restart(config)?;
     wrote(&files.constants);
@@ -1568,7 +1664,7 @@ fn run_spatial_pft(mut args: impl Iterator<Item = String>) -> Result<()> {
         .flatten();
     let _time_dir_lock = cold_time
         .filter(|_| landdata.is_dir())
-        .map(|date| lock_restart_time_dir(&restart_time_dir(&restart, date), false))
+        .map(|date| lock_clean_restart_time_dir_exclusive(&restart_time_dir(&restart, date)))
         .transpose()?;
     let static_config = SpatialPftStaticConfig::new(
         &namelist,
@@ -2663,7 +2759,7 @@ mod checkpoint_lock_tests {
     use super::*;
 
     #[test]
-    fn lock_restart_time_dir_locks_before_write_for_single_and_multi_rank() {
+    fn lock_clean_restart_time_dir_exclusive_enforces_lock_ex_and_rejects_dirty_txns() {
         let root = std::env::temp_dir().join(format!("colm-init-lock-init-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let date = RestartDate {
@@ -2675,8 +2771,8 @@ mod checkpoint_lock_tests {
         assert_eq!(time_dir, root.join("restart/2008-001-00000"));
         let lock_file = time_dir.join(colm_case::file_lock::CDR_PUBLISH_LOCK_FILE);
 
-        // Single-process acquires LOCK_EX before writing, blocking concurrent readers/writers.
-        let single_guard = lock_restart_time_dir(&time_dir, false).unwrap();
+        // 1. Acquires LOCK_EX before writing, blocking concurrent readers/writers.
+        let single_guard = lock_clean_restart_time_dir_exclusive(&time_dir).unwrap();
         assert!(lock_file.is_file());
         let blocked = colm_case::file_lock::exclusive_timeout_shared_readable(
             &lock_file,
@@ -2689,34 +2785,138 @@ mod checkpoint_lock_tests {
         );
         drop(single_guard);
 
-        // Multi-process ranks share LOCK_SH concurrently without serializing each other,
-        // while blocking concurrent exclusive writers until released.
-        let r0 = lock_restart_time_dir(&time_dir, true).unwrap();
-        let r1 = lock_restart_time_dir(&time_dir, true).unwrap();
-        let blocked_mp = colm_case::file_lock::exclusive_timeout_shared_readable(
-            &lock_file,
-            std::time::Duration::from_millis(40),
-        )
-        .unwrap_err();
-        assert_eq!(
-            blocked_mp.downcast_ref::<std::io::Error>().unwrap().kind(),
-            std::io::ErrorKind::TimedOut
-        );
-        drop(r0);
-        drop(r1);
-        let after = colm_case::file_lock::exclusive_timeout_shared_readable(
-            &lock_file,
-            std::time::Duration::from_millis(40),
-        )
-        .unwrap();
-        drop(after);
-
-        // Pre-existing unsafe lock path is rejected BEFORE writing restarts.
+        // 2. Rejects unsafe `.cdr-publish.lock` directory BEFORE writing restarts.
         let bad_dir = restart_time_dir(&root.join("bad_restart"), date);
         std::fs::create_dir_all(bad_dir.join(colm_case::file_lock::CDR_PUBLISH_LOCK_FILE)).unwrap();
+        assert!(format!(
+            "{:#}",
+            lock_clean_restart_time_dir_exclusive(&bad_dir).unwrap_err()
+        )
+        .contains("unsafe checkpoint lock path"));
+
+        // 3. Rejects unrecovered `.cdr-publish-txn.json` / `.cdr-backup-*` / `.cdr-mirror-*`.
+        let dirty_txn = time_dir.join(colm_case::file_lock::CDR_PUBLISH_TXN_FILE);
+        std::fs::write(&dirty_txn, b"{}").unwrap();
+        let txn_err = lock_clean_restart_time_dir_exclusive(&time_dir).unwrap_err();
         assert!(
-            format!("{:#}", lock_restart_time_dir(&bad_dir, false).unwrap_err())
-                .contains("unsafe checkpoint lock path")
+            format!("{txn_err:#}").contains("incomplete checkpoint transaction"),
+            "got: {txn_err:#}"
+        );
+        std::fs::remove_file(&dirty_txn).unwrap();
+
+        let dirty_backup = time_dir.join(".cdr-backup-1");
+        std::fs::create_dir_all(&dirty_backup).unwrap();
+        let bak_err = lock_clean_restart_time_dir_exclusive(&time_dir).unwrap_err();
+        assert!(
+            format!("{bak_err:#}").contains("unrecovered checkpoint artifact"),
+            "got: {bak_err:#}"
+        );
+        std::fs::remove_dir_all(&dirty_backup).unwrap();
+
+        let dirty_mirror = time_dir.join(".cdr-mirror-1");
+        std::fs::create_dir_all(&dirty_mirror).unwrap();
+        let mir_err = lock_clean_restart_time_dir_exclusive(&time_dir).unwrap_err();
+        assert!(
+            format!("{mir_err:#}").contains("unrecovered checkpoint artifact"),
+            "got: {mir_err:#}"
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn publish_staged_init_restart_dir_blocks_on_reader_lock_sh_and_rejects_dirty_or_reserved() {
+        let root = std::env::temp_dir().join(format!("colm-init-stage-pub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let final_restart = root.join("restart");
+        let date = RestartDate {
+            year: 2008,
+            julian_day: 1,
+            seconds: 0,
+        };
+        let final_time = restart_time_dir(&final_restart, date);
+        std::fs::create_dir_all(&final_time).unwrap();
+        std::fs::write(final_time.join("case_restart_2008-001-00000_b0.nc"), b"old").unwrap();
+        let lock_file = final_time.join(colm_case::file_lock::CDR_PUBLISH_LOCK_FILE);
+        let reader_guard = colm_case::file_lock::shared_readable(&lock_file).unwrap();
+
+        // Prepare staged files from a sharded rank.
+        let rank = RankInfo::resolve(Some(0), Some(2)).unwrap();
+        let stage = StagedInitDir::new(&final_restart, rank).unwrap();
+        let stage_const = stage.path().join("const");
+        let stage_time = restart_time_dir(stage.path(), date);
+        std::fs::create_dir_all(&stage_const).unwrap();
+        std::fs::create_dir_all(&stage_time).unwrap();
+        std::fs::write(stage_const.join("case_restart_const_lc2005.nc"), b"const").unwrap();
+        std::fs::write(stage_time.join("case_restart_2008-001-00000_b0.nc"), b"new").unwrap();
+
+        let published = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let published_bg = published.clone();
+        let stage_path = stage.path().to_path_buf();
+        let final_bg = final_restart.clone();
+        let handle = std::thread::spawn(move || {
+            publish_staged_init_restart_dir(&stage_path, &final_bg, date).unwrap();
+            published_bg.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(
+            !published.load(std::sync::atomic::Ordering::SeqCst),
+            "staged init publish must wait for LOCK_SH reader instead of overwriting under LOCK_SH"
+        );
+        assert_eq!(
+            std::fs::read(final_time.join("case_restart_2008-001-00000_b0.nc")).unwrap(),
+            b"old"
+        );
+        drop(reader_guard);
+        handle.join().unwrap();
+        assert!(published.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            std::fs::read(final_restart.join("const/case_restart_const_lc2005.nc")).unwrap(),
+            b"const"
+        );
+        assert_eq!(
+            std::fs::read(final_time.join("case_restart_2008-001-00000_b0.nc")).unwrap(),
+            b"new"
+        );
+        drop(stage);
+
+        // Dirty txn prevents publishing new staged files.
+        let stage_dirty = StagedInitDir::new(&final_restart, rank).unwrap();
+        let stage_dirty_time = restart_time_dir(stage_dirty.path(), date);
+        std::fs::create_dir_all(&stage_dirty_time).unwrap();
+        std::fs::write(
+            stage_dirty_time.join("case_restart_2008-001-00000_b0.nc"),
+            b"should-not-overwrite",
+        )
+        .unwrap();
+        std::fs::write(
+            final_time.join(colm_case::file_lock::CDR_PUBLISH_TXN_FILE),
+            b"{}",
+        )
+        .unwrap();
+        let dirty_err =
+            publish_staged_init_restart_dir(stage_dirty.path(), &final_restart, date).unwrap_err();
+        assert!(
+            format!("{dirty_err:#}").contains("incomplete checkpoint transaction"),
+            "got: {dirty_err:#}"
+        );
+        assert_eq!(
+            std::fs::read(final_time.join("case_restart_2008-001-00000_b0.nc")).unwrap(),
+            b"new"
+        );
+        drop(stage_dirty);
+        std::fs::remove_file(final_time.join(colm_case::file_lock::CDR_PUBLISH_TXN_FILE)).unwrap();
+
+        // Reserved metadata filename in staged output is rejected.
+        let stage_bad = StagedInitDir::new(&final_restart, rank).unwrap();
+        let stage_bad_time = restart_time_dir(stage_bad.path(), date);
+        std::fs::create_dir_all(&stage_bad_time).unwrap();
+        std::fs::write(stage_bad_time.join(".cdr-restore-tmp-bad.nc"), b"bad").unwrap();
+        let bad_err =
+            publish_staged_init_restart_dir(stage_bad.path(), &final_restart, date).unwrap_err();
+        assert!(
+            format!("{bad_err:#}").contains("reserved checkpoint metadata"),
+            "got: {bad_err:#}"
         );
 
         std::fs::remove_dir_all(&root).unwrap();

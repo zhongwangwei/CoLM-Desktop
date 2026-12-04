@@ -46867,3 +46867,29 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 - `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
 - `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。
+
+---
+
+### 第十五轮复审 3 项 P1 修复与全量复验（`mkinidata-rs` 写前/发布前核验脏事务、`publish_staged_checkpoint_dir` 拦截保留元数据名、多进程初始化暂存并行写 + `LOCK_EX` 发布）
+
+1. **提取统一检查点元数据保留名校验与初始化脏目录核验**（[file_lock.rs](crates/colm-case/src/file_lock.rs)）：
+   - 统一导出 `CDR_PUBLISH_TXN_FILE`、`CDR_PUBLISH_TXN_TMP`、`CDR_PUBLISH_MIRROR_PREFIX`、`CDR_LEGACY_BACKUP_PREFIX`、`CDR_RESTORE_TMP_PREFIX`、`CDR_STAGE_PREFIX`、`CDR_MIRROR_MARKER_FILE`，并提供 `is_reserved_checkpoint_metadata_name`、`validate_checkpoint_output_name` 与 `ensure_clean_checkpoint_dir_for_init`；移除 `lock_checkpoint_dir_shared`，消除任何写出路径在 `LOCK_SH` 下直接修改正式重启文件的入口。
+2. **阻止旧事务日志回滚新初始化，且多进程初始化全程经暂存 + `LOCK_EX` 发布**（[mkinidata-rs.rs](crates/colm-init/src/bin/mkinidata-rs.rs)）：
+   - 单进程与多进程发布均通过 `lock_clean_restart_time_dir_exclusive` 在持有 `LOCK_EX` 后调用 `ensure_clean_checkpoint_dir_for_init`，若目标目录残留未恢复的 `.cdr-publish-txn.json`/`.cdr-publish-txn.tmp`/`.cdr-backup-*`/`.cdr-mirror-*`/`.cdr-restore-tmp-*` 直接报错拒写。
+   - 空间冷启动多进程（`rank.size() > 1`）改用每 rank 私有 `.mkinidata-stage-r<rank>-*` 同盘暂存目录并行计算与写出 NetCDF，随后经 `publish_staged_init_restart_dir` 校验输出名并短暂持目标时间目录 `LOCK_EX` 原子 `rename` 至正式目录（显式拒绝 `--catch-lateral` 与多进程分片混用），消除 `LOCK_SH` 下并发覆写风险。
+3. **发布器与恢复器在落盘前统一拒绝保留元数据输出名/清理名**（[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：
+   - `publish_staged_checkpoint_dir` 在镜像备份与写事务日志之前，对全部 `ordered_names` 与 `remove_stale_in_final` 强制执行 `validate_checkpoint_output_name`，并与 `recover_incomplete_checkpoint_publish_locked` 共用同一保留名/前缀检验（`backup_dir` 单独保留 `validate_txn_backup_dir`）。
+
+**第十五轮全量实测验证（全部通过，0 警告 / 0 失败）**：
+- `cargo fmt --all --check` & `(cd gui/src-tauri && cargo fmt --all --check)`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 错误、0 工作区警告。
+- `cargo test -p colm-case -p colm-init -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-case` lib：`92 passed; 0 failed`（含 `checkpoint_output_name_and_clean_init_dir_validation_reject_reserved_and_dirty_artifacts`）。
+  - `colm-init` lib：`217 passed; 0 failed; 9 ignored`；`mkinidata-rs` bin：`25 passed; 0 failed`（含 `lock_clean_restart_time_dir_exclusive_enforces_lock_ex_and_rejects_dirty_txns` 与 `publish_staged_init_restart_dir_blocks_on_reader_lock_sh_and_rejects_dirty_or_reserved`）；`native_binary`：`1 passed; 0 failed; 1 ignored`；`native_pipeline`：`0 passed; 0 failed; 8 ignored`。
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`；集成测试 `drift_co2` `1 passed`、`drift_landcover` `1 passed`。
+  - `colm-model` lib：`62 passed; 0 failed`。
+  - `colm-runtime` lib：`296 passed; 0 failed; 2 ignored`；`colm-rs` bin：`20 passed; 0 failed`（含 `cdr_publish_staged_checkpoint_rejects_reserved_metadata_output_and_stale_names`）。
+  - `colm-cli`：`930 passed; 0 failed; 1 ignored` + `engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。

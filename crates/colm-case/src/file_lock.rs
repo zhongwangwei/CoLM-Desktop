@@ -3,6 +3,82 @@ use anyhow::{Context, Result};
 use std::path::Path;
 
 pub const CDR_PUBLISH_LOCK_FILE: &str = ".cdr-publish.lock";
+pub const CDR_PUBLISH_TXN_FILE: &str = ".cdr-publish-txn.json";
+pub const CDR_PUBLISH_TXN_TMP: &str = ".cdr-publish-txn.tmp";
+pub const CDR_PUBLISH_MIRROR_PREFIX: &str = ".cdr-mirror-";
+pub const CDR_LEGACY_BACKUP_PREFIX: &str = ".cdr-backup-";
+pub const CDR_RESTORE_TMP_PREFIX: &str = ".cdr-restore-tmp-";
+pub const CDR_STAGE_PREFIX: &str = ".cdr-stage-";
+pub const CDR_MIRROR_MARKER_FILE: &str = ".cdr-mirror-non-destructive";
+
+/// Returns `true` when `name` is an exact internal checkpoint metadata file or starts with an
+/// internal transaction/recovery/staging prefix.
+pub fn is_reserved_checkpoint_metadata_name(name: &str) -> bool {
+    matches!(
+        name,
+        CDR_PUBLISH_LOCK_FILE | CDR_PUBLISH_TXN_FILE | CDR_PUBLISH_TXN_TMP | CDR_MIRROR_MARKER_FILE
+    ) || name.starts_with(CDR_PUBLISH_MIRROR_PREFIX)
+        || name.starts_with(CDR_LEGACY_BACKUP_PREFIX)
+        || name.starts_with(CDR_RESTORE_TMP_PREFIX)
+        || name.starts_with(CDR_STAGE_PREFIX)
+}
+
+/// Validates that `name` is a single normal path component that does not collide with reserved
+/// internal checkpoint metadata filenames or prefixes.
+pub fn validate_checkpoint_output_name(label: &str, name: &str) -> Result<()> {
+    anyhow::ensure!(
+        !name.is_empty() && !name.contains('/') && !name.contains('\\'),
+        "invalid checkpoint {label} {name:?}: must be a single path component"
+    );
+    let mut comps = Path::new(name).components();
+    anyhow::ensure!(
+        matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none(),
+        "invalid checkpoint {label} {name:?}: path traversal is forbidden"
+    );
+    anyhow::ensure!(
+        !is_reserved_checkpoint_metadata_name(name),
+        "invalid checkpoint {label} {name:?}: collides with reserved checkpoint metadata filename or prefix"
+    );
+    Ok(())
+}
+
+/// Rejects initializing or overwriting a checkpoint directory that still holds unrecovered
+/// publish transaction journals or mirror/backup artifacts (must be called under `LOCK_EX`).
+pub fn ensure_clean_checkpoint_dir_for_init(dir: &Path) -> Result<()> {
+    for meta_name in [CDR_PUBLISH_TXN_FILE, CDR_PUBLISH_TXN_TMP] {
+        let meta_path = dir.join(meta_name);
+        match std::fs::symlink_metadata(&meta_path) {
+            Ok(_) => anyhow::bail!(
+                "restart directory {} contains an incomplete checkpoint transaction ({}); recover or clear the directory before re-initializing",
+                dir.display(),
+                meta_path.display()
+            ),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("cannot inspect checkpoint transaction {}", meta_path.display())
+                });
+            }
+        }
+    }
+    for entry in std::fs::read_dir(dir)
+        .with_context(|| format!("cannot inspect checkpoint directory {}", dir.display()))?
+    {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(|n| {
+            n.starts_with(CDR_LEGACY_BACKUP_PREFIX)
+                || n.starts_with(CDR_PUBLISH_MIRROR_PREFIX)
+                || n.starts_with(CDR_RESTORE_TMP_PREFIX)
+        }) {
+            anyhow::bail!(
+                "restart directory {} contains unrecovered checkpoint artifact {}; recover or clear the directory before re-initializing",
+                dir.display(),
+                entry.path().display()
+            );
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 enum LockMode {
@@ -70,17 +146,6 @@ pub fn lock_checkpoint_dir_exclusive(dir: &Path) -> Result<std::fs::File> {
     let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
     check_safe_checkpoint_lock_path(&lock_path)?;
     exclusive_shared_readable(&lock_path)
-        .with_context(|| format!("cannot lock checkpoint directory {}", dir.display()))
-}
-
-/// Ensures `dir` exists, creates or opens `dir/.cdr-publish.lock` (`0o644` subject to umask),
-/// and returns a shared (`LOCK_SH`) guard held until dropped.
-pub fn lock_checkpoint_dir_shared(dir: &Path) -> Result<std::fs::File> {
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("cannot create checkpoint directory {}", dir.display()))?;
-    let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
-    check_safe_checkpoint_lock_path(&lock_path)?;
-    shared_readable(&lock_path)
         .with_context(|| format!("cannot lock checkpoint directory {}", dir.display()))
 }
 
@@ -515,46 +580,12 @@ mod tests {
                 .unwrap();
         drop(reacquired);
 
-        // 2. Shared guard allows multiple concurrent holders while blocking exclusive writers.
-        let sh_dir = dir.join("shared_case/2008-001-00000");
-        let sh1 = lock_checkpoint_dir_shared(&sh_dir).unwrap();
-        let sh2 = lock_checkpoint_dir_shared(&sh_dir).unwrap();
-        let sh_lock = sh_dir.join(CDR_PUBLISH_LOCK_FILE);
-        let blocked_ex =
-            exclusive_timeout_shared_readable(&sh_lock, std::time::Duration::from_millis(40))
-                .unwrap_err();
-        assert_eq!(
-            blocked_ex.downcast_ref::<std::io::Error>().unwrap().kind(),
-            std::io::ErrorKind::TimedOut
-        );
-        drop(sh1);
-        let still_blocked =
-            exclusive_timeout_shared_readable(&sh_lock, std::time::Duration::from_millis(40))
-                .unwrap_err();
-        assert_eq!(
-            still_blocked
-                .downcast_ref::<std::io::Error>()
-                .unwrap()
-                .kind(),
-            std::io::ErrorKind::TimedOut
-        );
-        drop(sh2);
-        let ex_after_sh =
-            exclusive_timeout_shared_readable(&sh_lock, std::time::Duration::from_millis(40))
-                .unwrap();
-        drop(ex_after_sh);
-
-        // 3. Reject directory and symlink conflicts at `.cdr-publish.lock`.
+        // 2. Reject directory and symlink conflicts at `.cdr-publish.lock`.
         let dir_conflict = dir.join("dir_conflict");
         std::fs::create_dir_all(dir_conflict.join(CDR_PUBLISH_LOCK_FILE)).unwrap();
         assert!(format!(
             "{:#}",
             lock_checkpoint_dir_exclusive(&dir_conflict).unwrap_err()
-        )
-        .contains("unsafe checkpoint lock path"));
-        assert!(format!(
-            "{:#}",
-            lock_checkpoint_dir_shared(&dir_conflict).unwrap_err()
         )
         .contains("unsafe checkpoint lock path"));
 
@@ -569,10 +600,63 @@ mod tests {
                 format!("{:#}", lock_checkpoint_dir_exclusive(&sym_dir).unwrap_err())
                     .contains("unsafe checkpoint lock path")
             );
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_output_name_and_clean_init_dir_validation_reject_reserved_and_dirty_artifacts() {
+        assert!(validate_checkpoint_output_name("output", "case_restart_2020-01-01.nc").is_ok());
+        for bad in [
+            CDR_PUBLISH_TXN_FILE,
+            CDR_PUBLISH_TXN_TMP,
+            CDR_PUBLISH_LOCK_FILE,
+            CDR_MIRROR_MARKER_FILE,
+            ".cdr-restore-tmp-x.nc",
+            ".cdr-mirror-x.nc",
+            ".cdr-backup-x.nc",
+            ".cdr-stage-x.nc",
+            "../a.nc",
+            "a/b.nc",
+            "a\\b.nc",
+            "",
+        ] {
             assert!(
-                format!("{:#}", lock_checkpoint_dir_shared(&sym_dir).unwrap_err())
-                    .contains("unsafe checkpoint lock path")
+                validate_checkpoint_output_name("output", bad).is_err(),
+                "expected {bad:?} to be rejected"
             );
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("colm-clean-init-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(CDR_PUBLISH_LOCK_FILE), b"").unwrap();
+        std::fs::write(dir.join("case_restart_2020-01-01.nc"), b"").unwrap();
+        ensure_clean_checkpoint_dir_for_init(&dir).unwrap();
+
+        for file_artifact in [
+            CDR_PUBLISH_TXN_FILE,
+            CDR_PUBLISH_TXN_TMP,
+            ".cdr-restore-tmp-1",
+        ] {
+            let p = dir.join(file_artifact);
+            std::fs::write(&p, b"{}").unwrap();
+            assert!(
+                ensure_clean_checkpoint_dir_for_init(&dir).is_err(),
+                "expected {file_artifact} to fail clean check"
+            );
+            std::fs::remove_file(&p).unwrap();
+        }
+        for dir_artifact in [".cdr-backup-1", ".cdr-mirror-1"] {
+            let p = dir.join(dir_artifact);
+            std::fs::create_dir_all(&p).unwrap();
+            assert!(
+                ensure_clean_checkpoint_dir_for_init(&dir).is_err(),
+                "expected {dir_artifact} to fail clean check"
+            );
+            std::fs::remove_dir_all(&p).unwrap();
         }
 
         std::fs::remove_dir_all(&dir).unwrap();
