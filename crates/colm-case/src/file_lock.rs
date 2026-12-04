@@ -49,43 +49,6 @@ pub fn shared_readable(path: &Path) -> Result<std::fs::File> {
     acquire(path, None, LockMode::Shared, false, 0o644)
 }
 
-/// Blocks until a shared `flock` is acquired directly on an open directory descriptor (`O_RDONLY`).
-/// Works even on `0o555` or read-only directories where creating `.cdr-publish.lock` fails.
-#[cfg(unix)]
-pub fn dir_shared(dir: &Path) -> Result<std::fs::File> {
-    acquire_dir_unix(dir, None, LockMode::Shared)
-}
-
-/// Blocks until an exclusive `flock` is acquired directly on an open directory descriptor.
-#[cfg(unix)]
-pub fn dir_exclusive(dir: &Path) -> Result<std::fs::File> {
-    acquire_dir_unix(dir, None, LockMode::Exclusive)
-}
-
-/// Waits at most `timeout` for an exclusive `flock` directly on an open directory descriptor.
-#[cfg(unix)]
-pub fn dir_exclusive_timeout(dir: &Path, timeout: std::time::Duration) -> Result<std::fs::File> {
-    acquire_dir_unix(dir, Some(timeout), LockMode::Exclusive)
-}
-
-#[cfg(unix)]
-fn acquire_dir_unix(
-    dir: &Path,
-    timeout: Option<std::time::Duration>,
-    mode: LockMode,
-) -> Result<std::fs::File> {
-    let file = std::fs::File::open(dir).context("cannot open directory for locking")?;
-    anyhow::ensure!(
-        file.metadata()
-            .context("cannot stat directory for locking")?
-            .is_dir(),
-        "{} is not a directory",
-        dir.display()
-    );
-    flock_file(&file, mode, timeout)?;
-    Ok(file)
-}
-
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn flock_file(
@@ -423,34 +386,5 @@ mod tests {
         drop(r2);
 
         std::fs::remove_file(path).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn dir_locks_work_on_readonly_directories_and_block_writers() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = std::env::temp_dir().join(format!("colm-dir-lock-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-
-        let sh1 = dir_shared(&dir).unwrap();
-        let sh2 = dir_shared(&dir).unwrap();
-        // Even if permissions change to writable while readers hold `dir_shared`, exclusive fails.
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let blocked =
-            dir_exclusive_timeout(&dir, std::time::Duration::from_millis(50)).unwrap_err();
-        assert_eq!(
-            blocked.downcast_ref::<std::io::Error>().unwrap().kind(),
-            std::io::ErrorKind::TimedOut
-        );
-        drop(sh1);
-        drop(sh2);
-
-        let ex = dir_exclusive_timeout(&dir, std::time::Duration::from_millis(50)).unwrap();
-        drop(ex);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

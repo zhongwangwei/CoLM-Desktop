@@ -1158,14 +1158,16 @@ fn cdr_read_guard_blocks_concurrent_publish_and_supports_readonly_dirs_while_mis
         b"old-main-backup"
     );
 
-    // 3. Clean read-only restart directory (`0o555`) can resume without write permission, while a
-    //    read-only directory containing an incomplete txn is rejected clearly.
+    // 3. Clean read-only restart directory (`0o555` with `.cdr-publish.lock` from publish) can
+    //    resume cleanly while holding a shared lock, while a read-only directory containing an
+    //    incomplete txn is rejected clearly.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let ro_dir = tmp_dir.join("readonly_restart");
         std::fs::create_dir_all(&ro_dir).unwrap();
         std::fs::write(ro_dir.join(main_name), b"ro-main").unwrap();
+        drop(acquire_checkpoint_publish_lock(&ro_dir).unwrap());
         std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         let ro_guard = prepare_restart_dir_for_read(&ro_dir).unwrap();
         drop(ro_guard);
@@ -1254,24 +1256,59 @@ fn cdr_prepare_restart_dir_concurrent_recovery_does_not_deadlock_spmd_barrier() 
 
 #[cfg(unix)]
 #[test]
-fn cdr_readonly_dir_holds_real_directory_lock_without_lockless_bypass() {
+fn cdr_publish_lock_file_enforces_nfs_safe_locking_and_rejects_lockless_bypass_on_rw_fs() {
     use std::os::unix::fs::PermissionsExt;
 
-    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_ro_dirlock_{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_nfs_lock_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let main_name = "case_restart_2020-01-02_lc2020_b0.nc";
 
-    // 1. Clean `0o555` directory (and `0o575` group-writable dir) acquire a REAL kernel `LOCK_SH`
-    //    on the directory fd without creating any lock file: `chmod 0o755` cannot bypass it!
-    for (label, mode) in [("ro_555", 0o555_u32), ("grp_writable_575", 0o575_u32)] {
+    // 1. Legacy/cross-node NFS compatibility: both readers (`prepare_restart_dir_for_read`) and
+    //    publishers (`acquire_checkpoint_publish_lock`) lock regular file `dir/.cdr-publish.lock`,
+    //    so older processes using `colm_case::file_lock::exclusive` on `.cdr-publish.lock` remain
+    //    strictly mutually exclusive across rolling upgrades and NFS clients.
+    let compat_dir = tmp_dir.join("compat");
+    std::fs::create_dir_all(&compat_dir).unwrap();
+    std::fs::write(compat_dir.join(main_name), b"main").unwrap();
+    let read_guard = prepare_restart_dir_for_read(&compat_dir).unwrap();
+    let compat_lock_file = compat_dir.join(CDR_PUBLISH_LOCK_FILE);
+    assert!(compat_lock_file.is_file());
+    let legacy_writer_blocked = colm_case::file_lock::exclusive_timeout(
+        &compat_lock_file,
+        std::time::Duration::from_millis(40),
+    )
+    .unwrap_err();
+    assert!(is_lock_timeout_err(&legacy_writer_blocked));
+    drop(read_guard);
+
+    let legacy_ex = colm_case::file_lock::exclusive_timeout(
+        &compat_lock_file,
+        std::time::Duration::from_millis(40),
+    )
+    .unwrap();
+    let new_writer_blocked =
+        try_acquire_checkpoint_publish_lock(&compat_dir, std::time::Duration::from_millis(40))
+            .unwrap_err();
+    assert!(is_lock_timeout_err(&new_writer_blocked));
+    drop(legacy_ex);
+
+    // 2. Published/pre-locked `0o555` and `0o575` directories (`.cdr-publish.lock` `0o444`/`0o644`)
+    //    acquire a REAL kernel `LOCK_SH` via `shared_readonly`: even `chmod 0o755` cannot bypass it.
+    for (label, dir_mode, lock_mode) in [
+        ("ro_555_with_444_lock", 0o555_u32, 0o444_u32),
+        ("grp_575_with_644_lock", 0o575_u32, 0o644_u32),
+    ] {
         let dir = tmp_dir.join(label);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(main_name), b"main").unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let lock_file = dir.join(CDR_PUBLISH_LOCK_FILE);
+        std::fs::write(&lock_file, b"").unwrap();
+        std::fs::set_permissions(&lock_file, std::fs::Permissions::from_mode(lock_mode)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(dir_mode)).unwrap();
 
         let guard = prepare_restart_dir_for_read(&dir).unwrap();
-        // Even if permissions change (or ACL/owner allows write), writer still blocks on dir LOCK_SH:
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&lock_file, std::fs::Permissions::from_mode(0o644)).unwrap();
         let writer_blocked =
             try_acquire_checkpoint_publish_lock(&dir, std::time::Duration::from_millis(40))
                 .unwrap_err();
@@ -1286,22 +1323,46 @@ fn cdr_readonly_dir_holds_real_directory_lock_without_lockless_bypass() {
         drop(writer_ok);
     }
 
-    // 2. Clean `0o555` dir with only a committed `.cdr-mirror-*` leftover still holds real LOCK_SH.
-    let mirror_ro = tmp_dir.join("mirror_ro");
-    std::fs::create_dir_all(mirror_ro.join(format!("{CDR_PUBLISH_MIRROR_PREFIX}stale"))).unwrap();
-    std::fs::write(mirror_ro.join(main_name), b"main").unwrap();
-    std::fs::set_permissions(&mirror_ro, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let mirror_guard = prepare_restart_dir_for_read(&mirror_ro).unwrap();
-    let writer_blocked =
-        try_acquire_checkpoint_publish_lock(&mirror_ro, std::time::Duration::from_millis(40))
-            .unwrap_err();
-    assert!(is_lock_timeout_err(&writer_blocked));
-    drop(mirror_guard);
-    std::fs::set_permissions(&mirror_ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // 3. Unreadable `0o000` `.cdr-publish.lock` fails loudly (`cannot lock`), never bypasses.
+    let unred_dir = tmp_dir.join("unreadable_lock");
+    std::fs::create_dir_all(&unred_dir).unwrap();
+    std::fs::write(unred_dir.join(main_name), b"main").unwrap();
+    let unred_lock = unred_dir.join(CDR_PUBLISH_LOCK_FILE);
+    std::fs::write(&unred_lock, b"").unwrap();
+    std::fs::set_permissions(&unred_lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let err_unred = match prepare_restart_dir_for_read(&unred_dir) {
+        Ok(_) => panic!("unreadable .cdr-publish.lock must fail rather than bypassing"),
+        Err(err) => err,
+    };
+    assert!(
+        format!("{err_unred:#}").contains("cannot lock"),
+        "got: {err_unred:#}"
+    );
+    std::fs::set_permissions(&unred_lock, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-    // 3. Dirty `0o555` dir containing `.cdr-publish-txn.tmp` refuses read clearly without mutating dir.
+    // 4. `0o555` and `0o575` dirs WITHOUT `.cdr-publish.lock` on a writable filesystem MUST refuse
+    //    lockless read (`not on a read-only filesystem; refusing to bypass publish lock`).
+    for (label, mode) in [("ro_555_nolock", 0o555_u32), ("grp_575_nolock", 0o575_u32)] {
+        let dir = tmp_dir.join(label);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(main_name), b"main").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let err = match prepare_restart_dir_for_read(&dir) {
+            Ok(_) => panic!("{label}: must refuse lockless bypass on writable filesystem"),
+            Err(err) => err,
+        };
+        assert!(
+            format!("{err:#}").contains("not on a read-only filesystem"),
+            "{label}: got {err:#}"
+        );
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // 5. Dirty `0o555` dir WITH `.cdr-publish.lock` and `.cdr-publish-txn.tmp` detects read-only via
+    //    write probe and refuses clearly without mutating the dir.
     let dirty_ro = tmp_dir.join("dirty_ro");
     std::fs::create_dir_all(&dirty_ro).unwrap();
+    drop(acquire_checkpoint_publish_lock(&dirty_ro).unwrap());
     std::fs::write(dirty_ro.join(CDR_PUBLISH_TXN_TMP), b"incomplete").unwrap();
     std::fs::set_permissions(&dirty_ro, std::fs::Permissions::from_mode(0o555)).unwrap();
     let dirty_err = match prepare_restart_dir_for_read(&dirty_ro) {

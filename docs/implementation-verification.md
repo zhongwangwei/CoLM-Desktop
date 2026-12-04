@@ -46797,3 +46797,26 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 - `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
 - `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。
+
+---
+
+### 第十二轮复审 2 项 P1 修复与全量复验（Linux NFS 跨节点普通锁文件互斥、滚动升级新旧进程锁兼容、拒绝可写文件系统缺锁绕过）
+
+1. **全平台统一回归锁定普通文件 `dir/.cdr-publish.lock`（移除目录 fd `flock`）**（[file_lock.rs](crates/colm-case/src/file_lock.rs)、[colm-rs.rs](crates/colm-runtime/src/bin/colm-rs.rs)、[colm_rs_tests.rs](crates/colm-runtime/src/colm_rs_tests.rs)）：
+   - 移除 `colm_case::file_lock::dir_shared` / `dir_exclusive` / `dir_exclusive_timeout`（Linux NFS 不支持目录 fd 跨节点 `flock`，且新旧进程锁目标 inode 不一致）；Unix 与 Windows 统一使用普通锁文件 `dir/.cdr-publish.lock`：
+     - 发布/恢复以 `exclusive_shared_readable` / `exclusive_timeout_shared_readable`（`O_RDWR | O_CREAT`，`0o644` 受 umask 约束）持排他锁，既满足 Linux `nfs_flock` 写锁要求，又与旧版 `colm-rs` 完全互斥；
+     - 读取以 `shared_readable` 起手并在需要恢复时经 `100ms` 退避排他锁 + 写探针核实可写性；对只读/`0o555`/ACL/异主目录，只要 `.cdr-publish.lock` 存在即通过 `shared_readonly`（`O_RDONLY` + `LOCK_SH`，NFSv3/v4 原生支持跨节点）持锁并经 `verify_clean_readonly_restart_dir` 核验后放行；仅真正只读文件系统（`EROFS` / Windows `ReadOnlyFilesystem`）在锁文件缺失且清洁核验并二次复查 `NotFound` 后允许无锁只读，可写文件系统上的 `0o555`/`0o575` 缺锁一律显式拒读。
+   - 新增/更新 [cdr_publish_lock_file_enforces_nfs_safe_locking_and_rejects_lockless_bypass_on_rw_fs](crates/colm-runtime/src/colm_rs_tests.rs)，实测验证与旧版 `colm_case::file_lock::exclusive_timeout` 双向互斥、`0o555`/`0o575` 带锁目录在 `chmod 0o755` 下仍持真锁阻塞写者、`0o000` 锁文件拒绝降级无锁、以及可写文件系统缺锁 `0o555`/`0o575` 明确报错。
+
+**第十二轮全量实测验证（全部通过，0 警告 / 0 失败）**：
+- `cargo fmt --all --check` & `(cd gui/src-tauri && cargo fmt --all --check)`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 错误、0 工作区警告。
+- `cargo test -p colm-case -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-case` lib：`89 passed; 0 failed`。
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`；集成测试 `drift_co2` `1 passed`、`drift_landcover` `1 passed`。
+  - `colm-model` lib：`62 passed; 0 failed`。
+  - `colm-runtime` lib：`296 passed; 0 failed; 2 ignored`；`colm-rs` bin：`19 passed; 0 failed`（含 `cdr_publish_lock_file_enforces_nfs_safe_locking_and_rejects_lockless_bypass_on_rw_fs` 与 `cdr_cross_writing_runs_never_deadlock_between_input_and_output_dirs`）。
+  - `colm-cli`：`930 passed; 0 failed; 1 ignored` + `engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。

@@ -6972,13 +6972,20 @@ fn dir_needs_checkpoint_recovery_or_sweep(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
-#[cfg(unix)]
 fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
     if !dir.is_dir() {
         return Ok(CheckpointReadGuard { _lock: None });
     }
+    let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
     for _ in 0..64 {
-        match colm_case::file_lock::dir_shared(dir) {
+        if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
+            ensure!(
+                !meta.file_type().is_symlink() && !meta.is_dir(),
+                "refusing to lock unsafe checkpoint lock path {}",
+                lock_path.display()
+            );
+        }
+        match colm_case::file_lock::shared_readable(&lock_path) {
             Ok(sh_lock) => {
                 if !dir_needs_checkpoint_recovery_or_sweep(dir)? {
                     return Ok(CheckpointReadGuard {
@@ -7012,12 +7019,9 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
                                 ));
                                 if is_read_only_io_err(&wrapped) {
                                     drop(ex_lock);
-                                    let sh_lock = colm_case::file_lock::dir_shared(dir)
+                                    let sh_lock = colm_case::file_lock::shared_readonly(&lock_path)
                                         .with_context(|| {
-                                            format!(
-                                                "cannot re-acquire directory lock {}",
-                                                dir.display()
-                                            )
+                                            format!("cannot lock {}", lock_path.display())
                                         })?;
                                     verify_clean_readonly_restart_dir(dir)?;
                                     return Ok(CheckpointReadGuard {
@@ -7032,56 +7036,6 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
                         // Another rank/reader already owns LOCK_EX to recover or already
                         // transitioned back to LOCK_SH (e.g. SPMD barrier): re-enter the shared
                         // lock path instead of deadlocking on a blocking LOCK_EX upgrade.
-                        std::thread::yield_now();
-                        continue;
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-            Err(err) if is_rofs_io_err(&err) => {
-                verify_clean_readonly_restart_dir(dir)?;
-                return Ok(CheckpointReadGuard { _lock: None });
-            }
-            Err(err) => return Err(err),
-        }
-    }
-    bail!(
-        "restart directory {} kept changing during checkpoint recovery",
-        dir.display()
-    )
-}
-
-#[cfg(not(unix))]
-fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
-    if !dir.is_dir() {
-        return Ok(CheckpointReadGuard { _lock: None });
-    }
-    let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
-    for _ in 0..64 {
-        if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
-            ensure!(
-                !meta.file_type().is_symlink() && !meta.is_dir(),
-                "refusing to lock unsafe checkpoint lock path {}",
-                lock_path.display()
-            );
-        }
-        match colm_case::file_lock::shared_readable(&lock_path) {
-            Ok(sh_lock) => {
-                if !dir_needs_checkpoint_recovery_or_sweep(dir)? {
-                    return Ok(CheckpointReadGuard {
-                        _lock: Some(sh_lock),
-                    });
-                }
-                drop(sh_lock);
-                match try_acquire_checkpoint_publish_lock(
-                    dir,
-                    std::time::Duration::from_millis(100),
-                ) {
-                    Ok(ex_lock) => {
-                        let _ = recover_incomplete_checkpoint_publish_locked(dir)?;
-                        drop(ex_lock);
-                    }
-                    Err(err) if is_lock_timeout_err(&err) => {
                         std::thread::yield_now();
                         continue;
                     }
@@ -7105,9 +7059,10 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
                 Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
                     ensure!(
                         is_rofs_io_err(&err),
-                        "cannot acquire checkpoint lock {} and directory {} is not on a read-only filesystem; refusing to bypass publish lock",
+                        "cannot acquire checkpoint lock {} and directory {} is not on a read-only filesystem; refusing to bypass publish lock (pre-create readable {} or mount read-only)",
                         lock_path.display(),
-                        dir.display()
+                        dir.display(),
+                        CDR_PUBLISH_LOCK_FILE
                     );
                     verify_clean_readonly_restart_dir(dir)?;
                     match std::fs::symlink_metadata(&lock_path) {
@@ -7140,13 +7095,6 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
     )
 }
 
-#[cfg(unix)]
-fn acquire_checkpoint_publish_lock(dir: &Path) -> Result<std::fs::File> {
-    colm_case::file_lock::dir_exclusive(dir)
-        .with_context(|| format!("cannot acquire checkpoint directory lock {}", dir.display()))
-}
-
-#[cfg(not(unix))]
 fn acquire_checkpoint_publish_lock(dir: &Path) -> Result<std::fs::File> {
     let lock_path = dir.join(CDR_PUBLISH_LOCK_FILE);
     if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
@@ -7160,16 +7108,6 @@ fn acquire_checkpoint_publish_lock(dir: &Path) -> Result<std::fs::File> {
         .with_context(|| format!("cannot acquire checkpoint lock {}", lock_path.display()))
 }
 
-#[cfg(unix)]
-fn try_acquire_checkpoint_publish_lock(
-    dir: &Path,
-    timeout: std::time::Duration,
-) -> Result<std::fs::File> {
-    colm_case::file_lock::dir_exclusive_timeout(dir, timeout)
-        .with_context(|| format!("cannot acquire checkpoint directory lock {}", dir.display()))
-}
-
-#[cfg(not(unix))]
 fn try_acquire_checkpoint_publish_lock(
     dir: &Path,
     timeout: std::time::Duration,
