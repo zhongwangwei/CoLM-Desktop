@@ -11,9 +11,15 @@ pub const CDR_RESTORE_TMP_PREFIX: &str = ".cdr-restore-tmp-";
 pub const CDR_STAGE_PREFIX: &str = ".cdr-stage-";
 pub const CDR_MIRROR_MARKER_FILE: &str = ".cdr-mirror-non-destructive";
 
-/// Returns `true` when `name` is an exact internal checkpoint metadata file or starts with an
-/// internal transaction/recovery/staging prefix (ASCII case-insensitive for macOS/Windows safety).
+/// Returns `true` when `name` is an exact internal checkpoint metadata file, starts with an
+/// internal transaction/recovery/staging prefix (ASCII case-insensitive), or is a hidden
+/// dotfile containing non-ASCII characters (preventing APFS/HFS+ Unicode folding or
+/// default-ignorable character collisions with `.cdr-*`).
 pub fn is_reserved_checkpoint_metadata_name(name: &str) -> bool {
+    let leading_trimmed = name.trim_start_matches(|c: char| !c.is_ascii() && !c.is_alphanumeric());
+    if leading_trimmed.starts_with('.') && !name.is_ascii() {
+        return true;
+    }
     let lower = name.to_ascii_lowercase();
     matches!(
         lower.as_str(),
@@ -617,6 +623,8 @@ mod tests {
     #[test]
     fn checkpoint_output_name_and_clean_init_dir_validation_reject_reserved_and_dirty_artifacts() {
         assert!(validate_checkpoint_output_name("output", "case_restart_2020-01-01.nc").is_ok());
+        assert!(validate_checkpoint_output_name("output", "实验_restart_2020-01-01.nc").is_ok());
+        assert!(validate_checkpoint_output_name("output", "实验.nc").is_ok());
         for bad in [
             CDR_PUBLISH_TXN_FILE,
             CDR_PUBLISH_TXN_TMP,
@@ -634,6 +642,9 @@ mod tests {
             ".CDR-BACKUP-x.nc",
             ".cdr-stage-x.nc",
             ".CDR-STAGE-x.nc",
+            ".cdr-publi\u{017f}h.loc\u{212a}",
+            "\u{feff}.cdr-publish.lock",
+            "\u{200b}.cdr-restore-tmp-x.nc",
             "../a.nc",
             "a/b.nc",
             "a\\b.nc",

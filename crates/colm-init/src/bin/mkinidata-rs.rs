@@ -145,19 +145,24 @@ fn collect_staged_init_files(dir: &Path) -> Result<Vec<(PathBuf, std::ffi::OsStr
     Ok(files)
 }
 
+fn check_safe_init_target(dst: &Path) -> Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(dst) {
+        ensure!(
+            !meta.file_type().is_symlink() && !meta.is_dir(),
+            "refusing to overwrite unsafe init target {}",
+            dst.display()
+        );
+    }
+    Ok(())
+}
+
 fn rename_staged_files_into(
     files: &[(PathBuf, std::ffi::OsString)],
     dest_dir: &Path,
 ) -> Result<()> {
     for (src, name) in files {
         let dst = dest_dir.join(name);
-        if let Ok(meta) = std::fs::symlink_metadata(&dst) {
-            ensure!(
-                !meta.file_type().is_symlink() && !meta.is_dir(),
-                "refusing to overwrite unsafe init restart target {}",
-                dst.display()
-            );
-        }
+        check_safe_init_target(&dst)?;
         std::fs::rename(src, &dst)
             .with_context(|| format!("cannot publish {} -> {}", src.display(), dst.display()))?;
     }
@@ -169,13 +174,7 @@ fn publish_staged_file(src: &Path, dst: &Path) -> Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
-    if let Ok(meta) = std::fs::symlink_metadata(dst) {
-        ensure!(
-            !meta.file_type().is_symlink() && !meta.is_dir(),
-            "refusing to overwrite unsafe init target {}",
-            dst.display()
-        );
-    }
+    check_safe_init_target(dst)?;
     match std::fs::rename(src, dst) {
         Ok(()) => Ok(()),
         #[cfg(unix)]
@@ -216,18 +215,27 @@ fn publish_staged_init_restart_dir(
     );
     let const_files = collect_staged_init_files(&stage_root.join("const"))?;
     let time_files = collect_staged_init_files(&stage_root.join(&time_label))?;
+    let final_const = final_restart.join("const");
     let final_time = restart_time_dir(final_restart, date);
     let _lock = lock_clean_restart_time_dir_exclusive(&final_time)?;
-    if let Some((src_regional, dst_regional)) = staged_regional {
-        publish_staged_file(src_regional, dst_regional)?;
+    for (_, name) in &const_files {
+        check_safe_init_target(&final_const.join(name))?;
+    }
+    for (_, name) in &time_files {
+        check_safe_init_target(&final_time.join(name))?;
+    }
+    if let Some((_, dst_regional)) = staged_regional {
+        check_safe_init_target(dst_regional)?;
     }
     if !const_files.is_empty() {
-        let final_const = final_restart.join("const");
         std::fs::create_dir_all(&final_const)
             .with_context(|| format!("cannot create {}", final_const.display()))?;
         rename_staged_files_into(&const_files, &final_const)?;
     }
     rename_staged_files_into(&time_files, &final_time)?;
+    if let Some((src_regional, dst_regional)) = staged_regional {
+        publish_staged_file(src_regional, dst_regional)?;
+    }
     Ok(())
 }
 
@@ -3061,6 +3069,37 @@ mod checkpoint_lock_tests {
             b"published-regional"
         );
         drop(stage_reg_ok);
+
+        // Failure while publishing restart files must NOT overwrite final_regional beforehand.
+        let stage_fail = StagedInitDir::new(&final_restart, rank).unwrap();
+        let stage_fail_time = restart_time_dir(stage_fail.path(), date);
+        std::fs::create_dir_all(&stage_fail_time).unwrap();
+        std::fs::write(
+            stage_fail_time.join("case_restart_2008-001-00000_dir_conflict.nc"),
+            b"new-restart",
+        )
+        .unwrap();
+        std::fs::create_dir_all(final_time.join("case_restart_2008-001-00000_dir_conflict.nc"))
+            .unwrap();
+        let staged_reg_fail = colm_init::unitcatchment_regional::regional_file(stage_fail.path());
+        std::fs::create_dir_all(staged_reg_fail.parent().unwrap()).unwrap();
+        std::fs::write(&staged_reg_fail, b"should-not-publish-regional").unwrap();
+        let fail_err = publish_staged_init_restart_dir(
+            stage_fail.path(),
+            &final_restart,
+            date,
+            Some((&staged_reg_fail, &final_regional)),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{fail_err:#}").contains("unsafe init target"),
+            "got: {fail_err:#}"
+        );
+        assert_eq!(
+            std::fs::read(&final_regional).unwrap(),
+            b"published-regional"
+        );
+        drop(stage_fail);
 
         // Reserved metadata filename (including uppercase variants) in staged output is rejected.
         let stage_bad = StagedInitDir::new(&final_restart, rank).unwrap();

@@ -46917,3 +46917,26 @@ NO3 在 NITRIF 开时的 GUI 端到端（CLI crop/VIC 已覆盖）。证据：
 - `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
 - `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
 - `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。
+
+---
+
+### 第十七轮复审 2 项修复与全量复验（隐藏非 ASCII 文件名防 APFS Unicode 等价绕过、发布器全目标预检 + 先重启后河网顺序）
+
+1. **防 APFS/HFS+ Unicode 等价折叠与默认可忽略字符绕过保留名校验**（[file_lock.rs](crates/colm-case/src/file_lock.rs)）：
+   - `is_reserved_checkpoint_metadata_name` 在去除前导非 ASCII 且非字母数字的可忽略字符（如 `\u{feff}` / `\u{200b}`）后，只要名称以 `.` 开头且包含任意非 ASCII 字符即统一拦截，在不影响正常非隐藏中文/Unicode 算例名（如 `实验_restart_2020-01-01.nc`）的前提下阻断 `U+017F`/`U+212A` 等等价折叠伪造 `.cdr-*` 元数据文件。
+2. **多进程初始化发布前全目标预检，并在重启文件全部落盘后再发布区域河网**（[mkinidata-rs.rs](crates/colm-init/src/bin/mkinidata-rs.rs)）：
+   - 提取 `check_safe_init_target` 并由 `publish_staged_init_restart_dir` 在持有 `LOCK_EX` 后、重命名任何文件前预先核验 `const/`、`<date>/` 与 `dst_regional` 全部目标路径无符号链接/目录冲突，且先完成 `const_files` 与 `time_files` 重命名，确认全部成功后再执行 `publish_staged_file(src_regional, dst_regional)`，避免重启发布失败时提前覆盖正式区域河网。
+
+**第十七轮全量实测验证（全部通过，0 警告 / 0 失败）**：
+- `cargo fmt --all --check` & `(cd gui/src-tauri && cargo fmt --all --check)`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 错误、0 工作区警告。
+- `cargo test -p colm-case -p colm-init -p colm-core -p colm-model -p colm-runtime -p colm-cli -- --test-threads=1`：
+  - `colm-case` lib：`92 passed; 0 failed`（含 Unicode 折叠/零宽字符拦截与正常中文命名放行测试）。
+  - `colm-init` lib：`217 passed; 0 failed; 9 ignored`；`mkinidata-rs` bin：`25 passed; 0 failed`（含目标冲突阻断重命名时保持原有区域河网不被覆盖测试）；`native_binary`：`1 passed; 0 failed; 1 ignored`；`native_pipeline`：`0 passed; 0 failed; 8 ignored`。
+  - `colm-core` lib：`583 passed; 0 failed; 1 ignored`；集成测试 `drift_co2` `1 passed`、`drift_landcover` `1 passed`。
+  - `colm-model` lib：`62 passed; 0 failed`。
+  - `colm-runtime` lib：`296 passed; 0 failed; 2 ignored`；`colm-rs` bin：`20 passed; 0 failed`。
+  - `colm-cli`：`930 passed; 0 failed; 1 ignored` + `engine_pack` `1 passed`、`remote_operator_stop` `1 passed`、`ssh_auth` `2 passed`、`study_cli_tuning` `24 passed`。
+- `python3 -m unittest crates/colm-cli/src/remote_cmd/remote_cases_test.py`：`38 passed`。
+- `(cd gui/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test -- --test-threads=1)`：0 警告；`735 passed; 0 failed; 1 ignored`。
+- `(cd gui && npm run contract && npm run typecheck && npm run lint && npm test && npm run build)`：`check-gui.mjs` 276 项契约、`tsc --noEmit`、`eslint` 0 错误；`test-react.mjs` 22 个套件 `1861 passed; 0 failed`；`vite build` 打包成功。
