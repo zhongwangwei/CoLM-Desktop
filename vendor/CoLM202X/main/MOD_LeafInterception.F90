@@ -768,21 +768,8 @@ CONTAINS
          IF (present(ldew_smelt_out)) ldew_smelt_out = smelt_tmp
          IF (present(ldew_frzc_out)) ldew_frzc_out = frzc_tmp
          IF (present(canopy_phase_heat_out)) canopy_phase_heat_out = heat_tmp
-      CASE (9)
-         CALL LEAF_interception_CoLM202x (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
-                                          prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
-                                          ldew,ldew_rain,ldew_snow,z0m,hu,pg_rain,pg_snow,&
-                                          qintr,qintr_rain,qintr_snow,&
-                                          mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_tmp,xsc_snow_tmp)
-         IF (present(gross_intr_rain))       gross_intr_rain       = max(0._r8, qintr_rain + mt_leaf_qdrp_rain)
-         IF (present(gross_intr_snow))       gross_intr_snow       = max(0._r8, qintr_snow + mt_leaf_qdrp_snow)
-         IF (present(xsc_rain_out))          xsc_rain_out          = xsc_rain_tmp
-         IF (present(xsc_snow_out))          xsc_snow_out          = xsc_snow_tmp
-         IF (present(ldew_smelt_out))        ldew_smelt_out        = 0._r8
-         IF (present(ldew_frzc_out))         ldew_frzc_out         = 0._r8
-         IF (present(canopy_phase_heat_out)) canopy_phase_heat_out = 0._r8
       CASE DEFAULT
-         write(6,*) 'LEAF_interception_wrap requires scheme 1-9'
+         write(6,*) 'LEAF_interception_wrap requires scheme 1-8'
          CALL abort
       END SELECT
 
@@ -901,7 +888,7 @@ CONTAINS
             mt_qdrp_rain_sum = mt_qdrp_rain_sum + mt_leaf_qdrp_rain*pftfrac(i)
             mt_qdrp_snow_sum = mt_qdrp_snow_sum + mt_leaf_qdrp_snow*pftfrac(i)
          ENDDO
-      CASE (2, 3, 4, 5, 6, 7, 9)
+      CASE (2, 3, 4, 5, 6, 7)
          DO i = ps, pe
             p = pftclass(i)
             SELECT CASE (DEF_Interception_scheme)
@@ -941,12 +928,6 @@ CONTAINS
                                              ldew_p(i),ldew_rain_p(i),ldew_snow_p(i),z0m_p(i),hu,pg_rain,pg_snow,&
                                              qintr_p(i),qintr_rain_p(i),qintr_snow_p(i),&
                                              mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_i,xsc_snow_i)
-            CASE (9)
-               CALL LEAF_interception_CoLM202x (deltim,dewmx,forc_us,forc_vs,chil_p(p),sigf_p(i),lai_p(i),sai_p(i),forc_t,tleaf_p(i),&
-                                                prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
-                                                ldew_p(i),ldew_rain_p(i),ldew_snow_p(i),z0m_p(i),hu,pg_rain,pg_snow,&
-                                                qintr_p(i),qintr_rain_p(i),qintr_snow_p(i),&
-                                                mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_i,xsc_snow_i)
             END SELECT
             gross_rain_i = max(0._r8, qintr_rain_p(i) + mt_leaf_qdrp_rain)
             gross_snow_i = max(0._r8, qintr_snow_p(i) + mt_leaf_qdrp_snow)
@@ -988,7 +969,7 @@ CONTAINS
             mt_qdrp_snow_sum = mt_qdrp_snow_sum + mt_leaf_qdrp_snow*pftfrac(i)
          ENDDO
       CASE DEFAULT
-         write(6,*) 'LEAF_interception_pftwrap requires scheme 1-9'
+         write(6,*) 'LEAF_interception_pftwrap requires scheme 1-8'
          CALL abort
       END SELECT
 

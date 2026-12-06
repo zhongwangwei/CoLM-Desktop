@@ -346,7 +346,7 @@ fn model_schemes_expose_complete_discrete_choices_to_the_gui() {
         ("DEF_LULCC_SCHEME", &["1", "2"]),
         (
             "DEF_Interception_scheme",
-            &["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+            &["1", "2", "3", "4", "5", "6", "7", "8"],
         ),
         (
             "DEF_THERMAL_CONDUCTIVITY_SCHEME",

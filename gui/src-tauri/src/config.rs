@@ -2679,12 +2679,12 @@ fn field_runtime_state(
         return hidden("站点 POINT 强迫场始终循环同一文件，此开关不会改变读入");
     }
 
-    // 所有 9 种冠层截留方案（1..=9）均已接入 Fortran 主分支内核（MOD_LeafInterception_Schemes）与 Rust 引擎。
+    // 所有 8 种冠层截留方案（1..=8）均已接入 Fortran 主分支内核（MOD_LeafInterception_Schemes）与 Rust 引擎。
     if name == "DEF_Interception_scheme" {
         return (
             FieldMode::Editable,
             None,
-            vec!["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+            vec!["1", "2", "3", "4", "5", "6", "7", "8"],
         );
     }
 

@@ -22,11 +22,10 @@ pub enum InterceptionScheme {
     Vic = 6,
     Jules = 7,
     CoLM2024 = 8,
-    CoLM202x = 9,
 }
 
 impl InterceptionScheme {
-    /// Parses `DEF_Interception_scheme` (`1..=9`).
+    /// Parses `DEF_Interception_scheme` (`1..=8`).
     pub fn from_code(code: i32) -> Result<Self> {
         match code {
             1 => Ok(Self::CoLM2014),
@@ -37,11 +36,10 @@ impl InterceptionScheme {
             6 => Ok(Self::Vic),
             7 => Ok(Self::Jules),
             8 => Ok(Self::CoLM2024),
-            9 => Ok(Self::CoLM202x),
             other => bail!(
                 "DEF_Interception_scheme = {other}: supported schemes are \
                  1 (CoLM2014), 2 (CLM4.5), 3 (CLM5), 4 (Noah-MP), 5 (MATSIRO), \
-                 6 (VIC), 7 (JULES), 8 (CoLM2024), and 9 (CoLM202x)"
+                 6 (VIC), 7 (JULES), and 8 (CoLM2024)"
             ),
         }
     }
@@ -364,7 +362,7 @@ pub fn canopy_storage_capacity_colm2024(
     }
 }
 
-/// Port of `MOD_LeafInterception.F90` (`DEF_Interception_scheme = 1..=9`).
+/// Port of `MOD_LeafInterception.F90` (`DEF_Interception_scheme = 1..=8`).
 ///
 /// The PFT and PC wrapper is intentionally not duplicated: it calls this same
 /// scalar kernel once per PFT and then fraction-weights the returned fluxes.
@@ -399,10 +397,6 @@ pub fn intercept_canopy(
         InterceptionScheme::Jules => {
             validate(input, water)?;
             Ok(intercept_canopy_jules(input, water))
-        }
-        InterceptionScheme::CoLM202x => {
-            validate(input, water)?;
-            Ok(intercept_canopy_colm202x(input, water))
         }
     }
 }
@@ -1486,91 +1480,6 @@ fn intercept_canopy_jules(
         gross_rain_kg_m2_s: qintr_rain + qdrp_rain,
         gross_snow_kg_m2_s: qintr_snow + qdrp_snow,
     }
-}
-
-/// Scheme 9 (`LEAF_interception_CoLM202x` in `MOD_LeafInterception_Schemes.F90`).
-fn intercept_canopy_colm202x(
-    input: CanopyInterceptionInput,
-    water: &mut CanopyWater,
-) -> CanopyInterceptionFluxes {
-    let dt = input.time_step_seconds;
-    let rain_rate = input.convective_rain_kg_m2_s
-        + input.large_scale_rain_kg_m2_s
-        + input.sprinkler_irrigation_kg_m2_s;
-    let snow_rate = input.convective_snow_kg_m2_s + input.large_scale_snow_kg_m2_s;
-    let lsai = input.leaf_area_index + input.stem_area_index;
-    if lsai <= 1.0e-6 {
-        return bare_ground_unified_release(
-            rain_rate,
-            snow_rate,
-            dt,
-            input.leaf_temperature_k,
-            water,
-        );
-    }
-
-    let satcap = input.maximum_dew_mm * lsai;
-    let p0 = (rain_rate + snow_rate) * dt;
-    let ppc = (input.convective_rain_kg_m2_s + input.convective_snow_kg_m2_s) * dt;
-    let ppl = (input.large_scale_rain_kg_m2_s
-        + input.large_scale_snow_kg_m2_s
-        + input.sprinkler_irrigation_kg_m2_s)
-        * dt;
-
-    let (xsc_rain, xsc_snow) = if input.leaf_temperature_k > FREEZING_K {
-        ((water.total_mm - satcap).max(0.0), 0.0)
-    } else {
-        (0.0, (water.total_mm - satcap).max(0.0))
-    };
-    water.total_mm -= xsc_rain + xsc_snow;
-
-    let (tti_rain, tti_snow, tex_rain, tex_snow) = if p0 > 1.0e-8 {
-        let ap = (ppc / p0) * 20.0 + (ppl / p0) * 0.206e-8;
-        let cp = (ppc / p0) * 0.0001 + (ppl / p0) * 0.9999;
-        let chiv = if input.leaf_angle_distribution.abs() <= 0.01 {
-            0.01
-        } else {
-            input.leaf_angle_distribution
-        };
-        let aa1 = 0.5 - 0.633 * chiv - 0.33 * chiv * chiv;
-        let bb1 = 0.877 * (1.0 - 2.0 * aa1);
-        let exrain = aa1 + bb1;
-        let fpi = 0.25 * (1.0 - (-exrain * lsai).exp());
-        let rain_mm = rain_rate * dt;
-        let tti_rain = rain_mm * (1.0 - fpi);
-        let tti_snow = snow_rate * dt * (1.0 - fpi);
-
-        let mut xs = 1.0;
-        if p0 * fpi > 1.0e-9 {
-            let arg = (satcap - water.total_mm) / (p0 * fpi * ap) - cp / ap;
-            if arg > 1.0e-9 {
-                xs = (-1.0 / 20.0 * arg.ln()).clamp(0.0, 1.0);
-            }
-        }
-        let tex_rain = (rain_mm * fpi * (ap / 20.0 * (1.0 - (-20.0 * xs).exp()) + cp * xs)
-            - (satcap - water.total_mm).max(0.0) * xs)
-            .max(0.0)
-            .min(rain_mm - tti_rain);
-        (tti_rain, tti_snow, tex_rain, 0.0)
-    } else {
-        (0.0, 0.0, 0.0, 0.0)
-    };
-
-    unified_scheme_fluxes(
-        dt,
-        rain_rate,
-        snow_rate,
-        p0,
-        xsc_rain,
-        xsc_snow,
-        tti_rain,
-        tti_snow,
-        tex_rain,
-        tex_snow,
-        input.vegetation_snow,
-        input.leaf_temperature_k,
-        water,
-    )
 }
 
 /// `LEAF_interception_CoLM2014` 开头（`DEF_VEG_SNOW`）：总量非法时由分量重建（分量也非法就清零）；
