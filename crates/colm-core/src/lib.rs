@@ -266,7 +266,8 @@ pub use ground_humidity::{
     GroundHumidityInput, GroundHumidityState,
 };
 pub use ground_temperature::{
-    ground_emissivity, ground_temperature, GroundTemperatureInput, GroundTemperatureState,
+    ground_emissivity, ground_emissivity_with_satellite, ground_temperature,
+    GroundTemperatureInput, GroundTemperatureState,
 };
 pub use ground_thermal_step::{
     ground_thermal_step, GroundThermalStepInput, GroundThermalStepState,

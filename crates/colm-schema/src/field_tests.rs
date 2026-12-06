@@ -29,14 +29,15 @@ fn the_table_has_the_measured_number_of_fields() {
     // 新增 44 个（材料运移的 `DEF_USE_ISOTOPE`/`DEF_SOLUTE_*`/`DEF_MT_*`/`DEF_ISO_*`、
     // rawdata 的 `DEF_rawdata_namelist`/`DEF_USE_GLC30`/`DEF_USE_ESACCI` 等），
     // 顶层 312 变 325、总数 964。
+    // 上游 25a324db 新增 `DEF_USE_SatelliteEmissivity`，顶层 325 变 326、总数 965。
     // 若这个数再变了，要么上游改了，要么生成器漏了 —— 两种都必须有人看一眼。
     let total = all().len();
     assert!(
         (900..=1000).contains(&total),
-        "expected roughly 964 fields, got {total}"
+        "expected roughly 965 fields, got {total}"
     );
     let top = all().iter().filter(|f| f.owner.is_none()).count();
-    assert_eq!(top, 325, "top-level count changed");
+    assert_eq!(top, 326, "top-level count changed");
 }
 
 #[test]

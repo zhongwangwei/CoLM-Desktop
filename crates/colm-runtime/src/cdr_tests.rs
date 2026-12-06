@@ -1814,6 +1814,7 @@ fn p5_application_map_cropland_mask_and_max_ph_filter_rock_doses() {
         snicar: false,
         aerosol_readin: false,
         aerosol_climatology: false,
+        satellite_emissivity: false,
         hydraulic_model: HydraulicModel::VanGenuchten,
         variably_saturated_flow: false,
         plant_hydraulics: false,

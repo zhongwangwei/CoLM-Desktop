@@ -1803,6 +1803,7 @@ fn simple_site_roots_unused(nml: &Path, doc: &colm_namelist::Document) -> Result
             "DEF_USE_METHANE", "DEF_USE_SEDIMENT",
             "DEF_URBAN_RUN", "DEF_USE_CROP", "DEF_USE_OZONESTRESS",
             "DEF_USE_OZONEDATA", "DEF_USE_SNICAR", "DEF_USE_LULCC", "DEF_Aerosol_Readin",
+            "DEF_USE_SatelliteEmissivity",
             "DEF_USE_IRRIGATION", "DEF_USE_BEDROCK"].iter().any(|key| logical(key) != Some(false))
         // 溶质没有布尔开关：`DEF_SOLUTE_NAMES` 非空就是材料运移在跑。
         || doc

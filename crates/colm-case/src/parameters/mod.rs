@@ -783,6 +783,8 @@ pub fn field_section(name: &str, group: Option<&str>) -> Option<&'static str> {
         "CHECKEQUILIBRIUM",
         // 上游 7d2fca93 新增的冠层结构/辐射方案开关。
         "RS_CROWN_STRUCTURE",
+        // 上游 d6cd4f58 新增的卫星地表比辐射率开关。
+        "SATELLITEEMISSIVITY",
         // 基流优化是预热期的产流参数调整（`MOD_Opt_Baseflow`），不属于数据同化；放在
         // 「数据同化」里会随 DataAssimilation 宏一起被整栏隐藏。
         "OPTIMIZE_BASEFLOW",

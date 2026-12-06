@@ -44,6 +44,7 @@ fn physics() -> LandPhysicsParameters {
         snicar: false,
         aerosol_readin: false,
         aerosol_climatology: false,
+        satellite_emissivity: false,
         hydraulic_model: HydraulicModel::VanGenuchten,
         variably_saturated_flow: false,
         plant_hydraulics: false,

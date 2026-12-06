@@ -294,6 +294,7 @@ fn standard_lct_snow_soil_step_carries_active_snow_and_soil_columns() {
     let input = StandardLctSnowSoilInput {
         snicar: None,
         material: None,
+        satellite_emissivity: None,
         energy,
         snow_water: SnowWaterInput {
             time_step_seconds: 1800.0,
@@ -426,6 +427,7 @@ fn standard_lct_snow_soil_step_credits_the_thermal_condensation_to_the_soil() {
         StandardLctSnowSoilInput {
             snicar: None,
             material: None,
+            satellite_emissivity: None,
             energy,
             snow_water: SnowWaterInput {
                 time_step_seconds: 1800.0,
@@ -545,6 +547,7 @@ fn standard_lct_snow_soil_step_rereads_the_layer_count_after_newsnow() {
         StandardLctSnowSoilInput {
             snicar: None,
             material: None,
+            satellite_emissivity: None,
             energy,
             snow_water: SnowWaterInput {
                 time_step_seconds: 1800.0,
@@ -996,4 +999,97 @@ fn the_step_end_surface_temperature_follows_the_combined_snow_layer_count() {
     // 雪层全部并进土壤：雪槽里的旧温度不再算数。
     state.snow.layer_count = 0;
     assert_eq!(state.surface_temperature_k(), 271.0);
+}
+
+#[test]
+fn snow_soil_step_applies_satellite_emissivity_only_without_snow() {
+    let forcing = prepare_runtime_forcing(RuntimeForcingInput {
+        air_temperature_k: 290.0,
+        specific_humidity: 0.008,
+        surface_pressure_pa: 101_325.0,
+        precipitation_kg_m2_s: 0.0,
+        eastward_wind_m_s: 2.5,
+        northward_or_scalar_wind_m_s: 1.0,
+        wind_is_vector: true,
+        downward_shortwave_w_m2: 360.0,
+        downward_longwave_w_m2: 330.0,
+        calendar_day: 180.5,
+        longitude_radians: 0.0,
+        latitude_radians: 0.5,
+        grid_longitude_radians: 0.5,
+        grid_latitude_radians: 0.5,
+        boundary_layer_height_m: None,
+    })
+    .unwrap();
+    let energy = input(forcing);
+    let base_state = StandardLctSnowSoilState {
+        irrigation: None,
+        energy: energy_state(forcing),
+        snow: RuntimeSnowColumn::empty(),
+        soil_temperature_k: vec![289.0, 289.0],
+        soil_water: Water2014SoilState {
+            liquid_water_kg_m2: vec![20.0, 80.0],
+            ice_water_kg_m2: vec![0.0, 0.0],
+            water_table_depth_m: 1.0,
+            aquifer_water_mm: 100.0,
+            surface_water_mm: 0.0,
+            wetland_water_mm: 0.0,
+            matric_potential_mm: vec![-10_000.0; 2],
+            hydraulic_conductivity_mm_s: vec![0.0; 2],
+        },
+        lake: None,
+        urban: None,
+        bgc: None,
+        snicar: None,
+        material: None,
+        cdr: None,
+    };
+    let snow_water = SnowWaterInput {
+        time_step_seconds: 1800.0,
+        irreducible_saturation: 0.03,
+        impermeable_porosity: 0.05,
+        rainfall_kg_m2_s: 0.0,
+        evaporation_kg_m2_s: 0.0,
+        dew_kg_m2_s: 0.0,
+        sublimation_kg_m2_s: 0.0,
+        frost_kg_m2_s: 0.0,
+    };
+
+    let mut bare_state = base_state.clone();
+    let bare_out = standard_lct_snow_soil_step(
+        StandardLctSnowSoilInput {
+            energy,
+            snow_water,
+            soil_water: water_input(),
+            snicar: None,
+            material: None,
+            satellite_emissivity: Some(0.91),
+        },
+        &mut bare_state,
+    )
+    .unwrap();
+    assert_eq!(bare_out.energy.ground_emissivity, 0.91);
+
+    let mut snow_state = base_state;
+    snow_state.snow.layer_count = -1;
+    snow_state.snow.water_equivalent_kg_m2 = 5.0;
+    snow_state.snow.depth_m = 0.05;
+    snow_state.snow.ground_snow_fraction = 0.5;
+    snow_state.snow.temperature_k[crate::snow::snow_layer_slot(0)] = 270.0;
+    snow_state.snow.ice_water_kg_m2[crate::snow::snow_layer_slot(0)] = 5.0;
+    snow_state.snow.thickness_m[crate::snow::snow_layer_slot(0)] = 0.05;
+    snow_state.snow.node_depth_m[crate::snow::snow_layer_slot(0)] = -0.025;
+    let snow_out = standard_lct_snow_soil_step(
+        StandardLctSnowSoilInput {
+            energy,
+            snow_water,
+            soil_water: water_input(),
+            snicar: None,
+            material: None,
+            satellite_emissivity: Some(0.91),
+        },
+        &mut snow_state,
+    )
+    .unwrap();
+    assert_eq!(snow_out.energy.ground_emissivity, 0.97);
 }
