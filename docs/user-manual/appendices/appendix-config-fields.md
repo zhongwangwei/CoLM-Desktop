@@ -220,7 +220,7 @@
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
 | 172 | `DEF_CheckEquilibrium` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 173 | `DEF_Interception_scheme` | 水热过程 | `nl_colm` | integer | `1` | 1, 2, 3, 4, 5, 6, 7, 8, 9 |  |  |  |
+| 173 | `DEF_Interception_scheme` | 水热过程 | `nl_colm` | integer | `1` | 1, 2, 3, 4, 5, 6, 7, 8 |  |  |  |
 | 174 | `DEF_Optimize_Baseflow` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
 | 175 | `DEF_RSS_SCHEME` | 水热过程 | `nl_colm` | integer | `1` | 0, 1, 2, 3, 4, 5, 6 |  |  |  |
 | 176 | `DEF_RS_CROWN_STRUCTURE` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |

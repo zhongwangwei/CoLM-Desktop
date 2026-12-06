@@ -372,7 +372,6 @@ MODULE MOD_Namelist
    ! 6: VIC 5.0
    ! 7: JULES
    ! 8: CoLM2024
-   ! 9: CoLM202x
    integer :: DEF_Interception_scheme = 1
 
    ! ----- SOIL parameters and supercool water setting ------

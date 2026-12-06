@@ -9,12 +9,11 @@ MODULE MOD_LeafInterception_Schemes
 !   5: LEAF_interception_MATSIRO
 !   6: LEAF_interception_VIC
 !   7: LEAF_interception_JULES
-!   9: LEAF_interception_CoLM202x
 !
 ! Adapted from extends/interception/MOD_LeafInterception_Extended.F90 with:
 !   - subroutine-local scratch variables (safe under OpenMP)
 !   - runtime DEF_USE_CoLMDEBUG guard instead of #ifdef CoLMDEBUG
-!   - DEF_VEG_SNOW rain/snow pool synchronization for unified-storage schemes (2, 9)
+!   - DEF_VEG_SNOW rain/snow pool synchronization for unified-storage scheme (2)
 !   - optional qdrp/xsc diagnostics for MaterialTransport gross interception
 
    USE MOD_Precision
@@ -24,7 +23,6 @@ MODULE MOD_LeafInterception_Schemes
    IMPLICIT NONE
 
    PRIVATE
-   PUBLIC :: LEAF_interception_CoLM202x
    PUBLIC :: LEAF_interception_CLM4
    PUBLIC :: LEAF_interception_CLM5
    PUBLIC :: LEAF_interception_NOAHMP
@@ -33,232 +31,13 @@ MODULE MOD_LeafInterception_Schemes
    PUBLIC :: LEAF_interception_JULES
 
    real(r8), parameter ::  CICE        = 2.094E06  !specific heat capacity of ice (j/m3/k)
-   real(r8), parameter ::  bp          = 20.
    real(r8), parameter ::  CWAT        = 4.188E06  !specific heat capacity of water (j/m3/k)
-   real(r8), parameter ::  pcoefs(2,2) = reshape((/20.0_r8, 0.206e-8_r8, 0.0001_r8, 0.9999_r8/), (/2,2/))
 
    ! Tolerance for interception water balance checks [mm]
    ! Used by check_interception_balance subroutine under DEF_USE_CoLMDEBUG
    real(r8), parameter ::  INTERCEPTION_BALANCE_TOL = 1.0e-5_r8
 
 CONTAINS
-
-   SUBROUTINE LEAF_interception_CoLM202x (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
-                                          prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler,&
-                                          ldew,ldew_rain,ldew_snow,z0m,hu,pg_rain,pg_snow,&
-                                          qintr,qintr_rain,qintr_snow,&
-                                          qdrp_rain_out,qdrp_snow_out,xsc_rain_out,xsc_snow_out)
-!DESCRIPTION
-!===========
-   ! Calculation of interception and drainage of precipitation (under development)
-   ! the scheme developed by Zhongwang wei @ SYSU (not finished yet)
-
-!Original Author:
-!-------------------
-   !---Zhongwang Wei @ SYSU
-
-!References:
-!-------------------
-   !---Zhong, F., Jiang, S., van Dijk, A.I., Ren, L., Schellekens, J. and Miralles, D.G., 2022.
-   !   Revisiting large-scale interception patterns constrained by a synthesis of global experimental
-   !   data. Hydrology and Earth System Sciences, 26(21), pp.5647-5667.
-
-   IMPLICIT NONE
-
-   real(r8), intent(in) :: deltim       !seconds in a time step [second]
-   real(r8), intent(in) :: dewmx        !maximum dew [mm]
-   real(r8), intent(in) :: forc_us      !wind speed
-   real(r8), intent(in) :: forc_vs      !wind speed
-   real(r8), intent(in) :: chil         !leaf angle distribution factor
-   real(r8), intent(in) :: prc_rain     !convective rainfall [mm/s]
-   real(r8), intent(in) :: prc_snow     !convective snowfall [mm/s]
-   real(r8), intent(in) :: prl_rain     !large-scale rainfall [mm/s]
-   real(r8), intent(in) :: prl_snow     !large-scale snowfall [mm/s]
-   real(r8), intent(in) :: qflx_irrig_sprinkler ! irrigation and sprinkler water flux [mm/s]
-   real(r8), intent(in) :: sigf         !fraction of veg cover, excluding snow-covered veg [-]
-   real(r8), intent(in) :: lai          !leaf area index [-]
-   real(r8), intent(in) :: sai          !stem area index [-]
-   real(r8), intent(in) :: tair         !air temperature [K]
-   real(r8), intent(in) :: tleaf        !sunlit canopy leaf temperature [K]
-
-   real(r8), intent(inout) :: ldew      !depth of water on foliage [mm]
-   real(r8), intent(inout) :: ldew_rain !depth of water on foliage [mm]
-   real(r8), intent(inout) :: ldew_snow !depth of water on foliage [mm]
-   real(r8), intent(in)    :: z0m       !roughness length
-   real(r8), intent(in)    :: hu        !forcing height of U
-
-   real(r8), intent(out) :: pg_rain     !rainfall onto ground including canopy runoff [kg/(m2 s)]
-   real(r8), intent(out) :: pg_snow     !snowfall onto ground including canopy runoff [kg/(m2 s)]
-   real(r8), intent(out) :: qintr       !interception [kg/(m2 s)]
-   real(r8), intent(out) :: qintr_rain  !rainfall interception (mm h2o/s)
-   real(r8), intent(out) :: qintr_snow  !snowfall interception (mm h2o/s)
-   real(r8), intent(out), optional :: qdrp_rain_out, qdrp_snow_out
-   real(r8), intent(out), optional :: xsc_rain_out, xsc_snow_out
-
-   real(r8) :: satcap, lsai, chiv, ppc, ppl, p0, fpi, alpha_rain, pinf
-   real(r8) :: tti_rain, tti_snow, tex_rain, tex_snow, vegt, xs
-   real(r8) :: ap, cp, aa1, bb1, exrain, arg, w
-   real(r8) :: thru_rain, thru_snow, xsc_rain, xsc_snow
-   real(r8) :: qdrp_rain_tmp, qdrp_snow_tmp, xsc_rain_tmp, xsc_snow_tmp
-
-      qdrp_rain_tmp = 0._r8
-      qdrp_snow_tmp = 0._r8
-      xsc_rain_tmp  = 0._r8
-      xsc_snow_tmp  = 0._r8
-
-      IF (lai+sai > 1e-6) THEN
-         lsai   = lai + sai
-         vegt   = lsai
-         satcap = dewmx*vegt
-
-         p0  = (prc_rain + prc_snow + prl_rain + prl_snow + qflx_irrig_sprinkler)*deltim
-         ppc = (prc_rain+prc_snow)*deltim
-         ppl = (prl_rain+prl_snow+qflx_irrig_sprinkler)*deltim
-
-         w = ldew+p0
-
-         IF (tleaf > tfrz) THEN
-            xsc_rain = max(0., ldew-satcap)
-            xsc_snow = 0.
-         ELSE
-            xsc_rain = 0.
-            xsc_snow = max(0., ldew-satcap)
-         ENDIF
-         ldew = ldew - (xsc_rain + xsc_snow)
-
-         ap = pcoefs(2,1)
-         cp = pcoefs(2,2)
-
-         IF (p0 > 1.e-8) THEN
-            ap = ppc/p0 * pcoefs(1,1) + ppl/p0 * pcoefs(2,1)
-            cp = ppc/p0 * pcoefs(1,2) + ppl/p0 * pcoefs(2,2)
-            !----------------------------------------------------------------------
-            !      proportional saturated area (xs) and leaf drainage(tex)
-            !-----------------------------------------------------------------------
-            chiv = chil
-            IF ( abs(chiv) .le. 0.01 ) chiv = 0.01
-            aa1 = 0.5 - 0.633 * chiv - 0.33 * chiv * chiv
-            bb1 = 0.877 * ( 1. - 2. * aa1 )
-            exrain = aa1 + bb1
-
-            ! coefficient of interception
-            ! set fraction of potential interception to max 0.25 (Lawrence et al. 2007)
-            alpha_rain = 0.25
-            fpi = alpha_rain * ( 1.-exp(-exrain*lsai) )
-            tti_rain = (prc_rain+prl_rain+qflx_irrig_sprinkler)*deltim * ( 1.-fpi )
-            tti_snow = (prc_snow+prl_snow)*deltim * ( 1.-fpi )
-
-            xs = 1.
-            IF (p0*fpi>1.e-9) THEN
-               arg = (satcap-ldew)/(p0*fpi*ap) - cp/ap
-               IF (arg>1.e-9) THEN
-                  xs = -1./bp * log( arg )
-                  xs = min( xs, 1. )
-                  xs = max( xs, 0. )
-               ENDIF
-            ENDIF
-
-            ! assume no fall down of the intercepted snowfall in a time step drainage
-            tex_rain = (prc_rain+prl_rain+qflx_irrig_sprinkler)*deltim * fpi * (ap/bp*(1.-exp(-bp*xs))+cp*xs) &
-                     - max(0., (satcap-ldew)) * xs
-            tex_rain = max( tex_rain, 0. )
-            ! Ensure physical constraint: tex_rain + tti_rain <= total rain input
-            tex_rain = min( tex_rain, (prc_rain+prl_rain+qflx_irrig_sprinkler)*deltim - tti_rain )
-            tex_snow = 0.
-
-            IF (DEF_USE_CoLMDEBUG) THEN
-               IF (tex_rain+tex_snow+tti_rain+tti_snow-p0 > 1.e-10) THEN
-                  write(6,*) 'tex_ + tti_ > p0 in interception code : '
-               ENDIF
-            ENDIF
-
-         ELSE
-            ! all intercepted by canopy leves for very small precipitation
-            tti_rain = 0.
-            tti_snow = 0.
-            tex_rain = 0.
-            tex_snow = 0.
-         ENDIF
-
-         !----------------------------------------------------------------------
-         !   total throughfall (thru) and store augmentation
-         !----------------------------------------------------------------------
-
-         thru_rain = tti_rain + tex_rain
-         thru_snow = tti_snow + tex_snow
-         pinf = p0 - (thru_rain + thru_snow)
-         ldew = ldew + pinf
-
-         IF (DEF_VEG_SNOW) THEN
-            IF (tleaf > tfrz) THEN
-               ldew_rain = ldew
-               ldew_snow = 0._r8
-            ELSE
-               ldew_rain = 0._r8
-               ldew_snow = ldew
-            ENDIF
-         ENDIF
-
-         pg_rain = (xsc_rain + thru_rain) / deltim
-         pg_snow = (xsc_snow + thru_snow) / deltim
-         qintr   = pinf / deltim
-
-         qintr_rain = prc_rain + prl_rain + qflx_irrig_sprinkler - thru_rain / deltim
-         qintr_snow = prc_snow + prl_snow - thru_snow / deltim
-
-         IF (deltim > 0._r8) THEN
-            qdrp_rain_tmp = max(tex_rain, 0._r8) / deltim
-            qdrp_snow_tmp = max(tex_snow, 0._r8) / deltim
-            xsc_rain_tmp  = xsc_rain / deltim
-            xsc_snow_tmp  = xsc_snow / deltim
-         ENDIF
-
-         IF (DEF_USE_CoLMDEBUG) THEN
-            w = w - ldew - (pg_rain+pg_snow)*deltim
-            IF (abs(w) > INTERCEPTION_BALANCE_TOL) THEN
-               write(6,*) 'something wrong in interception code : '
-               write(6,*) w, ldew, (pg_rain+pg_snow)*deltim, satcap
-               CALL abort
-            ENDIF
-
-            IF (DEF_VEG_SNOW) THEN
-               CALL check_interception_balance('CoLM202x', &
-                    ldew, ldew_rain, ldew_snow, pg_rain, pg_snow, &
-                    qintr, qintr_rain, qintr_snow)
-            ENDIF
-         ENDIF
-
-      ELSE
-         ! Release canopy water based on temperature (unified storage scheme)
-         IF (ldew > 0.) THEN
-            IF (tleaf > tfrz) THEN
-               xsc_rain_tmp = ldew / deltim
-               pg_rain = prc_rain + prl_rain + qflx_irrig_sprinkler + ldew/deltim
-               pg_snow = prc_snow + prl_snow
-            ELSE
-               xsc_snow_tmp = ldew / deltim
-               pg_rain = prc_rain + prl_rain + qflx_irrig_sprinkler
-               pg_snow = prc_snow + prl_snow + ldew/deltim
-            ENDIF
-         ELSE
-            pg_rain = prc_rain + prl_rain + qflx_irrig_sprinkler
-            pg_snow = prc_snow + prl_snow
-         ENDIF
-
-         ldew  = 0.
-         ldew_rain  = 0.
-         ldew_snow  = 0.
-         qintr = 0.
-         qintr_rain = 0.
-         qintr_snow = 0.
-      ENDIF
-
-      IF (present(qdrp_rain_out)) qdrp_rain_out = qdrp_rain_tmp
-      IF (present(qdrp_snow_out)) qdrp_snow_out = qdrp_snow_tmp
-      IF (present(xsc_rain_out))  xsc_rain_out  = xsc_rain_tmp
-      IF (present(xsc_snow_out))  xsc_snow_out  = xsc_snow_tmp
-
-   END SUBROUTINE LEAF_interception_CoLM202x
 
    SUBROUTINE LEAF_interception_CLM4 (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
                                        prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler,&

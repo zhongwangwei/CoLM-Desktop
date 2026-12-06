@@ -700,17 +700,17 @@ test('CN runtime defaults preserve quoting and platform paths without inventing 
   assert.deepEqual(cnInitialStatePatch(empty(), {}, {}), {});
 });
 
-test('interception editing offers all supported schemes 1 through 9', () => {
+test('interception editing offers all supported schemes 1 through 8', () => {
   const field = {
     name: 'DEF_Interception_scheme',
     kind: 'integer',
-    values: ['1', '2', '3', '4', '5', '6', '7', '8', '9'],
+    values: ['1', '2', '3', '4', '5', '6', '7', '8'],
   };
   for (const scheme of field.values) {
     assert.equal(fieldLiteral(field, scheme), scheme);
   }
   assert.throws(() => fieldLiteral(field, '0'), /supported/);
-  assert.throws(() => fieldLiteral(field, '10'), /supported/);
+  assert.throws(() => fieldLiteral(field, '9'), /supported/);
 });
 
 test('VIC file defaults preserve the runtime convention and missing-data sentinels', () => {

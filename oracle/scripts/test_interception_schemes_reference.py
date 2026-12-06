@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check canopy interception schemes 2..=7 and 9 against compiled Fortran reference."""
+"""Check canopy interception schemes 2..=7 against compiled Fortran reference."""
 import argparse
 import csv
 import os
@@ -66,7 +66,7 @@ CASES = [
     ("no_veg_snow_warm", 0, 1800.0, 0.1, 3.0, 4.0, 0.005, 1.0, 2.2, 0.3, 285.0, 284.0, 6.0e-4, 1.0e-4, 2.0e-4, 0.0, 0.0, 0.4, 0.4, 0.0),
 ]
 
-SCHEMES = [2, 3, 4, 5, 6, 7, 9]
+SCHEMES = [2, 3, 4, 5, 6, 7]
 
 STUBS_F90 = """
 MODULE MOD_Precision
@@ -136,10 +136,6 @@ program driver
         pg_rain, pg_snow, qintr, qintr_rain, qintr_snow, qdrp_rain, qdrp_snow, xsc_rain, xsc_snow)
     case (7)
       call LEAF_interception_JULES(deltim, dewmx, forc_us, forc_vs, chil, sigf, lai, sai, tair, tleaf, &
-        prc_rain, prc_snow, prl_rain, prl_snow, irrig, ldew, ldew_rain, ldew_snow, 0.1_r8, 10.0_r8, &
-        pg_rain, pg_snow, qintr, qintr_rain, qintr_snow, qdrp_rain, qdrp_snow, xsc_rain, xsc_snow)
-    case (9)
-      call LEAF_interception_CoLM202x(deltim, dewmx, forc_us, forc_vs, chil, sigf, lai, sai, tair, tleaf, &
         prc_rain, prc_snow, prl_rain, prl_snow, irrig, ldew, ldew_rain, ldew_snow, 0.1_r8, 10.0_r8, &
         pg_rain, pg_snow, qintr, qintr_rain, qintr_snow, qdrp_rain, qdrp_snow, xsc_rain, xsc_snow)
     case default

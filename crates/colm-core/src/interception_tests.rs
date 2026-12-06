@@ -433,5 +433,5 @@ fn extended_interception_schemes_match_fortran_reference_and_conserve_water() {
         );
         count += 1;
     }
-    assert_eq!(count, 63);
+    assert_eq!(count, 54);
 }

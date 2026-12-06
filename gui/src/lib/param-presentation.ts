@@ -968,7 +968,6 @@ const OPTIONS: Readonly<Record<string, Record<string, readonly string[]>>> = Obj
     6: pair('VIC 冠层截留', 'VIC interception'),
     7: pair('JULES 冠层截留', 'JULES interception'),
     8: pair('CoLM 2024 冠层截留', 'CoLM 2024 interception'),
-    9: pair('CoLM 202x 冠层截留', 'CoLM 202x interception'),
   },
   DEF_THERMAL_CONDUCTIVITY_SCHEME: {
     1: pair('Farouki（1981）', 'Farouki (1981)'),

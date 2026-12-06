@@ -497,9 +497,9 @@ fn vegetation_snow_is_no_longer_an_unported_branch() {
     );
 }
 
-/// 截获方案：1..=9 全部支持，越界档位拒绝。
+/// 截获方案：1..=8 全部支持，越界档位拒绝。
 #[test]
-fn interception_schemes_one_through_nine_are_accepted_and_out_of_range_are_refused() {
+fn interception_schemes_one_through_eight_are_accepted_and_out_of_range_are_refused() {
     for (code, expected) in [
         (1, colm_core::InterceptionScheme::CoLM2014),
         (2, colm_core::InterceptionScheme::Clm45),
@@ -509,7 +509,6 @@ fn interception_schemes_one_through_nine_are_accepted_and_out_of_range_are_refus
         (6, colm_core::InterceptionScheme::Vic),
         (7, colm_core::InterceptionScheme::Jules),
         (8, colm_core::InterceptionScheme::CoLM2024),
-        (9, colm_core::InterceptionScheme::CoLM202x),
     ] {
         let parsed = land_physics_parameters(
             &case_with(&format!("DEF_Interception_scheme = {code}")),
@@ -524,7 +523,7 @@ fn interception_schemes_one_through_nine_are_accepted_and_out_of_range_are_refus
         default.interception_scheme,
         colm_core::InterceptionScheme::CoLM2014
     );
-    for invalid in [0, 10] {
+    for invalid in [0, 9, 10] {
         let error = land_physics_parameters(
             &case_with(&format!("DEF_Interception_scheme = {invalid}")),
             LandCoverScheme::Igbp,

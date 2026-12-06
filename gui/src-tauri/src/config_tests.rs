@@ -3001,12 +3001,12 @@ fn expert_core_tuning_validation_matches_fortran_limits() {
 }
 
 #[test]
-fn interception_choices_expose_all_nine_schemes_in_both_engines() {
+fn interception_choices_expose_all_eight_schemes_in_both_engines() {
     let macros = ["SinglePoint", "LULC_IGBP"].into_iter().collect();
     let fortran =
         field_states_for_engine_at("&nl_colm\n/\n", &macros, None, Some("fortran")).unwrap();
     let rust = field_states_for_engine_at("&nl_colm\n/\n", &macros, None, Some("rust")).unwrap();
-    let expected = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    let expected = ["1", "2", "3", "4", "5", "6", "7", "8"];
     assert_eq!(
         runtime_state(&rust, "DEF_Interception_scheme").allowed_values,
         expected

@@ -1798,7 +1798,7 @@ fn simple_site_roots_unused(nml: &Path, doc: &colm_namelist::Document) -> Result
         || logical("DEF_USE_Campbell_SOIL_MODEL") != Some(true)
         || logical("DEF_USE_LCT") != Some(true)
         || !matches!(integer("DEF_Runoff_SCHEME"), Some(0 | 2 | 3))
-        || !matches!(integer("DEF_Interception_scheme"), Some(1..=7 | 9))
+        || !matches!(integer("DEF_Interception_scheme"), Some(1..=7))
         || ["DEF_USE_PFT", "DEF_USE_PC", "DEF_USE_BGC", "DEF_USE_ISOTOPE",
             "DEF_USE_METHANE", "DEF_USE_SEDIMENT",
             "DEF_URBAN_RUN", "DEF_USE_CROP", "DEF_USE_OZONESTRESS",

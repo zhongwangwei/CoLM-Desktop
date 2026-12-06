@@ -162,7 +162,7 @@ pub struct LandPhysicsParameters {
     pub vegetation_snow: bool,
     /// `DEF_SPLIT_SOILSNOW`：土面与雪面分开算温度、比湿与凝结（默认 `.false.`）。
     pub split_soil_snow: bool,
-    /// `DEF_Interception_scheme`（1..=9）。
+    /// `DEF_Interception_scheme`（1..=8）。
     pub interception_scheme: colm_core::InterceptionScheme,
     /// 本算例编译的地类分类体系。
     pub land_cover_scheme: LandCoverScheme,
