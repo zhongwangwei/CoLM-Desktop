@@ -1687,29 +1687,45 @@ fn recorded_remote_control_runs(
     Ok(entries)
 }
 
-fn read_verified_remote_control_record(
+#[derive(Clone, Copy)]
+enum RemoteCdrRole {
+    Treatment,
+    Control,
+}
+
+impl RemoteCdrRole {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Treatment => "主算例（Treatment）",
+            Self::Control => "对照算例",
+        }
+    }
+}
+
+fn read_verified_remote_case_record(
     run_dir: &std::path::Path,
     expected_host: &str,
+    role: RemoteCdrRole,
 ) -> Result<String, String> {
+    let role_label = role.label();
     let bytes = match std::fs::read(run_dir.join(".colm-remote.json")) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(
-                "对照算例尚无已完成的服务器运行记录，无法在服务器上配对计算；请先在同服务器完成对照运行，或将主算例结果完整取回本机后再配对"
-                    .into(),
-            );
+            return Err(format!(
+                "{role_label}尚无已完成的服务器运行记录，无法在服务器上配对计算；请先在同服务器完成{role_label}运行，或将主算例结果完整取回本机后再配对"
+            ));
         }
-        Err(error) => return Err(format!("读取对照算例远程作业记录失败：{error}")),
+        Err(error) => return Err(format!("读取{role_label}远程作业记录失败：{error}")),
     };
     let record: Value =
-        serde_json::from_slice(&bytes).map_err(|_| "对照算例的远程作业记录不合法")?;
-    let ctrl_host = record["host"]
+        serde_json::from_slice(&bytes).map_err(|_| format!("{role_label}的远程作业记录不合法"))?;
+    let host = record["host"]
         .as_str()
         .filter(|h| !h.is_empty() && !h.contains(|c: char| c.is_whitespace() || c.is_control()))
-        .ok_or("对照算例的远程作业记录缺少有效主机")?;
-    if ctrl_host != expected_host {
+        .ok_or_else(|| format!("{role_label}的远程作业记录缺少有效主机"))?;
+    if host != expected_host {
         return Err(format!(
-            "对照算例位于服务器 {ctrl_host}，与当前算例服务器 {expected_host} 不一致"
+            "{role_label}位于服务器 {host}，与当前服务器 {expected_host} 不一致"
         ));
     }
     let remote_case = record["remote_case"]
@@ -1721,8 +1737,22 @@ fn read_verified_remote_control_record(
                 && !dir.contains(|c: char| c.is_control() || c == '\\')
                 && !dir.split('/').any(|part| matches!(part, "." | ".."))
         })
-        .ok_or("对照算例的远程作业记录缺少有效的服务器结果目录 remote_case")?;
+        .ok_or_else(|| format!("{role_label}的远程作业记录缺少有效的服务器结果目录 remote_case"))?;
     Ok(remote_case.trim_end_matches('/').to_owned())
+}
+
+fn remote_verified_result_dir(
+    case_dir: &str,
+    expected_host: &str,
+    role: RemoteCdrRole,
+) -> Result<String, String> {
+    remote_verified_result_dir_with(case_dir, expected_host, role, |source| {
+        let history = colm_history::History::open_default().map_err(|error| error.to_string())?;
+        history
+            .import_case(source)
+            .map_err(|error| error.to_string())?;
+        recorded_remote_control_runs(&history, source)
+    })
 }
 
 /// Resolve the completed server result directory (`remote_case`, e.g. `.../runs/<op>`) for a
@@ -1732,15 +1762,20 @@ pub(crate) fn remote_control_result_dir(
     control_case: &str,
     expected_host: &str,
 ) -> Result<String, String> {
-    remote_control_result_dir_with(control_case, expected_host, |source| {
-        let history = colm_history::History::open_default().map_err(|error| error.to_string())?;
-        history
-            .import_case(source)
-            .map_err(|error| error.to_string())?;
-        recorded_remote_control_runs(&history, source)
-    })
+    remote_verified_result_dir(control_case, expected_host, RemoteCdrRole::Control)
 }
 
+/// Verify that a remote Treatment case used in paired `cdr-summary` has completed successfully on
+/// `expected_host` and is not pending, failed, cancelled, running, unreconciled, or missing from
+/// history.
+pub(crate) fn verify_remote_treatment_completed(
+    treatment_case: &str,
+    expected_host: &str,
+) -> Result<String, String> {
+    remote_verified_result_dir(treatment_case, expected_host, RemoteCdrRole::Treatment)
+}
+
+#[cfg(test)]
 fn remote_control_result_dir_with<F>(
     control_case: &str,
     expected_host: &str,
@@ -1749,28 +1784,60 @@ fn remote_control_result_dir_with<F>(
 where
     F: FnOnce(&std::path::Path) -> Result<Vec<RemoteControlRunEntry>, String>,
 {
-    let source = run_source(control_case)?;
+    remote_verified_result_dir_with(control_case, expected_host, RemoteCdrRole::Control, lookup)
+}
+
+#[cfg(test)]
+fn verify_remote_treatment_completed_with<F>(
+    treatment_case: &str,
+    expected_host: &str,
+    lookup: F,
+) -> Result<String, String>
+where
+    F: FnOnce(&std::path::Path) -> Result<Vec<RemoteControlRunEntry>, String>,
+{
+    remote_verified_result_dir_with(
+        treatment_case,
+        expected_host,
+        RemoteCdrRole::Treatment,
+        lookup,
+    )
+}
+
+fn remote_verified_result_dir_with<F>(
+    case_dir: &str,
+    expected_host: &str,
+    role: RemoteCdrRole,
+    lookup: F,
+) -> Result<String, String>
+where
+    F: FnOnce(&std::path::Path) -> Result<Vec<RemoteControlRunEntry>, String>,
+{
+    let role_label = role.label();
+    let source = run_source(case_dir)?;
     match source.join(".colm-remote-pending.json").try_exists() {
         Ok(true) => {
-            return Err(
-                "对照算例的远程提交尚未完成确认，不能用于配对计算；请先核对对照作业状态".into(),
-            );
+            return Err(format!(
+                "{role_label}的远程提交尚未完成确认，不能用于配对计算；请先核对{role_label}作业状态"
+            ));
         }
         Ok(false) => (),
-        Err(error) => return Err(format!("检查对照算例远程提交意图失败：{error}")),
+        Err(error) => return Err(format!("检查{role_label}远程提交意图失败：{error}")),
     }
 
-    let target = PathBuf::from(control_case)
+    let target = PathBuf::from(case_dir)
         .canonicalize()
-        .map_err(|e| format!("无法打开对照算例目录：{e}"))?;
+        .map_err(|e| format!("无法打开{role_label}目录：{e}"))?;
     let manifest_path = target.join(colm_model::RUN_MANIFEST);
     if manifest_path.is_file() {
-        let bytes =
-            std::fs::read(&manifest_path).map_err(|e| format!("读取对照运行清单失败：{e}"))?;
+        let bytes = std::fs::read(&manifest_path)
+            .map_err(|e| format!("读取{role_label}运行清单失败：{e}"))?;
         let run: colm_model::MaterializedRun =
-            serde_json::from_slice(&bytes).map_err(|_| "对照运行清单格式无效")?;
+            serde_json::from_slice(&bytes).map_err(|_| format!("{role_label}运行清单格式无效"))?;
         if run.run_case.canonicalize().map_err(|e| e.to_string())? != target {
-            return Err("对照运行目录与清单记录身份不一致，不能用于配对计算".into());
+            return Err(format!(
+                "{role_label}运行目录与清单记录身份不一致，不能用于配对计算"
+            ));
         }
         let entries = lookup(&source)?;
         let matching = entries.iter().find(|entry| {
@@ -1782,45 +1849,47 @@ where
                     == target
         });
         let Some(entry) = matching else {
-            return Err("对照运行在历史台账中无已完成的服务器运行记录，不能用于配对计算".into());
+            return Err(format!(
+                "{role_label}在历史台账中无已完成的服务器运行记录，不能用于配对计算"
+            ));
         };
         if entry.needs_reconciliation {
-            return Err(
-                "对照算例的远程运行状态尚待核对（可能未正常完成），请先核对状态后再配对计算".into(),
-            );
+            return Err(format!(
+                "{role_label}的远程运行状态尚待核对（可能未正常完成），请先核对状态后再配对计算"
+            ));
         }
         if !matches!(entry.status.as_str(), "succeeded" | "completed") {
             return Err(format!(
-                "对照算例的远程运行状态为 {}（尚未成功完成），不能作为对照基准",
+                "{role_label}的远程运行状态为 {}（尚未成功完成），不能用于配对计算",
                 entry.status
             ));
         }
-        return read_verified_remote_control_record(&target, expected_host);
+        return read_verified_remote_case_record(&target, expected_host, role);
     }
 
     let entries = lookup(&source)?;
     let Some(latest) = entries.first() else {
-        return Err(
-            "对照算例尚无已完成的服务器运行记录，无法在服务器上配对计算；请先在同服务器完成对照运行，或将主算例结果完整取回本机后再配对"
-                .into(),
-        );
+        return Err(format!(
+            "{role_label}尚无已完成的服务器运行记录，无法在服务器上配对计算；请先在同服务器完成{role_label}运行，或将主算例结果完整取回本机后再配对"
+        ));
     };
     if latest.needs_reconciliation {
-        return Err(
-            "对照算例最近一次服务器运行状态尚待核对（可能未正常完成），不能自动配对；请先核对状态，或手动指定具体已成功的运行目录"
-                .into(),
-        );
+        return Err(format!(
+            "{role_label}最近一次服务器运行状态尚待核对（可能未正常完成），不能自动配对；请先核对状态，或手动指定具体已成功的运行目录"
+        ));
     }
     if !matches!(latest.status.as_str(), "succeeded" | "completed") {
         return Err(format!(
-            "对照算例最近一次服务器运行状态为 {}（尚未成功完成），不能自动回退旧结果配对；请先完成对照运行，或手动指定具体已成功的运行目录",
+            "{role_label}最近一次服务器运行状态为 {}（尚未成功完成），不能自动回退旧结果配对；请先完成{role_label}运行，或手动指定具体已成功的运行目录",
             latest.status
         ));
     }
     if !latest.run_case.join(".colm-remote.json").is_file() {
-        return Err("对照算例最近一次已完成的服务器作业缺少远程身份文件，无法确认结果目录".into());
+        return Err(format!(
+            "{role_label}最近一次已完成的服务器作业缺少远程身份文件，无法确认结果目录"
+        ));
     }
-    read_verified_remote_control_record(&latest.run_case, expected_host)
+    read_verified_remote_case_record(&latest.run_case, expected_host, role)
 }
 
 /// 调度与环境的参数（编内核、跑算例共用）。
@@ -3420,6 +3489,126 @@ mod server_case_routing_tests {
         let pend_err =
             remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", succeeded_lookup())
                 .unwrap_err();
+        assert!(pend_err.contains("尚未完成确认"), "got: {pend_err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_treatment_verification_rejects_incomplete_runs_and_accepts_succeeded() {
+        let root = std::env::temp_dir().join(format!("colm-treat-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = root.join("treat_case");
+        let run_dir = src.join("runs").join("op-treat-1");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(src.join("case.nml"), "&nl_colm\n/\n").unwrap();
+        std::fs::write(
+            run_dir.join(colm_model::RUN_MANIFEST),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": 1,
+                "operation_id": "op-treat-1",
+                "source_case": src,
+                "run_case": run_dir,
+                "version": {"id": "official", "revision": 1},
+                "code": {"kind": "official", "workspace": null, "commit": null, "source_sha256": "0".repeat(64)},
+                "case_sha256": "0".repeat(64),
+                "effective_nml_sha256": "0".repeat(64),
+                "overlay_sha256": "0".repeat(64),
+                "revision_fingerprint": "0".repeat(64),
+                "artifact_paths": [],
+                "inputs": {}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            run_dir.join(".colm-remote.json"),
+            br#"{"host":"hpc-a","remote_case":"/srv/cases/treat_case/runs/op-treat-1"}"#,
+        )
+        .unwrap();
+
+        let completed_lookup = || {
+            let run_case = run_dir.clone();
+            move |_: &std::path::Path| {
+                Ok(vec![RemoteControlRunEntry {
+                    operation_id: "op-treat-1".into(),
+                    run_case: run_case.clone(),
+                    status: "completed".into(),
+                    needs_reconciliation: false,
+                }])
+            }
+        };
+        assert_eq!(
+            verify_remote_treatment_completed_with(
+                run_dir.to_str().unwrap(),
+                "hpc-a",
+                completed_lookup()
+            )
+            .unwrap(),
+            "/srv/cases/treat_case/runs/op-treat-1"
+        );
+
+        for bad_status in ["failed", "cancelled", "running"] {
+            let bad_lookup = |_: &std::path::Path| {
+                Ok(vec![RemoteControlRunEntry {
+                    operation_id: "op-treat-1".into(),
+                    run_case: run_dir.clone(),
+                    status: bad_status.into(),
+                    needs_reconciliation: false,
+                }])
+            };
+            let err = verify_remote_treatment_completed_with(
+                run_dir.to_str().unwrap(),
+                "hpc-a",
+                bad_lookup,
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("主算例（Treatment）") && err.contains(bad_status),
+                "got: {err}"
+            );
+        }
+
+        let recon_err =
+            verify_remote_treatment_completed_with(run_dir.to_str().unwrap(), "hpc-a", |_| {
+                Ok(vec![RemoteControlRunEntry {
+                    operation_id: "op-treat-1".into(),
+                    run_case: run_dir.clone(),
+                    status: "succeeded".into(),
+                    needs_reconciliation: true,
+                }])
+            })
+            .unwrap_err();
+        assert!(
+            recon_err.contains("主算例（Treatment）") && recon_err.contains("尚待核对"),
+            "got: {recon_err}"
+        );
+
+        let missing_hist_err =
+            verify_remote_treatment_completed_with(run_dir.to_str().unwrap(), "hpc-a", |_| {
+                Ok(Vec::new())
+            })
+            .unwrap_err();
+        assert!(
+            missing_hist_err.contains("历史台账"),
+            "got: {missing_hist_err}"
+        );
+
+        let host_err = verify_remote_treatment_completed_with(
+            run_dir.to_str().unwrap(),
+            "hpc-b",
+            completed_lookup(),
+        )
+        .unwrap_err();
+        assert!(host_err.contains("不一致"), "got: {host_err}");
+
+        std::fs::write(src.join(".colm-remote-pending.json"), br#"{"schema":1}"#).unwrap();
+        let pend_err = verify_remote_treatment_completed_with(
+            run_dir.to_str().unwrap(),
+            "hpc-a",
+            completed_lookup(),
+        )
+        .unwrap_err();
         assert!(pend_err.contains("尚未完成确认"), "got: {pend_err}");
 
         let _ = std::fs::remove_dir_all(&root);

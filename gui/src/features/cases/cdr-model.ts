@@ -347,7 +347,10 @@ export function parseAllowedLandtypesStrict(raw: string): ParsedListResult<numbe
   const trimmed = raw.trim();
   if (!trimmed) return { values, invalid };
 
-  for (const token of trimmed.split(/[,\s]+/).filter(Boolean)) {
+  const tokens = trimmed.split(/[,\s]+/).filter(Boolean);
+  if (tokens.length === 0) return { values, invalid: [trimmed] };
+
+  for (const token of tokens) {
     if (!/^\d+$/.test(token)) {
       invalid.push(token);
       continue;
@@ -371,7 +374,10 @@ export function parseScheduleYearsStrict(raw: string): ParsedListResult<number> 
   const trimmed = raw.trim();
   if (!trimmed) return { values: [], invalid };
 
-  for (const token of trimmed.split(/[,\s]+/).filter(Boolean)) {
+  const tokens = trimmed.split(/[,\s]+/).filter(Boolean);
+  if (tokens.length === 0) return { values: [], invalid: [trimmed] };
+
+  for (const token of tokens) {
     if (!/^\d+$/.test(token)) {
       invalid.push(token);
       continue;
@@ -392,10 +398,13 @@ export function parseSchedulePairsStrict(raw: string): ParsedListResult<[number,
   const trimmed = raw.trim();
   if (!trimmed) return { values, invalid };
 
-  for (const token of trimmed
+  const tokens = trimmed
     .split(',')
     .map((s) => s.trim())
-    .filter(Boolean)) {
+    .filter(Boolean);
+  if (tokens.length === 0) return { values, invalid: [trimmed] };
+
+  for (const token of tokens) {
     const parts = token
       .split(/[:@/\s]+/)
       .map((s) => s.trim())

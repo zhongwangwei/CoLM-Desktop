@@ -100,6 +100,8 @@ test('strict CDR scope parsers reject malformed tokens instead of silently dropp
     invalid: [],
   });
   assert.deepEqual(parseAllowedLandtypesStrict(''), { values: [], invalid: [] });
+  assert.deepEqual(parseAllowedLandtypesStrict(','), { values: [], invalid: [','] });
+  assert.deepEqual(parseAllowedLandtypesStrict(' , , '), { values: [], invalid: [', ,'] });
   assert.deepEqual(parseAllowedLandtypesStrict('12，14'), {
     values: [],
     invalid: ['12，14'],
@@ -113,6 +115,9 @@ test('strict CDR scope parsers reject malformed tokens instead of silently dropp
     values: [2020, 2022, 2025],
     invalid: [],
   });
+  assert.deepEqual(parseScheduleYearsStrict(''), { values: [], invalid: [] });
+  assert.deepEqual(parseScheduleYearsStrict(','), { values: [], invalid: [','] });
+  assert.deepEqual(parseScheduleYearsStrict(' , , '), { values: [], invalid: [', ,'] });
   assert.deepEqual(parseScheduleYearsStrict('2020, 0, 10000, 2022a'), {
     values: [2020],
     invalid: ['0', '10000', '2022a'],
@@ -125,6 +130,9 @@ test('strict CDR scope parsers reject malformed tokens instead of silently dropp
     ],
     invalid: [],
   });
+  assert.deepEqual(parseSchedulePairsStrict(''), { values: [], invalid: [] });
+  assert.deepEqual(parseSchedulePairsStrict(','), { values: [], invalid: [','] });
+  assert.deepEqual(parseSchedulePairsStrict(' , , '), { values: [], invalid: [', ,'] });
   assert.deepEqual(parseSchedulePairsStrict('115:25, 400:10, 90:-2, bad'), {
     values: [[115, 25]],
     invalid: ['400:10', '90:-2', 'bad'],

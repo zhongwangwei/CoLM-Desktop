@@ -151,8 +151,28 @@ pub async fn cdr_clone_control(case_dir: String, dest_dir: String) -> Result<Str
     .await
 }
 
+async fn remote_paired_control_flags_with<FTreat, TreatFut, FCtrl, CtrlFut>(
+    control: Option<String>,
+    verify_treatment: FTreat,
+    resolve_control: FCtrl,
+) -> Result<Vec<(&'static str, String)>, String>
+where
+    FTreat: FnOnce() -> TreatFut,
+    TreatFut: std::future::Future<Output = Result<(), String>>,
+    FCtrl: FnOnce(String) -> CtrlFut,
+    CtrlFut: std::future::Future<Output = Result<String, String>>,
+{
+    let Some(ctrl) = control else {
+        return Ok(Vec::new());
+    };
+    verify_treatment().await?;
+    let remote_ctrl = resolve_control(ctrl).await?;
+    Ok(vec![("--control", remote_ctrl)])
+}
+
 /// Read companion `<case>_cdr_hist_*.nc` files and return carbon-ledger KPIs + time series JSON.
-/// When `control_dir` is supplied, computes paired `Treatment − Control` ERW net deltas.
+/// When `control_dir` is supplied, verifies both Treatment and Control runs completed before
+/// computing paired `Treatment − Control` ERW net deltas.
 #[tauri::command]
 pub async fn cdr_summary(
     app: tauri::AppHandle,
@@ -164,16 +184,31 @@ pub async fn cdr_summary(
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     });
     if let Some(host) = crate::remote::results_on_server(&case_dir) {
-        let mut extra: Vec<(&str, String)> = Vec::new();
-        if let Some(ctrl) = control {
-            let expected_host = host.clone();
-            let remote_ctrl = tauri::async_runtime::spawn_blocking(move || {
-                crate::remote::remote_control_result_dir(&ctrl, &expected_host)
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            extra.push(("--control", remote_ctrl));
-        }
+        let treatment_dir = case_dir.clone();
+        let treatment_host = host.clone();
+        let control_host = host.clone();
+        let extra = remote_paired_control_flags_with(
+            control,
+            move || async move {
+                tauri::async_runtime::spawn_blocking(move || {
+                    crate::remote::verify_remote_treatment_completed(
+                        &treatment_dir,
+                        &treatment_host,
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                Ok(())
+            },
+            move |ctrl| async move {
+                tauri::async_runtime::spawn_blocking(move || {
+                    crate::remote::remote_control_result_dir(&ctrl, &control_host)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            },
+        )
+        .await?;
         return crate::remote::read_on_server(&app, &host, case_dir, "cdr-summary", extra).await;
     }
     let mut args = vec!["cdr-summary".into(), case_dir];
@@ -195,7 +230,7 @@ pub async fn cdr_summary(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_cdr_sync_outcome, save_cdr_config_with};
+    use super::{apply_cdr_sync_outcome, remote_paired_control_flags_with, save_cdr_config_with};
     use crate::remote_cases::{SyncCommitted, SyncFailure};
 
     #[test]
@@ -296,5 +331,61 @@ mod tests {
         );
         assert_eq!(std::fs::read(&cdr_path).unwrap(), old_bytes);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_paired_control_flags_requires_verified_treatment_when_control_is_given() {
+        // 1. Single-run inspection (control = None) skips paired completion gates.
+        let treat_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ctrl_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let t1 = treat_called.clone();
+        let c1 = ctrl_called.clone();
+        let single = tauri::async_runtime::block_on(remote_paired_control_flags_with(
+            None,
+            move || async move {
+                t1.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+            move |ctrl| async move {
+                c1.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(ctrl)
+            },
+        ))
+        .unwrap();
+        assert!(single.is_empty());
+        assert!(!treat_called.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!ctrl_called.load(std::sync::atomic::Ordering::SeqCst));
+
+        // 2. Paired accounting rejects unverified/incomplete Treatment before resolving Control.
+        let ctrl_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let c2 = ctrl_called.clone();
+        let err = tauri::async_runtime::block_on(remote_paired_control_flags_with(
+            Some("/local/ctrl".into()),
+            || async {
+                Err("主算例（Treatment）的远程运行状态为 running（尚未成功完成）".into())
+            },
+            move |ctrl| async move {
+                c2.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(ctrl)
+            },
+        ))
+        .unwrap_err();
+        assert!(err.contains("Treatment"), "got: {err}");
+        assert!(
+            !ctrl_called.load(std::sync::atomic::Ordering::SeqCst),
+            "Control resolution must not run when Treatment verification fails"
+        );
+
+        // 3. Verified Treatment + Control returns paired `--control` flag.
+        let paired = tauri::async_runtime::block_on(remote_paired_control_flags_with(
+            Some("/local/ctrl".into()),
+            || async { Ok(()) },
+            |_| async { Ok("/srv/cases/ctrl/runs/op-1".into()) },
+        ))
+        .unwrap();
+        assert_eq!(
+            paired,
+            vec![("--control", "/srv/cases/ctrl/runs/op-1".into())]
+        );
     }
 }
