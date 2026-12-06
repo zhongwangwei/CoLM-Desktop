@@ -968,6 +968,7 @@ const OPTIONS: Readonly<Record<string, Record<string, readonly string[]>>> = Obj
     6: pair('VIC 冠层截留', 'VIC interception'),
     7: pair('JULES 冠层截留', 'JULES interception'),
     8: pair('CoLM 2024 冠层截留', 'CoLM 2024 interception'),
+    9: pair('CoLM 202x 冠层截留', 'CoLM 202x interception'),
   },
   DEF_THERMAL_CONDUCTIVITY_SCHEME: {
     1: pair('Farouki（1981）', 'Farouki (1981)'),
@@ -1230,8 +1231,6 @@ export function technicalFieldHint(path: string, lang = 'zh') {
 
 // Optional path sentinels describe absence; they are not a closed list of filenames.
 export function fieldInputOptions(name: string, kind: string, values: string[]): string[] {
-  if (name.toUpperCase() === 'DEF_INTERCEPTION_SCHEME')
-    return values.length ? values.filter((value) => ['1', '8'].includes(value.trim())) : ['1', '8'];
   const character = kind.toLowerCase().startsWith('character') || kind.toLowerCase() === 'string';
   const path = name.split(/[_%]/).some((token) => /^(file|dir|path|namelist)$/i.test(token));
   return character &&

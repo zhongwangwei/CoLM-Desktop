@@ -1,12 +1,55 @@
 //! Canopy precipitation interception from MOD_LeafInterception.F90.
 
-use crate::LibmPow;
-use anyhow::{ensure, Result};
+use crate::phase_change::LATENT_HEAT_FUSION_J_KG;
+use crate::{f77, LibmPow, FREEZING_K};
+use anyhow::{bail, ensure, Result};
 use colm_numeric::Contract;
 
-use crate::FREEZING_K;
+const ICE_HEAT_CAPACITY_J_M3_K: f64 = 2.094e6;
+const WATER_HEAT_CAPACITY_J_M3_K: f64 = 4.188e6;
+const WATER_DENSITY_KG_M3: f64 = 1000.0;
+const ICE_DENSITY_KG_M3: f64 = 917.0;
 
-use crate::f77;
+/// Canopy interception parameterization selected by `DEF_Interception_scheme`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InterceptionScheme {
+    #[default]
+    CoLM2014 = 1,
+    Clm45 = 2,
+    Clm5 = 3,
+    NoahMp = 4,
+    Matsiro = 5,
+    Vic = 6,
+    Jules = 7,
+    CoLM2024 = 8,
+    CoLM202x = 9,
+}
+
+impl InterceptionScheme {
+    /// Parses `DEF_Interception_scheme` (`1..=9`).
+    pub fn from_code(code: i32) -> Result<Self> {
+        match code {
+            1 => Ok(Self::CoLM2014),
+            2 => Ok(Self::Clm45),
+            3 => Ok(Self::Clm5),
+            4 => Ok(Self::NoahMp),
+            5 => Ok(Self::Matsiro),
+            6 => Ok(Self::Vic),
+            7 => Ok(Self::Jules),
+            8 => Ok(Self::CoLM2024),
+            9 => Ok(Self::CoLM202x),
+            other => bail!(
+                "DEF_Interception_scheme = {other}: supported schemes are \
+                 1 (CoLM2014), 2 (CLM4.5), 3 (CLM5), 4 (Noah-MP), 5 (MATSIRO), \
+                 6 (VIC), 7 (JULES), 8 (CoLM2024), and 9 (CoLM202x)"
+            ),
+        }
+    }
+
+    pub const fn code(self) -> i32 {
+        self as i32
+    }
+}
 
 /// Mutable canopy water pools in mm water equivalent.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,13 +62,16 @@ pub struct CanopyWater {
 /// One timestep of precipitation and canopy geometry used by leaf interception.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CanopyInterceptionInput {
+    pub scheme: InterceptionScheme,
     pub time_step_seconds: f64,
     pub maximum_dew_mm: f64,
     pub eastward_wind_m_s: f64,
     pub northward_wind_m_s: f64,
     pub leaf_angle_distribution: f64,
+    pub vegetation_free_fraction: f64,
     pub leaf_area_index: f64,
     pub stem_area_index: f64,
+    pub air_temperature_k: f64,
     pub leaf_temperature_k: f64,
     pub convective_rain_kg_m2_s: f64,
     pub convective_snow_kg_m2_s: f64,
@@ -33,7 +79,7 @@ pub struct CanopyInterceptionInput {
     pub large_scale_snow_kg_m2_s: f64,
     pub sprinkler_irrigation_kg_m2_s: f64,
     pub vegetation_snow: bool,
-    /// `DEF_Interception_scheme = 8`（CoLM2024）要的冠层结构；方案 1 为 `None`。
+    /// `DEF_Interception_scheme = 8`（CoLM2024）要的冠层结构；其他方案为 `None`。
     pub colm2024: Option<Colm2024Canopy>,
 }
 
@@ -318,12 +364,50 @@ pub fn canopy_storage_capacity_colm2024(
     }
 }
 
-/// Port of MOD_LeafInterception.F90:LEAF_interception_CoLM2014.
+/// Port of `MOD_LeafInterception.F90` (`DEF_Interception_scheme = 1..=9`).
 ///
 /// The PFT and PC wrapper is intentionally not duplicated: it calls this same
 /// scalar kernel once per PFT and then fraction-weights the returned fluxes.
-///
 pub fn intercept_canopy(
+    input: CanopyInterceptionInput,
+    water: &mut CanopyWater,
+) -> Result<CanopyInterceptionFluxes> {
+    match input.scheme {
+        InterceptionScheme::CoLM2014 | InterceptionScheme::CoLM2024 => {
+            intercept_canopy_colm2014(input, water)
+        }
+        InterceptionScheme::Clm45 => {
+            validate(input, water)?;
+            Ok(intercept_canopy_clm45(input, water))
+        }
+        InterceptionScheme::Clm5 => {
+            validate(input, water)?;
+            Ok(intercept_canopy_clm5(input, water))
+        }
+        InterceptionScheme::NoahMp => {
+            validate(input, water)?;
+            Ok(intercept_canopy_noahmp(input, water))
+        }
+        InterceptionScheme::Matsiro => {
+            validate(input, water)?;
+            Ok(intercept_canopy_matsiro(input, water))
+        }
+        InterceptionScheme::Vic => {
+            validate(input, water)?;
+            Ok(intercept_canopy_vic(input, water))
+        }
+        InterceptionScheme::Jules => {
+            validate(input, water)?;
+            Ok(intercept_canopy_jules(input, water))
+        }
+        InterceptionScheme::CoLM202x => {
+            validate(input, water)?;
+            Ok(intercept_canopy_colm202x(input, water))
+        }
+    }
+}
+
+fn intercept_canopy_colm2014(
     input: CanopyInterceptionInput,
     water: &mut CanopyWater,
 ) -> Result<CanopyInterceptionFluxes> {
@@ -583,6 +667,912 @@ pub fn intercept_canopy(
     })
 }
 
+fn bare_ground_unified_release(
+    rain_rate: f64,
+    snow_rate: f64,
+    dt: f64,
+    leaf_temperature_k: f64,
+    water: &mut CanopyWater,
+) -> CanopyInterceptionFluxes {
+    let (released_rain, released_snow) = if water.total_mm > 0.0 {
+        if leaf_temperature_k > FREEZING_K {
+            (water.total_mm / dt, 0.0)
+        } else {
+            (0.0, water.total_mm / dt)
+        }
+    } else {
+        (0.0, 0.0)
+    };
+    *water = CanopyWater {
+        total_mm: 0.0,
+        rain_mm: 0.0,
+        snow_mm: 0.0,
+    };
+    CanopyInterceptionFluxes {
+        ground_rain_kg_m2_s: rain_rate + released_rain,
+        ground_snow_kg_m2_s: snow_rate + released_snow,
+        retained_kg_m2_s: 0.0,
+        retained_rain_kg_m2_s: 0.0,
+        retained_snow_kg_m2_s: 0.0,
+        released_rain_kg_m2_s: released_rain,
+        released_snow_kg_m2_s: released_snow,
+        gross_rain_kg_m2_s: 0.0,
+        gross_snow_kg_m2_s: 0.0,
+    }
+}
+
+fn bare_ground_phase_release(
+    rain_rate: f64,
+    snow_rate: f64,
+    dt: f64,
+    water: &mut CanopyWater,
+) -> CanopyInterceptionFluxes {
+    let released_rain = water.rain_mm / dt;
+    let released_snow = water.snow_mm / dt;
+    *water = CanopyWater {
+        total_mm: 0.0,
+        rain_mm: 0.0,
+        snow_mm: 0.0,
+    };
+    CanopyInterceptionFluxes {
+        ground_rain_kg_m2_s: rain_rate + released_rain,
+        ground_snow_kg_m2_s: snow_rate + released_snow,
+        retained_kg_m2_s: 0.0,
+        retained_rain_kg_m2_s: 0.0,
+        retained_snow_kg_m2_s: 0.0,
+        released_rain_kg_m2_s: released_rain,
+        released_snow_kg_m2_s: released_snow,
+        gross_rain_kg_m2_s: 0.0,
+        gross_snow_kg_m2_s: 0.0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn unified_scheme_fluxes(
+    dt: f64,
+    rain_rate: f64,
+    snow_rate: f64,
+    p0: f64,
+    xsc_rain: f64,
+    xsc_snow: f64,
+    tti_rain: f64,
+    tti_snow: f64,
+    tex_rain: f64,
+    tex_snow: f64,
+    vegetation_snow: bool,
+    leaf_temperature_k: f64,
+    water: &mut CanopyWater,
+) -> CanopyInterceptionFluxes {
+    let thru_rain = tti_rain + tex_rain;
+    let thru_snow = tti_snow + tex_snow;
+    let pinf = p0 - (thru_rain + thru_snow);
+    water.total_mm += pinf;
+    if vegetation_snow {
+        if leaf_temperature_k > FREEZING_K {
+            water.rain_mm = water.total_mm;
+            water.snow_mm = 0.0;
+        } else {
+            water.rain_mm = 0.0;
+            water.snow_mm = water.total_mm;
+        }
+    }
+    let qintr_rain = rain_rate - thru_rain / dt;
+    let qintr_snow = snow_rate - thru_snow / dt;
+    let qdrp_rain = tex_rain.max(0.0) / dt;
+    let qdrp_snow = tex_snow.max(0.0) / dt;
+    CanopyInterceptionFluxes {
+        ground_rain_kg_m2_s: (xsc_rain + thru_rain) / dt,
+        ground_snow_kg_m2_s: (xsc_snow + thru_snow) / dt,
+        retained_kg_m2_s: pinf / dt,
+        retained_rain_kg_m2_s: qintr_rain,
+        retained_snow_kg_m2_s: qintr_snow,
+        released_rain_kg_m2_s: xsc_rain / dt,
+        released_snow_kg_m2_s: xsc_snow / dt,
+        gross_rain_kg_m2_s: qintr_rain + qdrp_rain,
+        gross_snow_kg_m2_s: qintr_snow + qdrp_snow,
+    }
+}
+
+fn phase_change_and_excess(
+    leaf_temperature_k: f64,
+    satcap_rain: f64,
+    satcap_snow: f64,
+    water: &mut CanopyWater,
+    xsc_rain: &mut f64,
+    xsc_snow: &mut f64,
+) {
+    if leaf_temperature_k > FREEZING_K {
+        if water.snow_mm > 1.0e-8 {
+            let melt = water
+                .snow_mm
+                .min(
+                    (leaf_temperature_k - FREEZING_K) * ICE_HEAT_CAPACITY_J_M3_K * water.snow_mm
+                        / ICE_DENSITY_KG_M3
+                        / LATENT_HEAT_FUSION_J_KG,
+                )
+                .max(0.0);
+            water.snow_mm -= melt;
+            water.rain_mm += melt;
+            let excess = (water.rain_mm - satcap_rain).max(0.0);
+            *xsc_rain += excess;
+            water.rain_mm -= excess;
+        }
+    } else if water.rain_mm > 1.0e-8 {
+        let freeze = water
+            .rain_mm
+            .min(
+                (FREEZING_K - leaf_temperature_k) * WATER_HEAT_CAPACITY_J_M3_K * water.rain_mm
+                    / WATER_DENSITY_KG_M3
+                    / LATENT_HEAT_FUSION_J_KG,
+            )
+            .max(0.0);
+        water.snow_mm += freeze;
+        water.rain_mm -= freeze;
+        let excess = (water.snow_mm - satcap_snow).max(0.0);
+        *xsc_snow += excess;
+        water.snow_mm -= excess;
+    }
+}
+
+/// Scheme 2 (`LEAF_interception_CLM4` in `MOD_LeafInterception_Schemes.F90`).
+fn intercept_canopy_clm45(
+    input: CanopyInterceptionInput,
+    water: &mut CanopyWater,
+) -> CanopyInterceptionFluxes {
+    let dt = input.time_step_seconds;
+    let rain_rate = input.convective_rain_kg_m2_s
+        + input.large_scale_rain_kg_m2_s
+        + input.sprinkler_irrigation_kg_m2_s;
+    let snow_rate = input.convective_snow_kg_m2_s + input.large_scale_snow_kg_m2_s;
+    let lsai = input.leaf_area_index + input.stem_area_index;
+    if lsai <= 1.0e-6 {
+        return bare_ground_unified_release(
+            rain_rate,
+            snow_rate,
+            dt,
+            input.leaf_temperature_k,
+            water,
+        );
+    }
+
+    let satcap = input.maximum_dew_mm * lsai;
+    let p0 = (rain_rate + snow_rate) * dt;
+    let (xsc_rain, xsc_snow) = if input.leaf_temperature_k > FREEZING_K {
+        ((water.total_mm - satcap).max(0.0), 0.0)
+    } else {
+        (0.0, (water.total_mm - satcap).max(0.0))
+    };
+    water.total_mm -= xsc_rain + xsc_snow;
+
+    let (tti_rain, tti_snow, tex_rain, tex_snow) = if p0 > 1.0e-8 {
+        let fpi = 0.25 * (1.0 - (-0.5 * lsai).exp());
+        let rain_mm = rain_rate * dt;
+        let tti_rain = rain_mm * (1.0 - fpi);
+        let tti_snow = snow_rate * dt * (1.0 - fpi);
+        let tex_rain = (rain_mm * fpi + water.total_mm - satcap)
+            .max(0.0)
+            .min(rain_mm - tti_rain);
+        (tti_rain, tti_snow, tex_rain, 0.0)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+
+    unified_scheme_fluxes(
+        dt,
+        rain_rate,
+        snow_rate,
+        p0,
+        xsc_rain,
+        xsc_snow,
+        tti_rain,
+        tti_snow,
+        tex_rain,
+        tex_snow,
+        input.vegetation_snow,
+        input.leaf_temperature_k,
+        water,
+    )
+}
+
+/// Scheme 3 (`LEAF_interception_CLM5` in `MOD_LeafInterception_Schemes.F90`).
+fn intercept_canopy_clm5(
+    input: CanopyInterceptionInput,
+    water: &mut CanopyWater,
+) -> CanopyInterceptionFluxes {
+    let dt = input.time_step_seconds;
+    let rain_rate = input.convective_rain_kg_m2_s
+        + input.large_scale_rain_kg_m2_s
+        + input.sprinkler_irrigation_kg_m2_s;
+    let snow_rate = input.convective_snow_kg_m2_s + input.large_scale_snow_kg_m2_s;
+    let lsai = input.leaf_area_index + input.stem_area_index;
+    if lsai <= 1.0e-6 {
+        return bare_ground_phase_release(rain_rate, snow_rate, dt, water);
+    }
+
+    let p0 = (rain_rate + snow_rate) * dt;
+    water.total_mm = water.rain_mm + water.snow_mm;
+    let satcap_rain = input.maximum_dew_mm * lsai;
+    let satcap_snow = satcap_rain * 60.0;
+
+    let (tti_rain, tti_snow, tex_rain, tex_snow, unl_snow) = if p0 > 1.0e-8 {
+        let fpi_rain = 1.0 * lsai.tanh();
+        let fpi_snow = 1.0 * (1.0 - (-0.5 * lsai).exp());
+        let rain_mm = rain_rate * dt;
+        let snow_mm = snow_rate * dt;
+        let tti_rain = rain_mm * (1.0 - fpi_rain);
+        let tti_snow = snow_mm * (1.0 - fpi_snow);
+        water.rain_mm = (water.rain_mm + rain_mm * fpi_rain).max(0.0);
+        water.snow_mm = (water.snow_mm + snow_mm * fpi_snow).max(0.0);
+
+        let mut tex_rain = 0.0;
+        let mut tex_snow = 0.0;
+        let mut unl_snow = 0.0;
+        if water.snow_mm > 1.0e-8 {
+            let u10 = (input.eastward_wind_m_s * input.eastward_wind_m_s
+                + input.northward_wind_m_s * input.northward_wind_m_s)
+                .sqrt();
+            let unl_temp =
+                (water.snow_mm * (input.leaf_temperature_k - FREEZING_K) / 1.87e5).max(0.0);
+            let unl_wind = (u10 * water.snow_mm / 1.56e5).max(0.0);
+            unl_snow = (unl_temp + unl_wind).min(water.snow_mm);
+            water.snow_mm -= unl_snow;
+        }
+        if input.leaf_temperature_k > FREEZING_K {
+            let xliqrun = ((water.rain_mm - satcap_rain) / dt).max(0.0);
+            if xliqrun > 0.0 {
+                tex_rain = xliqrun * dt;
+                water.rain_mm = satcap_rain;
+            }
+        } else {
+            let xsnorun = ((water.snow_mm - satcap_snow) / dt).max(0.0);
+            if xsnorun > 0.0 {
+                tex_snow = xsnorun * dt;
+                water.snow_mm = satcap_snow;
+            }
+        }
+        (tti_rain, tti_snow, tex_rain, tex_snow, unl_snow)
+    } else {
+        (0.0, 0.0, 0.0, 0.0, 0.0)
+    };
+
+    let thru_rain = tti_rain + tex_rain;
+    let thru_snow = tti_snow + tex_snow + unl_snow;
+    water.total_mm = water.rain_mm + water.snow_mm;
+    let qintr_rain = rain_rate - thru_rain / dt;
+    let qintr_snow = snow_rate - thru_snow / dt;
+    let qdrp_rain = tex_rain.max(0.0) / dt;
+    let qdrp_snow = (tex_snow + unl_snow).max(0.0) / dt;
+    CanopyInterceptionFluxes {
+        ground_rain_kg_m2_s: thru_rain / dt,
+        ground_snow_kg_m2_s: thru_snow / dt,
+        retained_kg_m2_s: (p0 - thru_rain - thru_snow) / dt,
+        retained_rain_kg_m2_s: qintr_rain,
+        retained_snow_kg_m2_s: qintr_snow,
+        released_rain_kg_m2_s: 0.0,
+        released_snow_kg_m2_s: 0.0,
+        gross_rain_kg_m2_s: qintr_rain + qdrp_rain,
+        gross_snow_kg_m2_s: qintr_snow + qdrp_snow,
+    }
+}
+
+/// Scheme 4 (`LEAF_interception_NOAHMP` in `MOD_LeafInterception_Schemes.F90`).
+fn intercept_canopy_noahmp(
+    input: CanopyInterceptionInput,
+    water: &mut CanopyWater,
+) -> CanopyInterceptionFluxes {
+    let dt = input.time_step_seconds;
+    let rain_rate = input.convective_rain_kg_m2_s
+        + input.large_scale_rain_kg_m2_s
+        + input.sprinkler_irrigation_kg_m2_s;
+    let snow_rate = input.convective_snow_kg_m2_s + input.large_scale_snow_kg_m2_s;
+    let lsai = input.leaf_area_index + input.stem_area_index;
+    if lsai <= 1.0e-6 {
+        return bare_ground_phase_release(rain_rate, snow_rate, dt, water);
+    }
+
+    let fvegc = (1.0 - (-0.52 * lsai).exp()).max(0.05);
+    let satcap_rain = fvegc * input.maximum_dew_mm * lsai;
+    let bdfall = 67.92 + 51.25 * (2.5_f64.min(input.leaf_temperature_k - 273.15) / 2.59).exp();
+    let satcap_snow = (fvegc * 6.6 * (0.27 + 46.0 / bdfall) * lsai).max(0.0);
+
+    let p0 = (rain_rate + snow_rate).max(0.0) * dt;
+    let ppc = (input.convective_rain_kg_m2_s + input.convective_snow_kg_m2_s).max(0.0) * dt;
+    let ppl = (p0 - ppc).max(0.0);
+    let precip_area_frac = if p0 > 1.0e-8 {
+        ((0.1 * ppc + 1.0 * ppl) / p0).clamp(0.1, 1.0)
+    } else {
+        1.0
+    };
+
+    water.total_mm = water.rain_mm + water.snow_mm;
+    let mut xsc_rain = 0.0;
+    let mut xsc_snow = 0.0;
+
+    if water.snow_mm > 1.0e-8 {
+        let ft = ((input.air_temperature_k - 270.15) / 1.87e5).max(0.0);
+        let fv = (input.eastward_wind_m_s * input.eastward_wind_m_s
+            + input.northward_wind_m_s * input.northward_wind_m_s)
+            .sqrt()
+            / 1.56e5;
+        let icedrip = (water.snow_mm.max(0.0) * (fv + ft)).min(water.snow_mm);
+        xsc_snow += icedrip;
+        water.snow_mm -= icedrip;
+    }
+
+    phase_change_and_excess(
+        input.leaf_temperature_k,
+        satcap_rain,
+        satcap_snow,
+        water,
+        &mut xsc_rain,
+        &mut xsc_snow,
+    );
+    water.total_mm = water.rain_mm + water.snow_mm;
+
+    let (tti_rain, tti_snow, tex_rain, tex_snow) = if p0 > 1.0e-8 {
+        let rain_mm = rain_rate * dt;
+        let snow_mm = snow_rate * dt;
+        let tti_rain = rain_mm * (1.0 - fvegc);
+        let tti_snow = snow_mm * (1.0 - fvegc);
+        let int_rain = (fvegc * rain_rate * precip_area_frac)
+            .min((satcap_rain - water.rain_mm) / dt * (1.0 - (-rain_mm / satcap_rain).exp()))
+            .max(0.0);
+        let int_snow = (fvegc * snow_rate * precip_area_frac)
+            .min((satcap_snow - water.snow_mm) / dt * (1.0 - (-snow_mm / satcap_snow).exp()))
+            .max(0.0);
+        let tex_rain = rain_rate * fvegc * dt - int_rain * dt;
+        let tex_snow = snow_rate * fvegc * dt - int_snow * dt;
+        (tti_rain, tti_snow, tex_rain, tex_snow)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+
+    let thru_rain = tti_rain + tex_rain;
+    let thru_snow = tti_snow + tex_snow;
+    let pinf = p0 - (thru_rain + thru_snow);
+    water.rain_mm += rain_rate * dt - thru_rain;
+    water.snow_mm += snow_rate * dt - thru_snow;
+    water.total_mm = water.rain_mm + water.snow_mm;
+
+    let qintr_rain = rain_rate - thru_rain / dt;
+    let qintr_snow = snow_rate - thru_snow / dt;
+    let qdrp_rain = tex_rain.max(0.0) / dt;
+    let qdrp_snow = tex_snow.max(0.0) / dt;
+    CanopyInterceptionFluxes {
+        ground_rain_kg_m2_s: (xsc_rain + thru_rain) / dt,
+        ground_snow_kg_m2_s: (xsc_snow + thru_snow) / dt,
+        retained_kg_m2_s: pinf / dt,
+        retained_rain_kg_m2_s: qintr_rain,
+        retained_snow_kg_m2_s: qintr_snow,
+        released_rain_kg_m2_s: xsc_rain / dt,
+        released_snow_kg_m2_s: xsc_snow / dt,
+        gross_rain_kg_m2_s: qintr_rain + qdrp_rain,
+        gross_snow_kg_m2_s: qintr_snow + qdrp_snow,
+    }
+}
+
+/// Scheme 5 (`LEAF_interception_MATSIRO` in `MOD_LeafInterception_Schemes.F90`).
+fn intercept_canopy_matsiro(
+    input: CanopyInterceptionInput,
+    water: &mut CanopyWater,
+) -> CanopyInterceptionFluxes {
+    const DEWMX_MATSIRO: f64 = 0.2;
+    const AC: f64 = 0.1;
+
+    let dt = input.time_step_seconds;
+    let rain_rate = input.convective_rain_kg_m2_s
+        + input.large_scale_rain_kg_m2_s
+        + input.sprinkler_irrigation_kg_m2_s;
+    let snow_rate = input.convective_snow_kg_m2_s + input.large_scale_snow_kg_m2_s;
+    let lsai = input.leaf_area_index + input.stem_area_index;
+    if lsai <= 1.0e-6 {
+        return bare_ground_phase_release(rain_rate, snow_rate, dt, water);
+    }
+
+    let p0 = (rain_rate + snow_rate).max(0.0) * dt;
+    let satcap_rain = DEWMX_MATSIRO * lsai;
+    let satcap_snow = DEWMX_MATSIRO * lsai;
+
+    water.total_mm = water.rain_mm + water.snow_mm;
+    let mut xsc_rain = (water.rain_mm - satcap_rain).max(0.0);
+    let mut xsc_snow = (water.snow_mm - satcap_snow).max(0.0);
+    water.rain_mm -= xsc_rain;
+    water.snow_mm -= xsc_snow;
+
+    phase_change_and_excess(
+        input.leaf_temperature_k,
+        satcap_rain,
+        satcap_snow,
+        water,
+        &mut xsc_rain,
+        &mut xsc_snow,
+    );
+    water.total_mm = water.rain_mm + water.snow_mm;
+
+    let (tti_rain, tti_snow, tex_rain, tex_snow) = if p0 > 1.0e-8 {
+        let fpi_rain = lsai.min(1.0);
+        let fpi_snow = lsai.min(1.0);
+        let prl_eff_rain = input.large_scale_rain_kg_m2_s + input.sprinkler_irrigation_kg_m2_s;
+
+        // Storm area
+        let mut ldew_rain_s = water.rain_mm
+            + (prl_eff_rain * fpi_rain + input.convective_rain_kg_m2_s * fpi_rain / AC) * dt;
+        let mut ldew_snow_s = water.snow_mm
+            + (input.large_scale_snow_kg_m2_s * fpi_snow
+                + input.convective_snow_kg_m2_s * fpi_snow / AC)
+                * dt;
+        let tti_rain_s =
+            (prl_eff_rain + input.convective_rain_kg_m2_s / AC) * (1.0 - fpi_rain) * dt;
+        let tti_snow_s = (input.large_scale_snow_kg_m2_s + input.convective_snow_kg_m2_s / AC)
+            * (1.0 - fpi_snow)
+            * dt;
+
+        let tex_rain_s = ((ldew_rain_s - satcap_rain).max(0.0)
+            + 1.14e-11
+                * 1000.0
+                * dt
+                * (50.0_f64.min(ldew_rain_s.min(satcap_rain) / 1000.0 * 3.7e3)).exp())
+        .min(ldew_rain_s);
+        ldew_rain_s -= tex_rain_s;
+
+        let tex_snow_s = ((ldew_snow_s - satcap_snow).max(0.0)
+            + 1.14e-11
+                * 1000.0
+                * dt
+                * (50.0_f64.min(ldew_snow_s.min(satcap_snow) / 1000.0 * 3.7e3)).exp())
+        .min(ldew_snow_s);
+        ldew_snow_s -= tex_snow_s;
+
+        // Non-storm area
+        let mut ldew_rain_n = water.rain_mm + prl_eff_rain * fpi_rain * dt;
+        let mut ldew_snow_n = water.snow_mm + input.large_scale_snow_kg_m2_s * fpi_snow * dt;
+        let tti_rain_n = prl_eff_rain * (1.0 - fpi_rain) * dt;
+        let tti_snow_n = input.large_scale_snow_kg_m2_s * (1.0 - fpi_snow) * dt;
+
+        let tex_rain_n = ((ldew_rain_n - satcap_rain).max(0.0)
+            + 1.14e-11
+                * 1000.0
+                * dt
+                * (50.0_f64.min(ldew_rain_n.min(satcap_rain) / 1000.0 * 3.7e3)).exp())
+        .min(ldew_rain_n);
+        ldew_rain_n -= tex_rain_n;
+
+        let tex_snow_n = ((ldew_snow_n - satcap_snow).max(0.0)
+            + 1.14e-11
+                * 1000.0
+                * dt
+                * (50.0_f64.min(ldew_snow_n.min(satcap_snow) / 1000.0 * 3.7e3)).exp())
+        .min(ldew_snow_n);
+        ldew_snow_n -= tex_snow_n;
+
+        // Area average
+        water.rain_mm = (ldew_rain_n + (ldew_rain_s - ldew_rain_n) * AC).max(0.0);
+        water.snow_mm = (ldew_snow_n + (ldew_snow_s - ldew_snow_n) * AC).max(0.0);
+        let tti_rain = (tti_rain_n * (1.0 - AC) + tti_rain_s * AC).max(0.0);
+        let tti_snow = (tti_snow_n + (tti_snow_s - tti_snow_n) * AC).max(0.0);
+        let tex_rain = (tex_rain_n + (tex_rain_s - tex_rain_n) * AC).max(0.0);
+        let tex_snow = (tex_snow_n + (tex_snow_s - tex_snow_n) * AC).max(0.0);
+        (tti_rain, tti_snow, tex_rain, tex_snow)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+
+    let thru_rain = tti_rain + tex_rain;
+    let thru_snow = tti_snow + tex_snow;
+    let pinf = p0 - (thru_rain + thru_snow);
+    water.total_mm = water.rain_mm + water.snow_mm;
+
+    let qintr_rain = rain_rate - thru_rain / dt;
+    let qintr_snow = snow_rate - thru_snow / dt;
+    let qdrp_rain = tex_rain.max(0.0) / dt;
+    let qdrp_snow = tex_snow.max(0.0) / dt;
+    CanopyInterceptionFluxes {
+        ground_rain_kg_m2_s: (xsc_rain + thru_rain) / dt,
+        ground_snow_kg_m2_s: (xsc_snow + thru_snow) / dt,
+        retained_kg_m2_s: pinf / dt,
+        retained_rain_kg_m2_s: qintr_rain,
+        retained_snow_kg_m2_s: qintr_snow,
+        released_rain_kg_m2_s: xsc_rain / dt,
+        released_snow_kg_m2_s: xsc_snow / dt,
+        gross_rain_kg_m2_s: qintr_rain + qdrp_rain,
+        gross_snow_kg_m2_s: qintr_snow + qdrp_snow,
+    }
+}
+
+/// Scheme 6 (`LEAF_interception_VIC` in `MOD_LeafInterception_Schemes.F90`).
+#[allow(clippy::impossible_comparisons)]
+fn intercept_canopy_vic(
+    input: CanopyInterceptionInput,
+    water: &mut CanopyWater,
+) -> CanopyInterceptionFluxes {
+    let dt = input.time_step_seconds;
+    let rain_rate = input.convective_rain_kg_m2_s
+        + input.large_scale_rain_kg_m2_s
+        + input.sprinkler_irrigation_kg_m2_s;
+    let snow_rate = input.convective_snow_kg_m2_s + input.large_scale_snow_kg_m2_s;
+    let lsai = input.leaf_area_index + input.stem_area_index;
+    let sigf = input.vegetation_free_fraction;
+    if lsai <= 1.0e-6 || sigf <= 1.0e-6 {
+        return bare_ground_phase_release(rain_rate, snow_rate, dt, water);
+    }
+
+    water.total_mm = water.rain_mm + water.snow_mm;
+    let sigf_safe = sigf.max(0.01);
+    water.rain_mm /= sigf_safe;
+    water.snow_mm /= sigf_safe;
+
+    let imax1 = 4.0 * lsai * 0.0005 * 1000.0;
+    let max_int = 0.1 * lsai;
+    // Matches upstream MOD_LeafInterception_Schemes.F90 verbatim (`tair > -272.15`).
+    let lr = if input.air_temperature_k > -272.15 {
+        4.0
+    } else if input.air_temperature_k <= -272.15 && input.air_temperature_k >= -270.15 {
+        1.5 * (input.air_temperature_k - 273.15) + 5.5
+    } else {
+        1.0
+    };
+    let satcap_snow = 0.0005 * lr * lsai * 1000.0;
+    let satcap_rain = 0.035 * water.snow_mm + max_int;
+
+    let p0 = (rain_rate + snow_rate).max(0.0) * dt;
+    let mut xsc_rain = (water.rain_mm - satcap_rain).max(0.0);
+    let mut xsc_snow = (water.snow_mm - satcap_snow).max(0.0);
+    water.rain_mm -= xsc_rain;
+    water.snow_mm -= xsc_snow;
+
+    phase_change_and_excess(
+        input.leaf_temperature_k,
+        satcap_rain,
+        satcap_snow,
+        water,
+        &mut xsc_rain,
+        &mut xsc_snow,
+    );
+
+    let (tti_rain, tti_snow, tex_rain, tex_snow) = if p0 > 1.0e-8 {
+        let snow = snow_rate * dt;
+        let mut delta_snow_int = if satcap_snow > 1.0e-6 && snow > 1.0e-8 {
+            let mut d = (1.0 - water.snow_mm / satcap_snow) * snow;
+            if d + water.snow_mm > satcap_snow {
+                d = satcap_snow - water.snow_mm;
+            }
+            d.max(0.0)
+        } else {
+            0.0
+        };
+        if delta_snow_int < 0.0 {
+            delta_snow_int = 0.0;
+        }
+        let tti_snow = (snow - delta_snow_int) * sigf_safe + snow * (1.0 - sigf_safe);
+        water.snow_mm += delta_snow_int;
+
+        let rain = rain_rate * dt;
+        let tti_rain = if water.rain_mm + rain <= satcap_rain {
+            water.rain_mm += rain;
+            rain * (1.0 - sigf_safe)
+        } else {
+            let tti = (water.rain_mm + rain - satcap_rain) * sigf_safe + rain * (1.0 - sigf_safe);
+            water.rain_mm = satcap_rain;
+            tti
+        };
+
+        let mut tex_rain = (water.rain_mm - satcap_rain).max(0.0);
+        let mut tex_snow = (water.snow_mm - satcap_snow).max(0.0);
+        water.rain_mm -= tex_rain;
+        water.snow_mm -= tex_snow;
+
+        let wind = (input.eastward_wind_m_s * input.eastward_wind_m_s
+            + input.northward_wind_m_s * input.northward_wind_m_s)
+            .sqrt();
+        if input.air_temperature_k - 273.15 < -3.0 && wind > 1.0 {
+            let blown_snow = ((0.2 * wind - 0.2) * water.snow_mm).min(water.snow_mm);
+            tex_snow += blown_snow;
+            water.snow_mm -= blown_snow;
+        }
+
+        if water.rain_mm + water.snow_mm > imax1 {
+            let overload = (water.snow_mm + water.rain_mm) - imax1;
+            let (int_rain_fract, int_snow_fract) = if water.rain_mm + water.snow_mm > 1.0e-10 {
+                let rf = water.rain_mm / (water.rain_mm + water.snow_mm);
+                (rf, 1.0 - rf)
+            } else {
+                (0.5, 0.5)
+            };
+            water.rain_mm -= overload * int_rain_fract;
+            water.snow_mm -= overload * int_snow_fract;
+            tex_rain += overload * int_rain_fract;
+            tex_snow += overload * int_snow_fract;
+        }
+
+        (tti_rain, tti_snow, tex_rain, tex_snow)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+
+    let mut thru_rain = tti_rain + tex_rain * sigf_safe;
+    let thru_snow = tti_snow + tex_snow * sigf_safe;
+    let mut extra_rain_drain = 0.0;
+    if water.snow_mm < 1.0e-6 && water.rain_mm > max_int {
+        extra_rain_drain = (water.rain_mm - max_int) * sigf_safe;
+        thru_rain += extra_rain_drain;
+        water.rain_mm = max_int;
+    }
+
+    water.rain_mm *= sigf_safe;
+    water.snow_mm *= sigf_safe;
+    water.total_mm = water.rain_mm + water.snow_mm;
+    let pinf = p0 - (thru_rain + thru_snow);
+
+    let qintr_rain = rain_rate - thru_rain / dt;
+    let qintr_snow = snow_rate - thru_snow / dt;
+    let qdrp_rain = (tex_rain * sigf_safe + extra_rain_drain).max(0.0) / dt;
+    let qdrp_snow = (tex_snow * sigf_safe).max(0.0) / dt;
+    CanopyInterceptionFluxes {
+        ground_rain_kg_m2_s: (xsc_rain * sigf_safe + thru_rain) / dt,
+        ground_snow_kg_m2_s: (xsc_snow * sigf_safe + thru_snow) / dt,
+        retained_kg_m2_s: pinf / dt,
+        retained_rain_kg_m2_s: qintr_rain,
+        retained_snow_kg_m2_s: qintr_snow,
+        released_rain_kg_m2_s: (xsc_rain * sigf_safe) / dt,
+        released_snow_kg_m2_s: (xsc_snow * sigf_safe) / dt,
+        gross_rain_kg_m2_s: qintr_rain + qdrp_rain,
+        gross_snow_kg_m2_s: qintr_snow + qdrp_snow,
+    }
+}
+
+/// Scheme 7 (`LEAF_interception_JULES` in `MOD_LeafInterception_Schemes.F90`).
+fn intercept_canopy_jules(
+    input: CanopyInterceptionInput,
+    water: &mut CanopyWater,
+) -> CanopyInterceptionFluxes {
+    const SNOW_INTERCEPT_FACT: f64 = 0.7;
+    const SNOW_UNLOAD_FACT: f64 = 0.4;
+    const UNLOAD_RATE_CNST: f64 = 2.31e-6;
+    const UNLOAD_RATE_U: f64 = 5.56e-7;
+
+    let dt = input.time_step_seconds;
+    let r_rain = (input.convective_rain_kg_m2_s
+        + input.large_scale_rain_kg_m2_s
+        + input.sprinkler_irrigation_kg_m2_s)
+        .max(0.0);
+    let r_snow = (input.convective_snow_kg_m2_s + input.large_scale_snow_kg_m2_s).max(0.0);
+    let lsai = input.leaf_area_index + input.stem_area_index;
+    let sigf = input.vegetation_free_fraction;
+    if lsai <= 1.0e-6 || sigf <= 1.0e-6 {
+        let released_rain = water.rain_mm.max(0.0) / dt;
+        let released_snow = water.snow_mm.max(0.0) / dt;
+        let ground_rain = r_rain + water.rain_mm / dt;
+        let ground_snow = r_snow + water.snow_mm / dt;
+        *water = CanopyWater {
+            total_mm: 0.0,
+            rain_mm: 0.0,
+            snow_mm: 0.0,
+        };
+        return CanopyInterceptionFluxes {
+            ground_rain_kg_m2_s: ground_rain,
+            ground_snow_kg_m2_s: ground_snow,
+            retained_kg_m2_s: 0.0,
+            retained_rain_kg_m2_s: 0.0,
+            retained_snow_kg_m2_s: 0.0,
+            released_rain_kg_m2_s: released_rain,
+            released_snow_kg_m2_s: released_snow,
+            gross_rain_kg_m2_s: 0.0,
+            gross_snow_kg_m2_s: 0.0,
+        };
+    }
+
+    water.rain_mm = water.rain_mm.max(0.0);
+    water.snow_mm = water.snow_mm.max(0.0);
+
+    let wind = (input.eastward_wind_m_s * input.eastward_wind_m_s
+        + input.northward_wind_m_s * input.northward_wind_m_s)
+        .sqrt();
+    let unload_backgrnd = UNLOAD_RATE_CNST + UNLOAD_RATE_U * wind;
+    let can_cpy_snow = 4.4 * lsai;
+    let can_cpy_rain = 0.1 * lsai;
+    let smallp = f64::EPSILON;
+
+    let p0_l = (r_rain + r_snow) * dt;
+    let ppc_l = (input.convective_rain_kg_m2_s + input.convective_snow_kg_m2_s).max(0.0) * dt;
+    let ppl_l = (p0_l - ppc_l).max(0.0);
+    let area = if p0_l > 1.0e-8 {
+        ((0.1 * ppc_l + 1.0 * ppl_l) / p0_l).clamp(0.1, 1.0)
+    } else {
+        1.0
+    };
+
+    water.total_mm = water.rain_mm + water.snow_mm;
+    let sigf_safe = sigf.max(0.01);
+    water.rain_mm /= sigf_safe;
+    water.snow_mm /= sigf_safe;
+
+    let melt_factor = ICE_HEAT_CAPACITY_J_M3_K / (ICE_DENSITY_KG_M3 * LATENT_HEAT_FUSION_J_KG);
+    let frz_factor = WATER_HEAT_CAPACITY_J_M3_K / (WATER_DENSITY_KG_M3 * LATENT_HEAT_FUSION_J_KG);
+    let melt_rate = if input.leaf_temperature_k > FREEZING_K {
+        if water.snow_mm > 1.0e-8 {
+            let mr = (water.snow_mm / dt)
+                .min((input.leaf_temperature_k - FREEZING_K) * melt_factor * water.snow_mm / dt)
+                .max(0.0);
+            water.snow_mm = (water.snow_mm - mr * dt).max(0.0);
+            water.rain_mm += mr * dt;
+            mr
+        } else {
+            0.0
+        }
+    } else {
+        if water.rain_mm > 1.0e-8 {
+            let frzc = water
+                .rain_mm
+                .min((FREEZING_K - input.leaf_temperature_k) * frz_factor * water.rain_mm)
+                .max(0.0);
+            water.snow_mm += frzc;
+            water.rain_mm = (water.rain_mm - frzc).max(0.0);
+        }
+        0.0
+    };
+
+    let mut xsc_rain = 0.0;
+    let mut xsc_snow = 0.0;
+    if water.rain_mm > can_cpy_rain {
+        xsc_rain = water.rain_mm - can_cpy_rain;
+        water.rain_mm = can_cpy_rain;
+    }
+    if water.snow_mm > can_cpy_snow {
+        xsc_snow = water.snow_mm - can_cpy_snow;
+        water.snow_mm = can_cpy_snow;
+    }
+
+    let mut tfall_rain = if can_cpy_rain > 0.0 && r_rain > smallp {
+        let aexp = (-area * can_cpy_rain / (r_rain * dt)).max(-50.0).exp();
+        let can_ratio = (water.rain_mm / can_cpy_rain).clamp(0.0, 1.0);
+        r_rain * ((1.0 - can_ratio) * aexp + can_ratio)
+    } else {
+        r_rain
+    };
+    let intercept_rain = (r_rain - tfall_rain) * dt;
+    water.rain_mm += intercept_rain;
+    let mut rain_ovf = 0.0;
+    if water.rain_mm > can_cpy_rain {
+        rain_ovf = water.rain_mm - can_cpy_rain;
+        tfall_rain += rain_ovf / dt;
+        water.rain_mm = can_cpy_rain;
+    }
+
+    let unload_snow = (SNOW_UNLOAD_FACT * melt_rate * dt + unload_backgrnd * water.snow_mm * dt)
+        .min(water.snow_mm)
+        .max(0.0);
+    water.snow_mm -= unload_snow;
+
+    let mut snow_ovf = 0.0;
+    let tfall_snow = if r_snow > smallp {
+        let intercept_snow = (SNOW_INTERCEPT_FACT
+            * (can_cpy_snow - water.snow_mm)
+            * (1.0 - (-r_snow * dt / can_cpy_snow).max(-50.0).exp()))
+        .max(0.0);
+        water.snow_mm += intercept_snow;
+        let mut tfall = r_snow - intercept_snow / dt + unload_snow / dt;
+        if water.snow_mm > can_cpy_snow {
+            snow_ovf = water.snow_mm - can_cpy_snow;
+            tfall += snow_ovf / dt;
+            water.snow_mm = can_cpy_snow;
+        }
+        tfall
+    } else {
+        r_snow + unload_snow / dt
+    };
+
+    let thru_rain = (tfall_rain * dt + xsc_rain) * sigf_safe + r_rain * dt * (1.0 - sigf_safe);
+    let thru_snow = (tfall_snow * dt + xsc_snow) * sigf_safe + r_snow * dt * (1.0 - sigf_safe);
+    let pg_rain = thru_rain / dt;
+    let pg_snow = thru_snow / dt;
+
+    water.rain_mm *= sigf_safe;
+    water.snow_mm *= sigf_safe;
+    water.total_mm = water.rain_mm + water.snow_mm;
+
+    let qintr = (p0_l - thru_rain - thru_snow) / dt;
+    let qintr_rain = r_rain - pg_rain;
+    let qintr_snow = r_snow - pg_snow;
+    let qdrp_rain = ((rain_ovf + xsc_rain) * sigf_safe).max(0.0) / dt;
+    let qdrp_snow = ((unload_snow + snow_ovf + xsc_snow) * sigf_safe).max(0.0) / dt;
+    CanopyInterceptionFluxes {
+        ground_rain_kg_m2_s: pg_rain,
+        ground_snow_kg_m2_s: pg_snow,
+        retained_kg_m2_s: qintr,
+        retained_rain_kg_m2_s: qintr_rain,
+        retained_snow_kg_m2_s: qintr_snow,
+        released_rain_kg_m2_s: 0.0,
+        released_snow_kg_m2_s: 0.0,
+        gross_rain_kg_m2_s: qintr_rain + qdrp_rain,
+        gross_snow_kg_m2_s: qintr_snow + qdrp_snow,
+    }
+}
+
+/// Scheme 9 (`LEAF_interception_CoLM202x` in `MOD_LeafInterception_Schemes.F90`).
+fn intercept_canopy_colm202x(
+    input: CanopyInterceptionInput,
+    water: &mut CanopyWater,
+) -> CanopyInterceptionFluxes {
+    let dt = input.time_step_seconds;
+    let rain_rate = input.convective_rain_kg_m2_s
+        + input.large_scale_rain_kg_m2_s
+        + input.sprinkler_irrigation_kg_m2_s;
+    let snow_rate = input.convective_snow_kg_m2_s + input.large_scale_snow_kg_m2_s;
+    let lsai = input.leaf_area_index + input.stem_area_index;
+    if lsai <= 1.0e-6 {
+        return bare_ground_unified_release(
+            rain_rate,
+            snow_rate,
+            dt,
+            input.leaf_temperature_k,
+            water,
+        );
+    }
+
+    let satcap = input.maximum_dew_mm * lsai;
+    let p0 = (rain_rate + snow_rate) * dt;
+    let ppc = (input.convective_rain_kg_m2_s + input.convective_snow_kg_m2_s) * dt;
+    let ppl = (input.large_scale_rain_kg_m2_s
+        + input.large_scale_snow_kg_m2_s
+        + input.sprinkler_irrigation_kg_m2_s)
+        * dt;
+
+    let (xsc_rain, xsc_snow) = if input.leaf_temperature_k > FREEZING_K {
+        ((water.total_mm - satcap).max(0.0), 0.0)
+    } else {
+        (0.0, (water.total_mm - satcap).max(0.0))
+    };
+    water.total_mm -= xsc_rain + xsc_snow;
+
+    let (tti_rain, tti_snow, tex_rain, tex_snow) = if p0 > 1.0e-8 {
+        let ap = (ppc / p0) * 20.0 + (ppl / p0) * 0.206e-8;
+        let cp = (ppc / p0) * 0.0001 + (ppl / p0) * 0.9999;
+        let chiv = if input.leaf_angle_distribution.abs() <= 0.01 {
+            0.01
+        } else {
+            input.leaf_angle_distribution
+        };
+        let aa1 = 0.5 - 0.633 * chiv - 0.33 * chiv * chiv;
+        let bb1 = 0.877 * (1.0 - 2.0 * aa1);
+        let exrain = aa1 + bb1;
+        let fpi = 0.25 * (1.0 - (-exrain * lsai).exp());
+        let rain_mm = rain_rate * dt;
+        let tti_rain = rain_mm * (1.0 - fpi);
+        let tti_snow = snow_rate * dt * (1.0 - fpi);
+
+        let mut xs = 1.0;
+        if p0 * fpi > 1.0e-9 {
+            let arg = (satcap - water.total_mm) / (p0 * fpi * ap) - cp / ap;
+            if arg > 1.0e-9 {
+                xs = (-1.0 / 20.0 * arg.ln()).clamp(0.0, 1.0);
+            }
+        }
+        let tex_rain = (rain_mm * fpi * (ap / 20.0 * (1.0 - (-20.0 * xs).exp()) + cp * xs)
+            - (satcap - water.total_mm).max(0.0) * xs)
+            .max(0.0)
+            .min(rain_mm - tti_rain);
+        (tti_rain, tti_snow, tex_rain, 0.0)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+
+    unified_scheme_fluxes(
+        dt,
+        rain_rate,
+        snow_rate,
+        p0,
+        xsc_rain,
+        xsc_snow,
+        tti_rain,
+        tti_snow,
+        tex_rain,
+        tex_snow,
+        input.vegetation_snow,
+        input.leaf_temperature_k,
+        water,
+    )
+}
+
 /// `LEAF_interception_CoLM2014` 开头（`DEF_VEG_SNOW`）：总量非法时由分量重建（分量也非法就清零）；
 /// 分量非法或与总量不一致（超过 `1e-10·max(1, ldew)`）时按叶温整体归成雨或雪。
 fn repair_canopy_phases(water: &mut CanopyWater, leaf_temperature_k: f64) {
@@ -706,6 +1696,16 @@ fn validate(input: CanopyInterceptionInput, water: &CanopyWater) -> Result<()> {
         "leaf_angle_distribution",
         input.leaf_angle_distribution.is_finite(),
         input.leaf_angle_distribution,
+    )?;
+    check(
+        "vegetation_free_fraction",
+        input.vegetation_free_fraction.is_finite() && input.vegetation_free_fraction >= 0.0,
+        input.vegetation_free_fraction,
+    )?;
+    check(
+        "air_temperature_k",
+        input.air_temperature_k.is_finite(),
+        input.air_temperature_k,
     )?;
     check(
         "leaf_temperature_k",

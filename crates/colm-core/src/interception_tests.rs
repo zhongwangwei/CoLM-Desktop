@@ -2,13 +2,16 @@ use super::*;
 
 fn input() -> CanopyInterceptionInput {
     CanopyInterceptionInput {
+        scheme: InterceptionScheme::CoLM2014,
         time_step_seconds: 1800.0,
         maximum_dew_mm: 0.1,
         eastward_wind_m_s: 2.0,
         northward_wind_m_s: 3.0,
         leaf_angle_distribution: 0.2,
+        vegetation_free_fraction: 1.0,
         leaf_area_index: 2.0,
         stem_area_index: 0.5,
+        air_temperature_k: 274.0,
         leaf_temperature_k: 274.0,
         convective_rain_kg_m2_s: 0.001,
         convective_snow_kg_m2_s: 0.0005,
@@ -320,4 +323,115 @@ fn scheme_one_dewfraction_uses_the_plain_rounding_instead_of_the_capacity_fallba
         plain.wet_fraction.to_bits(),
         capacity.wet_fraction.to_bits()
     );
+}
+
+#[test]
+fn extended_interception_schemes_match_fortran_reference_and_conserve_water() {
+    let csv = include_str!("../../../oracle/fixtures/interception_schemes_reference.csv");
+    let mut lines = csv.lines();
+    let header = lines.next().expect("fixture header");
+    assert!(header.starts_with("scheme,case_name,veg_snow,"));
+
+    let mut count = 0usize;
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split(',').collect();
+        assert_eq!(cols.len(), 33, "unexpected column count in row: {line}");
+        let parse = |idx: usize| -> f64 {
+            cols[idx]
+                .parse::<f64>()
+                .unwrap_or_else(|e| panic!("col {idx} ({}) parse error: {e}", cols[idx]))
+        };
+        let scheme_code: i32 = cols[0].parse().unwrap();
+        let case_name = cols[1];
+        let veg_snow = cols[2].parse::<i32>().unwrap() != 0;
+
+        let mut water = CanopyWater {
+            total_mm: parse(18),
+            rain_mm: parse(19),
+            snow_mm: parse(20),
+        };
+        let dt = parse(3);
+        let input = CanopyInterceptionInput {
+            scheme: InterceptionScheme::from_code(scheme_code).unwrap(),
+            time_step_seconds: dt,
+            maximum_dew_mm: parse(4),
+            eastward_wind_m_s: parse(5),
+            northward_wind_m_s: parse(6),
+            leaf_angle_distribution: parse(7),
+            vegetation_free_fraction: parse(8),
+            leaf_area_index: parse(9),
+            stem_area_index: parse(10),
+            air_temperature_k: parse(11),
+            leaf_temperature_k: parse(12),
+            convective_rain_kg_m2_s: parse(13),
+            convective_snow_kg_m2_s: parse(14),
+            large_scale_rain_kg_m2_s: parse(15),
+            large_scale_snow_kg_m2_s: parse(16),
+            sprinkler_irrigation_kg_m2_s: parse(17),
+            vegetation_snow: veg_snow,
+            colm2024: None,
+        };
+        let w_before = water.total_mm
+            + (input.convective_rain_kg_m2_s
+                + input.convective_snow_kg_m2_s
+                + input.large_scale_rain_kg_m2_s
+                + input.large_scale_snow_kg_m2_s
+                + input.sprinkler_irrigation_kg_m2_s)
+                * dt;
+
+        let fluxes = intercept_canopy(input, &mut water)
+            .unwrap_or_else(|e| panic!("scheme {scheme_code} {case_name} failed: {e}"));
+
+        let checks = [
+            ("ldew", water.total_mm, parse(21)),
+            ("ldew_rain", water.rain_mm, parse(22)),
+            ("ldew_snow", water.snow_mm, parse(23)),
+            ("pg_rain", fluxes.ground_rain_kg_m2_s, parse(24)),
+            ("pg_snow", fluxes.ground_snow_kg_m2_s, parse(25)),
+            ("qintr", fluxes.retained_kg_m2_s, parse(26)),
+            ("qintr_rain", fluxes.retained_rain_kg_m2_s, parse(27)),
+            ("qintr_snow", fluxes.retained_snow_kg_m2_s, parse(28)),
+            (
+                "gross_rain",
+                fluxes.gross_rain_kg_m2_s,
+                (parse(27) + parse(29)),
+            ),
+            (
+                "gross_snow",
+                fluxes.gross_snow_kg_m2_s,
+                (parse(28) + parse(30)),
+            ),
+            ("xsc_rain", fluxes.released_rain_kg_m2_s, parse(31)),
+            ("xsc_snow", fluxes.released_snow_kg_m2_s, parse(32)),
+        ];
+        for (name, got, want) in checks {
+            assert!(
+                (got - want).abs() <= 1.0e-12,
+                "scheme={scheme_code} case={case_name} {name}: got {got:.17e}, want {want:.17e}"
+            );
+        }
+
+        // Exact water mass balance check (`1e-12` whenever p0 > 1e-8; tiny p0 <= 1e-8 is bounded
+        // by Fortran's `INTERCEPTION_BALANCE_TOL = 1e-5` because schemes 3-7 skip adding < 1e-8
+        // precip into storage).
+        let p0 = (input.convective_rain_kg_m2_s
+            + input.convective_snow_kg_m2_s
+            + input.large_scale_rain_kg_m2_s
+            + input.large_scale_snow_kg_m2_s
+            + input.sprinkler_irrigation_kg_m2_s)
+            * dt;
+        let balance_tol = if p0 > 1.0e-8 { 1.0e-12 } else { 1.0e-5 };
+        let w_after =
+            water.total_mm + (fluxes.ground_rain_kg_m2_s + fluxes.ground_snow_kg_m2_s) * dt;
+        assert!(
+            (w_before - w_after).abs() <= balance_tol,
+            "scheme={scheme_code} case={case_name} mass balance error: {}",
+            w_before - w_after
+        );
+        count += 1;
+    }
+    assert_eq!(count, 63);
 }

@@ -253,6 +253,7 @@ pub(crate) fn intercept_pfts(
         fluxes.push(crate::intercept_canopy(
             CanopyInterceptionInput {
                 leaf_angle_distribution: parameters.optics.chil,
+                vegetation_free_fraction: column.vegetation_free_fraction,
                 leaf_area_index: column.leaf_area_index,
                 stem_area_index: column.stem_area_index,
                 leaf_temperature_k: column.leaf.leaf_temperature_k,

@@ -363,6 +363,16 @@ MODULE MOD_Namelist
 ! ----- Part 11: parameterization schemes -----
 ! ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+   ! ----- Options for canopy interception schemes -----
+   ! 1: CoLM2014 (Sellers et al., 1996; Dai et al., 2003)
+   ! 2: CLM4.5
+   ! 3: CLM5
+   ! 4: Noah-MP 5.0
+   ! 5: MATSIRO
+   ! 6: VIC 5.0
+   ! 7: JULES
+   ! 8: CoLM2024
+   ! 9: CoLM202x
    integer :: DEF_Interception_scheme = 1
 
    ! ----- SOIL parameters and supercool water setting ------

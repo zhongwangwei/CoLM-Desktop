@@ -497,25 +497,45 @@ fn vegetation_snow_is_no_longer_an_unported_branch() {
     );
 }
 
-/// 截获方案：`main/` 只接受 1 与 8，其余档位内核 `CALL abort`，这里同样拒绝。
+/// 截获方案：1..=9 全部支持，越界档位拒绝。
 #[test]
-fn interception_scheme_eight_is_read_and_other_schemes_are_refused() {
-    let colm2024 = land_physics_parameters(
-        &case_with("DEF_Interception_scheme = 8"),
-        LandCoverScheme::Igbp,
-        HEIGHTS,
-    )
-    .unwrap();
-    assert!(colm2024.colm2024_interception);
+fn interception_schemes_one_through_nine_are_accepted_and_out_of_range_are_refused() {
+    for (code, expected) in [
+        (1, colm_core::InterceptionScheme::CoLM2014),
+        (2, colm_core::InterceptionScheme::Clm45),
+        (3, colm_core::InterceptionScheme::Clm5),
+        (4, colm_core::InterceptionScheme::NoahMp),
+        (5, colm_core::InterceptionScheme::Matsiro),
+        (6, colm_core::InterceptionScheme::Vic),
+        (7, colm_core::InterceptionScheme::Jules),
+        (8, colm_core::InterceptionScheme::CoLM2024),
+        (9, colm_core::InterceptionScheme::CoLM202x),
+    ] {
+        let parsed = land_physics_parameters(
+            &case_with(&format!("DEF_Interception_scheme = {code}")),
+            LandCoverScheme::Igbp,
+            HEIGHTS,
+        )
+        .unwrap();
+        assert_eq!(parsed.interception_scheme, expected);
+    }
     let default = land_physics_parameters(&case_with(""), LandCoverScheme::Igbp, HEIGHTS).unwrap();
-    assert!(!default.colm2024_interception);
-    let error = land_physics_parameters(
-        &case_with("DEF_Interception_scheme = 5"),
-        LandCoverScheme::Igbp,
-        HEIGHTS,
-    )
-    .expect_err("scheme 5 aborts in the kernel");
-    assert!(error.to_string().contains("schemes 1"), "{error}");
+    assert_eq!(
+        default.interception_scheme,
+        colm_core::InterceptionScheme::CoLM2014
+    );
+    for invalid in [0, 10] {
+        let error = land_physics_parameters(
+            &case_with(&format!("DEF_Interception_scheme = {invalid}")),
+            LandCoverScheme::Igbp,
+            HEIGHTS,
+        )
+        .expect_err("out-of-range scheme must be refused");
+        assert!(
+            error.to_string().contains("DEF_Interception_scheme"),
+            "{error}"
+        );
+    }
 }
 
 /// BGC 需要 PFT/PC 子网格；已验证的分支（NITRIF 关）读出开关，未验证的分支当场拒绝，

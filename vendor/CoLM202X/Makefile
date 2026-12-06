@@ -429,6 +429,7 @@ OBJS_MAIN = \
 				MOD_SimpleOcean.o                         \
 				MOD_GroundFluxes.o                        \
 				MOD_GroundTemperature.o                   \
+				MOD_LeafInterception_Schemes.o            \
 				MOD_LeafInterception.o                    \
 				MOD_NetSolar.o                            \
 				MOD_NetSolar_Hyper.o                      \
@@ -716,6 +717,7 @@ MOD_LandHRU.o: MOD_AggregationRequestData.o MOD_Block.o MOD_CatchmentDataReadin.
 MOD_LandPFT.o: MOD_5x5DataReadin.o MOD_AggregationRequestData.o MOD_Const_LC.o MOD_DataType.o MOD_Grid.o MOD_Land2mWMO.o MOD_LandCrop.o MOD_LandPatch.o MOD_Namelist.o MOD_Pixelset.o MOD_Precision.o MOD_SPMD_Task.o MOD_Vars_Global.o
 MOD_LandPatch.o: MOD_5x5DataReadin.o MOD_AggregationRequestData.o MOD_Const_LC.o MOD_DataType.o MOD_Filesystem.o MOD_Grid.o MOD_LandElm.o MOD_LandHRU.o MOD_Mesh.o MOD_Namelist.o MOD_NetCDFBlock.o MOD_NetCDFVector.o MOD_Pixelset.o MOD_Precision.o MOD_SPMD_Task.o MOD_UserDefFun.o MOD_Utils.o MOD_Vars_Global.o
 MOD_LandUrban.o: MOD_5x5DataReadin.o MOD_AggregationRequestData.o MOD_DataType.o MOD_Grid.o MOD_LandElm.o MOD_LandHRU.o MOD_LandPatch.o MOD_Mesh.o MOD_Namelist.o MOD_NetCDFBlock.o MOD_Pixelset.o MOD_Precision.o MOD_SPMD_Task.o MOD_Utils.o MOD_Vars_Global.o
+MOD_LeafInterception.o: MOD_LeafInterception_Schemes.o
 MOD_LeafTemperature.o: MOD_AssimStomataConductance.o MOD_CanopyLayerProfile.o MOD_FrictionVelocity.o MOD_LeafInterception.o MOD_Ozone.o MOD_PlantHydraulic.o MOD_TurbulenceLEddy.o
 MOD_LeafTemperaturePC.o: MOD_AssimStomataConductance.o MOD_CanopyLayerProfile.o MOD_FrictionVelocity.o MOD_LeafInterception.o MOD_Ozone.o MOD_PlantHydraulic.o MOD_TurbulenceLEddy.o
 MOD_Lulcc_Driver.o: MOD_Lulcc_Initialize.o MOD_Lulcc_MassEnergyConserve.o MOD_Lulcc_TransferTraceReadin.o MOD_Lulcc_Vars_TimeInvariants.o MOD_Lulcc_Vars_TimeVariables.o MOD_MT_Lulcc.o MOD_Opt_Baseflow.o

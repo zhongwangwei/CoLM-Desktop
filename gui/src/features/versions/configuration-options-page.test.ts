@@ -1335,7 +1335,7 @@ test('ordinary case configuration hides research-only indexed parameters for eve
     assert.ok(!c.actions.some((action) => action.id === 'configuration-pft-toggle'));
   }
 });
-test('vegetation snow immediately follows the restricted canopy interception selector', async () => {
+test('vegetation snow immediately follows the canopy interception selector with all nine schemes', async () => {
   const h = harness();
   for (const [name, kind, value] of [
     ['DEF_VEG_SNOW', 'logical', '.false.'],
@@ -1347,7 +1347,10 @@ test('vegetation snow immediately follows the restricted canopy interception sel
       kind,
       section: '水热过程',
       default: value,
-      values: name === 'DEF_Interception_scheme' ? ['1', '2', '3', '4', '5', '6', '7', '8'] : [],
+      values:
+        name === 'DEF_Interception_scheme'
+          ? ['1', '2', '3', '4', '5', '6', '7', '8', '9']
+          : [],
       derived: false,
     });
   h.render();
@@ -1359,7 +1362,7 @@ test('vegetation snow immediately follows the restricted canopy interception sel
   assert.equal(c.fields[index + 1].id, 'configuration-DEF_VEG_SNOW');
   assert.deepEqual(
     c.fields[index].options?.map((option) => option.value),
-    ['1', '8'],
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9'],
   );
 });
 test('research plant scope follows PFT or PC and known noncrop kernels exclude crop types', async () => {

@@ -363,6 +363,8 @@ fn prepare_energy(
         .forcing
         .partition_precipitation(0, input.precipitation_scheme)?;
     let template = CanopyInterceptionInput {
+        air_temperature_k: input.forcing.air_temperature_k,
+        vegetation_free_fraction: state.canopy.vegetation_free_fraction,
         convective_rain_kg_m2_s: precipitation.convective_rain_kg_m2_s,
         convective_snow_kg_m2_s: precipitation.convective_snow_kg_m2_s,
         large_scale_rain_kg_m2_s: precipitation.large_scale_rain_kg_m2_s,

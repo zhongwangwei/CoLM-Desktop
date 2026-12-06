@@ -162,8 +162,8 @@ pub struct LandPhysicsParameters {
     pub vegetation_snow: bool,
     /// `DEF_SPLIT_SOILSNOW`：土面与雪面分开算温度、比湿与凝结（默认 `.false.`）。
     pub split_soil_snow: bool,
-    /// `DEF_Interception_scheme = 8`（CoLM2024）；`false` 即方案 1。
-    pub colm2024_interception: bool,
+    /// `DEF_Interception_scheme`（1..=9）。
+    pub interception_scheme: colm_core::InterceptionScheme,
     /// 本算例编译的地类分类体系。
     pub land_cover_scheme: LandCoverScheme,
     /// `ROOTFR_SCHEME`：`rootfr` 取哪一套公式。
@@ -1231,7 +1231,8 @@ fn assemble(
     // 截获方案 8：`LEAF_interception_wrap` 传的是 `patchclass, ncd(ipatch), ncw(ipatch), bcw(ipatch), htop`
     // （`CoLMMAIN.F90:890`），LCT 的 `is_pft = .false.`。单点算例里三个冠层尺寸常是 spval，
     // 那时容量函数自己退回 `dewmx*(lai+sai)`。
-    let colm2024_canopy = if physics.colm2024_interception {
+    let colm2024_canopy = if physics.interception_scheme == colm_core::InterceptionScheme::CoLM2024
+    {
         Some(colm_core::Colm2024Canopy {
             canopy_top_m: canopy_top_height_m,
             needleleaf_crown_depth_m: scalar(&constant, "ncd", patch)?,
@@ -2102,13 +2103,16 @@ impl StandardLctRestartTemplate {
                 forcing,
                 precipitation_scheme: physics.precipitation_scheme,
                 interception: colm_core::CanopyInterceptionInput {
+                    scheme: physics.interception_scheme,
                     time_step_seconds,
                     maximum_dew_mm: physics.maximum_dew_mm,
                     eastward_wind_m_s: forcing.eastward_wind_m_s,
                     northward_wind_m_s: forcing.northward_wind_m_s,
                     leaf_angle_distribution: self.leaf_angle_distribution,
+                    vegetation_free_fraction: self.snow_free_vegetation_fraction,
                     leaf_area_index: self.leaf_area_index,
                     stem_area_index: self.stem_area_index,
+                    air_temperature_k: forcing.air_temperature_k,
                     // 内核覆盖：`prepare_energy` 用状态里的叶温。
                     leaf_temperature_k: self.leaf.leaf_temperature_k,
                     // 内核覆盖：`prepare_energy` 用本步降水相态分配的结果。

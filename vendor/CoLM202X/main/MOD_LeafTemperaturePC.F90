@@ -1909,7 +1909,7 @@ ENDIF
             ! The colm2014 update is used for every interception scheme (formerly only in
             ! TRACER builds; the per-scheme branches of other builds are retired), with the
             ! rain/snow component split kept consistent when DEF_VEG_SNOW is off.
-            IF (DEF_Interception_scheme < 1 .or. DEF_Interception_scheme > 8) CALL abort
+            IF (DEF_Interception_scheme < 1 .or. DEF_Interception_scheme > 9) CALL abort
 
                ldew(i) = max(0., ldew(i)-evplwet(i)*deltim)
 

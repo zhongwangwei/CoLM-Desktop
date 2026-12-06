@@ -31,6 +31,7 @@ MODULE MOD_LeafInterception
    USE MOD_Precision
    USE MOD_Const_Physical, only: tfrz, denh2o, denice, cpliq, cpice, hfus
    USE MOD_Namelist, only: DEF_Interception_scheme, DEF_VEG_SNOW, DEF_USE_CoLMDEBUG
+   USE MOD_LeafInterception_Schemes
    USE, INTRINSIC :: ieee_arithmetic, only: ieee_is_finite
 
    IMPLICIT NONE
@@ -666,14 +667,93 @@ CONTAINS
          qflx_irrig_sprinkler_ = 0
       ENDIF
 
-      IF (DEF_Interception_scheme==1) THEN
+      SELECT CASE (DEF_Interception_scheme)
+      CASE (1)
          CALL LEAF_interception_CoLM2014 (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
                                              prc_rain,prc_snow,prl_rain,prl_snow,bifall,qflx_irrig_sprinkler_,&
                                              ldew,ldew_rain,ldew_snow,z0m,hu,pg_rain,&
                                              pg_snow,qintr,qintr_rain,qintr_snow,&
                                              gross_intr_rain,gross_intr_snow,xsc_rain_out,xsc_snow_out,&
                                              ldew_smelt_out,ldew_frzc_out,canopy_phase_heat_out)
-      ELSEIF  (DEF_Interception_scheme==8) THEN
+      CASE (2)
+         CALL LEAF_interception_CLM4 (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
+                                      prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                      ldew,ldew_rain,ldew_snow,z0m,hu,pg_rain,pg_snow,&
+                                      qintr,qintr_rain,qintr_snow,&
+                                      mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_tmp,xsc_snow_tmp)
+         IF (present(gross_intr_rain))       gross_intr_rain       = max(0._r8, qintr_rain + mt_leaf_qdrp_rain)
+         IF (present(gross_intr_snow))       gross_intr_snow       = max(0._r8, qintr_snow + mt_leaf_qdrp_snow)
+         IF (present(xsc_rain_out))          xsc_rain_out          = xsc_rain_tmp
+         IF (present(xsc_snow_out))          xsc_snow_out          = xsc_snow_tmp
+         IF (present(ldew_smelt_out))        ldew_smelt_out        = 0._r8
+         IF (present(ldew_frzc_out))         ldew_frzc_out         = 0._r8
+         IF (present(canopy_phase_heat_out)) canopy_phase_heat_out = 0._r8
+      CASE (3)
+         CALL LEAF_interception_CLM5 (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
+                                      prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                      ldew,ldew_rain,ldew_snow,z0m,hu,pg_rain,pg_snow,&
+                                      qintr,qintr_rain,qintr_snow,&
+                                      mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_tmp,xsc_snow_tmp)
+         IF (present(gross_intr_rain))       gross_intr_rain       = max(0._r8, qintr_rain + mt_leaf_qdrp_rain)
+         IF (present(gross_intr_snow))       gross_intr_snow       = max(0._r8, qintr_snow + mt_leaf_qdrp_snow)
+         IF (present(xsc_rain_out))          xsc_rain_out          = xsc_rain_tmp
+         IF (present(xsc_snow_out))          xsc_snow_out          = xsc_snow_tmp
+         IF (present(ldew_smelt_out))        ldew_smelt_out        = 0._r8
+         IF (present(ldew_frzc_out))         ldew_frzc_out         = 0._r8
+         IF (present(canopy_phase_heat_out)) canopy_phase_heat_out = 0._r8
+      CASE (4)
+         CALL LEAF_interception_NOAHMP (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
+                                        prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                        ldew,ldew_rain,ldew_snow,z0m,hu,pg_rain,pg_snow,&
+                                        qintr,qintr_rain,qintr_snow,&
+                                        mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_tmp,xsc_snow_tmp)
+         IF (present(gross_intr_rain))       gross_intr_rain       = max(0._r8, qintr_rain + mt_leaf_qdrp_rain)
+         IF (present(gross_intr_snow))       gross_intr_snow       = max(0._r8, qintr_snow + mt_leaf_qdrp_snow)
+         IF (present(xsc_rain_out))          xsc_rain_out          = xsc_rain_tmp
+         IF (present(xsc_snow_out))          xsc_snow_out          = xsc_snow_tmp
+         IF (present(ldew_smelt_out))        ldew_smelt_out        = 0._r8
+         IF (present(ldew_frzc_out))         ldew_frzc_out         = 0._r8
+         IF (present(canopy_phase_heat_out)) canopy_phase_heat_out = 0._r8
+      CASE (5)
+         CALL LEAF_interception_MATSIRO (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
+                                         prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                         ldew,ldew_rain,ldew_snow,z0m,hu,pg_rain,pg_snow,&
+                                         qintr,qintr_rain,qintr_snow,&
+                                         mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_tmp,xsc_snow_tmp)
+         IF (present(gross_intr_rain))       gross_intr_rain       = max(0._r8, qintr_rain + mt_leaf_qdrp_rain)
+         IF (present(gross_intr_snow))       gross_intr_snow       = max(0._r8, qintr_snow + mt_leaf_qdrp_snow)
+         IF (present(xsc_rain_out))          xsc_rain_out          = xsc_rain_tmp
+         IF (present(xsc_snow_out))          xsc_snow_out          = xsc_snow_tmp
+         IF (present(ldew_smelt_out))        ldew_smelt_out        = 0._r8
+         IF (present(ldew_frzc_out))         ldew_frzc_out         = 0._r8
+         IF (present(canopy_phase_heat_out)) canopy_phase_heat_out = 0._r8
+      CASE (6)
+         CALL LEAF_interception_VIC (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
+                                     prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                     ldew,ldew_rain,ldew_snow,z0m,hu,pg_rain,pg_snow,&
+                                     qintr,qintr_rain,qintr_snow,&
+                                     mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_tmp,xsc_snow_tmp)
+         IF (present(gross_intr_rain))       gross_intr_rain       = max(0._r8, qintr_rain + mt_leaf_qdrp_rain)
+         IF (present(gross_intr_snow))       gross_intr_snow       = max(0._r8, qintr_snow + mt_leaf_qdrp_snow)
+         IF (present(xsc_rain_out))          xsc_rain_out          = xsc_rain_tmp
+         IF (present(xsc_snow_out))          xsc_snow_out          = xsc_snow_tmp
+         IF (present(ldew_smelt_out))        ldew_smelt_out        = 0._r8
+         IF (present(ldew_frzc_out))         ldew_frzc_out         = 0._r8
+         IF (present(canopy_phase_heat_out)) canopy_phase_heat_out = 0._r8
+      CASE (7)
+         CALL LEAF_interception_JULES (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
+                                       prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                       ldew,ldew_rain,ldew_snow,z0m,hu,pg_rain,pg_snow,&
+                                       qintr,qintr_rain,qintr_snow,&
+                                       mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_tmp,xsc_snow_tmp)
+         IF (present(gross_intr_rain))       gross_intr_rain       = max(0._r8, qintr_rain + mt_leaf_qdrp_rain)
+         IF (present(gross_intr_snow))       gross_intr_snow       = max(0._r8, qintr_snow + mt_leaf_qdrp_snow)
+         IF (present(xsc_rain_out))          xsc_rain_out          = xsc_rain_tmp
+         IF (present(xsc_snow_out))          xsc_snow_out          = xsc_snow_tmp
+         IF (present(ldew_smelt_out))        ldew_smelt_out        = 0._r8
+         IF (present(ldew_frzc_out))         ldew_frzc_out         = 0._r8
+         IF (present(canopy_phase_heat_out)) canopy_phase_heat_out = 0._r8
+      CASE (8)
          CALL LEAF_interception_CoLM2024 (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
                                              prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
                                              bifall,patchclass,.false.,ncd,ncw,bcw,htop,&
@@ -688,10 +768,23 @@ CONTAINS
          IF (present(ldew_smelt_out)) ldew_smelt_out = smelt_tmp
          IF (present(ldew_frzc_out)) ldew_frzc_out = frzc_tmp
          IF (present(canopy_phase_heat_out)) canopy_phase_heat_out = heat_tmp
-      ELSE
-         write(6,*) 'LEAF_interception_wrap requires scheme 1 or 8'
+      CASE (9)
+         CALL LEAF_interception_CoLM202x (deltim,dewmx,forc_us,forc_vs,chil,sigf,lai,sai,tair,tleaf,&
+                                          prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                          ldew,ldew_rain,ldew_snow,z0m,hu,pg_rain,pg_snow,&
+                                          qintr,qintr_rain,qintr_snow,&
+                                          mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_tmp,xsc_snow_tmp)
+         IF (present(gross_intr_rain))       gross_intr_rain       = max(0._r8, qintr_rain + mt_leaf_qdrp_rain)
+         IF (present(gross_intr_snow))       gross_intr_snow       = max(0._r8, qintr_snow + mt_leaf_qdrp_snow)
+         IF (present(xsc_rain_out))          xsc_rain_out          = xsc_rain_tmp
+         IF (present(xsc_snow_out))          xsc_snow_out          = xsc_snow_tmp
+         IF (present(ldew_smelt_out))        ldew_smelt_out        = 0._r8
+         IF (present(ldew_frzc_out))         ldew_frzc_out         = 0._r8
+         IF (present(canopy_phase_heat_out)) canopy_phase_heat_out = 0._r8
+      CASE DEFAULT
+         write(6,*) 'LEAF_interception_wrap requires scheme 1-9'
          CALL abort
-      ENDIF
+      END SELECT
 
    END SUBROUTINE LEAF_interception_wrap
 
@@ -787,7 +880,8 @@ CONTAINS
       mt_qdrp_rain_sum = 0._r8
       mt_qdrp_snow_sum = 0._r8
 
-      IF (DEF_Interception_scheme==1) THEN
+      SELECT CASE (DEF_Interception_scheme)
+      CASE (1)
          DO i = ps, pe
             p = pftclass(i)
             CALL LEAF_interception_CoLM2014 (deltim,dewmx,forc_us,forc_vs,chil_p(p),sigf_p(i),lai_p(i),sai_p(i),forc_t,tleaf_p(i),&
@@ -807,7 +901,72 @@ CONTAINS
             mt_qdrp_rain_sum = mt_qdrp_rain_sum + mt_leaf_qdrp_rain*pftfrac(i)
             mt_qdrp_snow_sum = mt_qdrp_snow_sum + mt_leaf_qdrp_snow*pftfrac(i)
          ENDDO
-      ELSEIF (DEF_Interception_scheme==8) THEN
+      CASE (2, 3, 4, 5, 6, 7, 9)
+         DO i = ps, pe
+            p = pftclass(i)
+            SELECT CASE (DEF_Interception_scheme)
+            CASE (2)
+               CALL LEAF_interception_CLM4 (deltim,dewmx,forc_us,forc_vs,chil_p(p),sigf_p(i),lai_p(i),sai_p(i),forc_t,tleaf_p(i),&
+                                            prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                            ldew_p(i),ldew_rain_p(i),ldew_snow_p(i),z0m_p(i),hu,pg_rain,pg_snow,&
+                                            qintr_p(i),qintr_rain_p(i),qintr_snow_p(i),&
+                                            mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_i,xsc_snow_i)
+            CASE (3)
+               CALL LEAF_interception_CLM5 (deltim,dewmx,forc_us,forc_vs,chil_p(p),sigf_p(i),lai_p(i),sai_p(i),forc_t,tleaf_p(i),&
+                                            prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                            ldew_p(i),ldew_rain_p(i),ldew_snow_p(i),z0m_p(i),hu,pg_rain,pg_snow,&
+                                            qintr_p(i),qintr_rain_p(i),qintr_snow_p(i),&
+                                            mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_i,xsc_snow_i)
+            CASE (4)
+               CALL LEAF_interception_NOAHMP (deltim,dewmx,forc_us,forc_vs,chil_p(p),sigf_p(i),lai_p(i),sai_p(i),forc_t,tleaf_p(i),&
+                                              prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                              ldew_p(i),ldew_rain_p(i),ldew_snow_p(i),z0m_p(i),hu,pg_rain,pg_snow,&
+                                              qintr_p(i),qintr_rain_p(i),qintr_snow_p(i),&
+                                              mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_i,xsc_snow_i)
+            CASE (5)
+               CALL LEAF_interception_MATSIRO (deltim,dewmx,forc_us,forc_vs,chil_p(p),sigf_p(i),lai_p(i),sai_p(i),forc_t,tleaf_p(i),&
+                                               prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                               ldew_p(i),ldew_rain_p(i),ldew_snow_p(i),z0m_p(i),hu,pg_rain,pg_snow,&
+                                               qintr_p(i),qintr_rain_p(i),qintr_snow_p(i),&
+                                               mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_i,xsc_snow_i)
+            CASE (6)
+               CALL LEAF_interception_VIC (deltim,dewmx,forc_us,forc_vs,chil_p(p),sigf_p(i),lai_p(i),sai_p(i),forc_t,tleaf_p(i),&
+                                           prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                           ldew_p(i),ldew_rain_p(i),ldew_snow_p(i),z0m_p(i),hu,pg_rain,pg_snow,&
+                                           qintr_p(i),qintr_rain_p(i),qintr_snow_p(i),&
+                                           mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_i,xsc_snow_i)
+            CASE (7)
+               CALL LEAF_interception_JULES (deltim,dewmx,forc_us,forc_vs,chil_p(p),sigf_p(i),lai_p(i),sai_p(i),forc_t,tleaf_p(i),&
+                                             prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                             ldew_p(i),ldew_rain_p(i),ldew_snow_p(i),z0m_p(i),hu,pg_rain,pg_snow,&
+                                             qintr_p(i),qintr_rain_p(i),qintr_snow_p(i),&
+                                             mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_i,xsc_snow_i)
+            CASE (9)
+               CALL LEAF_interception_CoLM202x (deltim,dewmx,forc_us,forc_vs,chil_p(p),sigf_p(i),lai_p(i),sai_p(i),forc_t,tleaf_p(i),&
+                                                prc_rain,prc_snow,prl_rain,prl_snow,qflx_irrig_sprinkler_,&
+                                                ldew_p(i),ldew_rain_p(i),ldew_snow_p(i),z0m_p(i),hu,pg_rain,pg_snow,&
+                                                qintr_p(i),qintr_rain_p(i),qintr_snow_p(i),&
+                                                mt_leaf_qdrp_rain,mt_leaf_qdrp_snow,xsc_rain_i,xsc_snow_i)
+            END SELECT
+            gross_rain_i = max(0._r8, qintr_rain_p(i) + mt_leaf_qdrp_rain)
+            gross_snow_i = max(0._r8, qintr_snow_p(i) + mt_leaf_qdrp_snow)
+            smelt_i = 0._r8
+            frzc_i  = 0._r8
+            heat_i  = 0._r8
+            pg_rain_tmp = pg_rain_tmp + pg_rain*pftfrac(i)
+            pg_snow_tmp = pg_snow_tmp + pg_snow*pftfrac(i)
+            gross_rain_tmp = gross_rain_tmp + gross_rain_i*pftfrac(i)
+            gross_snow_tmp = gross_snow_tmp + gross_snow_i*pftfrac(i)
+            xsc_rain_tmp = xsc_rain_tmp + xsc_rain_i*pftfrac(i)
+            xsc_snow_tmp = xsc_snow_tmp + xsc_snow_i*pftfrac(i)
+            smelt_tmp = smelt_tmp + smelt_i*pftfrac(i)
+            frzc_tmp = frzc_tmp + frzc_i*pftfrac(i)
+            heat_tmp = heat_tmp + heat_i*pftfrac(i)
+            IF (present(canopy_phase_heat_p_out)) canopy_phase_heat_p_out(i - ps + 1) = heat_i
+            mt_qdrp_rain_sum = mt_qdrp_rain_sum + mt_leaf_qdrp_rain*pftfrac(i)
+            mt_qdrp_snow_sum = mt_qdrp_snow_sum + mt_leaf_qdrp_snow*pftfrac(i)
+         ENDDO
+      CASE (8)
          DO i = ps, pe
             p = pftclass(i)
             CALL LEAF_interception_CoLM2024 (deltim,dewmx,forc_us,forc_vs,chil_p(p),sigf_p(i),lai_p(i),sai_p(i),forc_t,tleaf_p(i),&
@@ -828,10 +987,10 @@ CONTAINS
             mt_qdrp_rain_sum = mt_qdrp_rain_sum + mt_leaf_qdrp_rain*pftfrac(i)
             mt_qdrp_snow_sum = mt_qdrp_snow_sum + mt_leaf_qdrp_snow*pftfrac(i)
          ENDDO
-      ELSE
-         write(6,*) 'LEAF_interception_pftwrap requires scheme 1 or 8'
+      CASE DEFAULT
+         write(6,*) 'LEAF_interception_pftwrap requires scheme 1-9'
          CALL abort
-      ENDIF
+      END SELECT
 
       pg_rain = pg_rain_tmp
       pg_snow = pg_snow_tmp

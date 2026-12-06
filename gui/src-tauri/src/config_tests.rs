@@ -3001,26 +3001,25 @@ fn expert_core_tuning_validation_matches_fortran_limits() {
 }
 
 #[test]
-fn interception_choices_follow_the_engine_and_kernel_file_selection_macro() {
-    let macros = ["SinglePoint", "LULC_IGBP", "extend_interception"]
-        .into_iter()
-        .collect();
-    let extended =
+fn interception_choices_expose_all_nine_schemes_in_both_engines() {
+    let macros = ["SinglePoint", "LULC_IGBP"].into_iter().collect();
+    let fortran =
         field_states_for_engine_at("&nl_colm\n/\n", &macros, None, Some("fortran")).unwrap();
     let rust = field_states_for_engine_at("&nl_colm\n/\n", &macros, None, Some("rust")).unwrap();
+    let expected = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
     assert_eq!(
         runtime_state(&rust, "DEF_Interception_scheme").allowed_values,
-        ["1", "8"]
+        expected
     );
     assert_eq!(
-        runtime_state(&extended, "DEF_Interception_scheme").allowed_values,
-        ["1", "2", "3", "4", "5", "6", "7", "8"]
+        runtime_state(&fortran, "DEF_Interception_scheme").allowed_values,
+        expected
     );
 
     let fallback = runtime_states("&nl_colm\n/\n", &["SinglePoint", "LULC_IGBP"]);
     assert_eq!(
         runtime_state(&fallback, "DEF_Interception_scheme").allowed_values,
-        ["1", "8"]
+        expected
     );
 }
 
