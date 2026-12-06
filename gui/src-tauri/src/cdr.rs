@@ -151,28 +151,61 @@ pub async fn cdr_clone_control(case_dir: String, dest_dir: String) -> Result<Str
     .await
 }
 
-async fn remote_paired_control_flags_with<FTreat, TreatFut, FCtrl, CtrlFut>(
+async fn remote_paired_cdr_targets_with<FTreat, TreatFut, FCtrl, CtrlFut>(
+    case_dir: String,
     control: Option<String>,
     verify_treatment: FTreat,
     resolve_control: FCtrl,
-) -> Result<Vec<(&'static str, String)>, String>
+) -> Result<(String, Vec<(&'static str, String)>), String>
 where
     FTreat: FnOnce() -> TreatFut,
-    TreatFut: std::future::Future<Output = Result<(), String>>,
+    TreatFut: std::future::Future<Output = Result<String, String>>,
     FCtrl: FnOnce(String) -> CtrlFut,
     CtrlFut: std::future::Future<Output = Result<String, String>>,
 {
     let Some(ctrl) = control else {
-        return Ok(Vec::new());
+        return Ok((case_dir, Vec::new()));
     };
-    verify_treatment().await?;
+    let verified_treatment_dir = verify_treatment().await?;
     let remote_ctrl = resolve_control(ctrl).await?;
-    Ok(vec![("--control", remote_ctrl)])
+    Ok((verified_treatment_dir, vec![("--control", remote_ctrl)]))
+}
+
+async fn local_paired_cdr_args_with<FTreat, TreatFut, FCtrlHost, FCtrl, CtrlFut>(
+    case_dir: String,
+    control: Option<String>,
+    verify_treatment: FTreat,
+    control_server_host: FCtrlHost,
+    resolve_control: FCtrl,
+) -> Result<Vec<String>, String>
+where
+    FTreat: FnOnce() -> TreatFut,
+    TreatFut: std::future::Future<Output = Result<String, String>>,
+    FCtrlHost: FnOnce(&str) -> Option<String>,
+    FCtrl: FnOnce(String) -> CtrlFut,
+    CtrlFut: std::future::Future<Output = Result<String, String>>,
+{
+    let Some(ctrl) = control else {
+        return Ok(vec!["cdr-summary".into(), case_dir]);
+    };
+    let resolved_treat = verify_treatment().await?;
+    if let Some(ctrl_host) = control_server_host(&ctrl) {
+        return Err(format!(
+            "对照算例结果仍在服务器 {ctrl_host} 上，请先将其结果完整取回本机后再与本地结果配对计算"
+        ));
+    }
+    let resolved_ctrl = resolve_control(ctrl).await?;
+    Ok(vec![
+        "cdr-summary".into(),
+        resolved_treat,
+        "--control".into(),
+        resolved_ctrl,
+    ])
 }
 
 /// Read companion `<case>_cdr_hist_*.nc` files and return carbon-ledger KPIs + time series JSON.
 /// When `control_dir` is supplied, verifies both Treatment and Control runs completed before
-/// computing paired `Treatment − Control` ERW net deltas.
+/// computing paired `Treatment − Control` ERW net deltas (for both remote and local runs).
 #[tauri::command]
 pub async fn cdr_summary(
     app: tauri::AppHandle,
@@ -187,7 +220,8 @@ pub async fn cdr_summary(
         let treatment_dir = case_dir.clone();
         let treatment_host = host.clone();
         let control_host = host.clone();
-        let extra = remote_paired_control_flags_with(
+        let (verified_treatment_dir, extra) = remote_paired_cdr_targets_with(
+            case_dir,
             control,
             move || async move {
                 tauri::async_runtime::spawn_blocking(move || {
@@ -197,8 +231,7 @@ pub async fn cdr_summary(
                     )
                 })
                 .await
-                .map_err(|e| e.to_string())??;
-                Ok(())
+                .map_err(|e| e.to_string())?
             },
             move |ctrl| async move {
                 tauri::async_runtime::spawn_blocking(move || {
@@ -209,28 +242,45 @@ pub async fn cdr_summary(
             },
         )
         .await?;
-        return crate::remote::read_on_server(&app, &host, case_dir, "cdr-summary", extra).await;
+        return crate::remote::read_on_server(
+            &app,
+            &host,
+            verified_treatment_dir,
+            "cdr-summary",
+            extra,
+        )
+        .await;
     }
-    let mut args = vec!["cdr-summary".into(), case_dir];
-    if let Some(ctrl) = control {
-        if let Some(ctrl_host) = crate::remote::results_on_server(&ctrl) {
-            return Err(format!(
-                "对照算例结果仍在服务器 {ctrl_host} 上，请先将其结果完整取回本机后再与本地结果配对计算"
-            ));
-        }
-        let resolved_ctrl = tauri::async_runtime::spawn_blocking(move || {
-            crate::model::local_control_result_dir(&ctrl)
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        args.extend(["--control".into(), resolved_ctrl]);
-    }
+    let treatment_dir = case_dir.clone();
+    let args = local_paired_cdr_args_with(
+        case_dir,
+        control,
+        move || async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::model::local_treatment_result_dir(&treatment_dir)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        },
+        crate::remote::results_on_server,
+        move |ctrl| async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::model::local_control_result_dir(&ctrl)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        },
+    )
+    .await?;
     capture_async(args).await
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_cdr_sync_outcome, remote_paired_control_flags_with, save_cdr_config_with};
+    use super::{
+        apply_cdr_sync_outcome, local_paired_cdr_args_with, remote_paired_cdr_targets_with,
+        save_cdr_config_with,
+    };
     use crate::remote_cases::{SyncCommitted, SyncFailure};
 
     #[test]
@@ -334,17 +384,18 @@ mod tests {
     }
 
     #[test]
-    fn remote_paired_control_flags_requires_verified_treatment_when_control_is_given() {
+    fn remote_paired_cdr_targets_verifies_treatment_and_forwards_verified_dir() {
         // 1. Single-run inspection (control = None) skips paired completion gates.
         let treat_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ctrl_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let t1 = treat_called.clone();
         let c1 = ctrl_called.clone();
-        let single = tauri::async_runtime::block_on(remote_paired_control_flags_with(
+        let single = tauri::async_runtime::block_on(remote_paired_cdr_targets_with(
+            "/local/treat".into(),
             None,
             move || async move {
                 t1.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(())
+                Ok("/local/treat/runs/op-1".into())
             },
             move |ctrl| async move {
                 c1.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -352,14 +403,15 @@ mod tests {
             },
         ))
         .unwrap();
-        assert!(single.is_empty());
+        assert_eq!(single, ("/local/treat".into(), Vec::new()));
         assert!(!treat_called.load(std::sync::atomic::Ordering::SeqCst));
         assert!(!ctrl_called.load(std::sync::atomic::Ordering::SeqCst));
 
         // 2. Paired accounting rejects unverified/incomplete Treatment before resolving Control.
         let ctrl_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let c2 = ctrl_called.clone();
-        let err = tauri::async_runtime::block_on(remote_paired_control_flags_with(
+        let err = tauri::async_runtime::block_on(remote_paired_cdr_targets_with(
+            "/local/treat".into(),
             Some("/local/ctrl".into()),
             || async {
                 Err("主算例（Treatment）的远程运行状态为 running（尚未成功完成）".into())
@@ -376,16 +428,90 @@ mod tests {
             "Control resolution must not run when Treatment verification fails"
         );
 
-        // 3. Verified Treatment + Control returns paired `--control` flag.
-        let paired = tauri::async_runtime::block_on(remote_paired_control_flags_with(
+        // 3. Verified Treatment + Control forwards the VERIFIED Treatment dir (not raw case_dir).
+        let paired = tauri::async_runtime::block_on(remote_paired_cdr_targets_with(
+            "/local/treat".into(),
             Some("/local/ctrl".into()),
-            || async { Ok(()) },
+            || async { Ok("/local/treat/runs/op-treat-verified".into()) },
             |_| async { Ok("/srv/cases/ctrl/runs/op-1".into()) },
         ))
         .unwrap();
         assert_eq!(
             paired,
-            vec![("--control", "/srv/cases/ctrl/runs/op-1".into())]
+            (
+                "/local/treat/runs/op-treat-verified".into(),
+                vec![("--control", "/srv/cases/ctrl/runs/op-1".into())],
+            )
+        );
+    }
+
+    #[test]
+    fn local_paired_cdr_args_requires_verified_treatment_when_control_is_given() {
+        // 1. Single-run local inspection skips completion gate.
+        let treat_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ctrl_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let t1 = treat_called.clone();
+        let c1 = ctrl_called.clone();
+        let single = tauri::async_runtime::block_on(local_paired_cdr_args_with(
+            "/local/treat".into(),
+            None,
+            move || async move {
+                t1.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok("/local/treat/runs/op-1".into())
+            },
+            |_| None,
+            move |ctrl| async move {
+                c1.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(ctrl)
+            },
+        ))
+        .unwrap();
+        assert_eq!(single, vec!["cdr-summary", "/local/treat"]);
+        assert!(!treat_called.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!ctrl_called.load(std::sync::atomic::Ordering::SeqCst));
+
+        // 2. Paired local run rejects incomplete Treatment before touching Control.
+        let ctrl_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let c2 = ctrl_called.clone();
+        let err = tauri::async_runtime::block_on(local_paired_cdr_args_with(
+            "/local/treat".into(),
+            Some("/local/ctrl".into()),
+            || async {
+                Err(
+                    "主算例（Treatment）运行当前状态为 running（尚未成功完成），不能用于配对计算"
+                        .into(),
+                )
+            },
+            |_| None,
+            move |ctrl| async move {
+                c2.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(ctrl)
+            },
+        ))
+        .unwrap_err();
+        assert!(err.contains("Treatment"), "got: {err}");
+        assert!(
+            !ctrl_called.load(std::sync::atomic::Ordering::SeqCst),
+            "Control resolution must not run when local Treatment verification fails"
+        );
+
+        // 3. Verified local Treatment + Control passes resolved directories for both.
+        let paired = tauri::async_runtime::block_on(local_paired_cdr_args_with(
+            "/local/treat".into(),
+            Some("/local/ctrl".into()),
+            || async { Ok("/local/treat/runs/op-treat-1".into()) },
+            |_| None,
+            |_| async { Ok("/local/ctrl/runs/op-ctrl-1".into()) },
+        ))
+        .unwrap();
+        assert_eq!(
+            paired,
+            vec![
+                "cdr-summary",
+                "/local/treat/runs/op-treat-1",
+                "--control",
+                "/local/ctrl/runs/op-ctrl-1",
+            ]
         );
     }
 }

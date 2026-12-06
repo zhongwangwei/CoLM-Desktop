@@ -1624,6 +1624,9 @@ struct RemoteControlRunEntry {
     run_case: PathBuf,
     status: String,
     needs_reconciliation: bool,
+    host: String,
+    job: String,
+    remote_case: String,
 }
 
 fn recorded_remote_control_runs(
@@ -1677,6 +1680,12 @@ fn recorded_remote_control_runs(
                 run_case: run.run_case,
                 status: event.status.clone(),
                 needs_reconciliation: operation.needs_reconciliation,
+                host: binding["host"].as_str().unwrap_or_default().to_owned(),
+                job: binding["job"].as_str().unwrap_or_default().to_owned(),
+                remote_case: binding["remote_case"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
             });
         }
         query.offset += count;
@@ -1702,9 +1711,28 @@ impl RemoteCdrRole {
     }
 }
 
+struct VerifiedRemoteRun {
+    local_run_dir: String,
+    remote_case: String,
+}
+
+fn normalize_remote_case_dir(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('/')
+        && !trimmed.trim_end_matches('/').is_empty()
+        && !trimmed.contains(|c: char| c.is_control() || c == '\\')
+        && !trimmed.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        Some(trimmed.trim_end_matches('/').to_owned())
+    } else {
+        None
+    }
+}
+
 fn read_verified_remote_case_record(
     run_dir: &std::path::Path,
     expected_host: &str,
+    expected_entry: &RemoteControlRunEntry,
     role: RemoteCdrRole,
 ) -> Result<String, String> {
     let role_label = role.label();
@@ -1728,24 +1756,39 @@ fn read_verified_remote_case_record(
             "{role_label}位于服务器 {host}，与当前服务器 {expected_host} 不一致"
         ));
     }
-    let remote_case = record["remote_case"]
+    let job = record["job"]
         .as_str()
         .map(str::trim)
-        .filter(|dir| {
-            dir.starts_with('/')
-                && !dir.trim_end_matches('/').is_empty()
-                && !dir.contains(|c: char| c.is_control() || c == '\\')
-                && !dir.split('/').any(|part| matches!(part, "." | ".."))
-        })
+        .filter(|j| !j.is_empty())
+        .ok_or_else(|| format!("{role_label}的远程作业记录缺少有效的作业编号 job"))?;
+    let remote_case = record["remote_case"]
+        .as_str()
+        .and_then(normalize_remote_case_dir)
         .ok_or_else(|| format!("{role_label}的远程作业记录缺少有效的服务器结果目录 remote_case"))?;
-    Ok(remote_case.trim_end_matches('/').to_owned())
+
+    let expected_remote_case = normalize_remote_case_dir(&expected_entry.remote_case)
+        .ok_or_else(|| format!("{role_label}在历史台账中的服务器结果目录 remote_case 无效"))?;
+    let record_op_id = record["provenance"]["operation_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if host != expected_entry.host
+        || job != expected_entry.job.trim()
+        || remote_case != expected_remote_case
+        || record_op_id.is_some_and(|op| op != expected_entry.operation_id)
+    {
+        return Err(format!(
+            "{role_label}磁盘记录（host={host}, job={job}, remote_case={remote_case}）与历史台账中已校验的作业身份不一致，拒绝用于配对计算"
+        ));
+    }
+    Ok(remote_case)
 }
 
 fn remote_verified_result_dir(
     case_dir: &str,
     expected_host: &str,
     role: RemoteCdrRole,
-) -> Result<String, String> {
+) -> Result<VerifiedRemoteRun, String> {
     remote_verified_result_dir_with(case_dir, expected_host, role, |source| {
         let history = colm_history::History::open_default().map_err(|error| error.to_string())?;
         history
@@ -1756,23 +1799,29 @@ fn remote_verified_result_dir(
 }
 
 /// Resolve the completed server result directory (`remote_case`, e.g. `.../runs/<op>`) for a
-/// Control case used in paired `cdr-summary`, verifying ledger success status and that it ran on
-/// `expected_host` and is not pending, failed, cancelled, unreconciled, or local-only.
+/// Control case used in paired `cdr-summary`, verifying ledger success status, disk `.colm-remote.json`
+/// job identity match, and that it ran on `expected_host` without pending or unreconciled state.
 pub(crate) fn remote_control_result_dir(
     control_case: &str,
     expected_host: &str,
 ) -> Result<String, String> {
-    remote_verified_result_dir(control_case, expected_host, RemoteCdrRole::Control)
+    Ok(
+        remote_verified_result_dir(control_case, expected_host, RemoteCdrRole::Control)?
+            .remote_case,
+    )
 }
 
 /// Verify that a remote Treatment case used in paired `cdr-summary` has completed successfully on
-/// `expected_host` and is not pending, failed, cancelled, running, unreconciled, or missing from
-/// history.
+/// `expected_host` with matching ledger & `.colm-remote.json` job identity, returning the exact
+/// verified local run directory to pass to `read_on_server`.
 pub(crate) fn verify_remote_treatment_completed(
     treatment_case: &str,
     expected_host: &str,
 ) -> Result<String, String> {
-    remote_verified_result_dir(treatment_case, expected_host, RemoteCdrRole::Treatment)
+    Ok(
+        remote_verified_result_dir(treatment_case, expected_host, RemoteCdrRole::Treatment)?
+            .local_run_dir,
+    )
 }
 
 #[cfg(test)]
@@ -1784,7 +1833,13 @@ fn remote_control_result_dir_with<F>(
 where
     F: FnOnce(&std::path::Path) -> Result<Vec<RemoteControlRunEntry>, String>,
 {
-    remote_verified_result_dir_with(control_case, expected_host, RemoteCdrRole::Control, lookup)
+    Ok(remote_verified_result_dir_with(
+        control_case,
+        expected_host,
+        RemoteCdrRole::Control,
+        lookup,
+    )?
+    .remote_case)
 }
 
 #[cfg(test)]
@@ -1796,12 +1851,13 @@ fn verify_remote_treatment_completed_with<F>(
 where
     F: FnOnce(&std::path::Path) -> Result<Vec<RemoteControlRunEntry>, String>,
 {
-    remote_verified_result_dir_with(
+    Ok(remote_verified_result_dir_with(
         treatment_case,
         expected_host,
         RemoteCdrRole::Treatment,
         lookup,
-    )
+    )?
+    .local_run_dir)
 }
 
 fn remote_verified_result_dir_with<F>(
@@ -1809,7 +1865,7 @@ fn remote_verified_result_dir_with<F>(
     expected_host: &str,
     role: RemoteCdrRole,
     lookup: F,
-) -> Result<String, String>
+) -> Result<VerifiedRemoteRun, String>
 where
     F: FnOnce(&std::path::Path) -> Result<Vec<RemoteControlRunEntry>, String>,
 {
@@ -1864,7 +1920,18 @@ where
                 entry.status
             ));
         }
-        return read_verified_remote_case_record(&target, expected_host, role);
+        let remote_case = read_verified_remote_case_record(&target, expected_host, entry, role)?;
+        return Ok(VerifiedRemoteRun {
+            local_run_dir: target.to_string_lossy().into_owned(),
+            remote_case,
+        });
+    }
+
+    if matches!(role, RemoteCdrRole::Treatment) && target.join(".colm-remote.json").is_file() {
+        return Err(
+            "当前主算例目录缺少运行清单（model-run.json），无法核对对应的服务器作业身份，不能用于远程配对计算；请打开具体已完成的运行记录后再配对"
+                .into(),
+        );
     }
 
     let entries = lookup(&source)?;
@@ -1889,7 +1956,18 @@ where
             "{role_label}最近一次已完成的服务器作业缺少远程身份文件，无法确认结果目录"
         ));
     }
-    read_verified_remote_case_record(&latest.run_case, expected_host, role)
+    let remote_case =
+        read_verified_remote_case_record(&latest.run_case, expected_host, latest, role)?;
+    let verified_local_dir = latest
+        .run_case
+        .canonicalize()
+        .unwrap_or_else(|_| latest.run_case.clone())
+        .to_string_lossy()
+        .into_owned();
+    Ok(VerifiedRemoteRun {
+        local_run_dir: verified_local_dir,
+        remote_case,
+    })
 }
 
 /// 调度与环境的参数（编内核、跑算例共用）。
@@ -3285,7 +3363,7 @@ mod server_case_routing_tests {
         .unwrap();
         std::fs::write(
             run_dir.join(".colm-remote.json"),
-            br#"{"host":"hpc-a","remote_case":"/srv/cases/ctrl_case/runs/op-ctrl-1/"}"#,
+            br#"{"host":"hpc-a","job":"job-ctrl-1","remote_case":"/srv/cases/ctrl_case/runs/op-ctrl-1/","provenance":{"operation_id":"op-ctrl-1"}}"#,
         )
         .unwrap();
 
@@ -3298,6 +3376,9 @@ mod server_case_routing_tests {
                     run_case: run_case.clone(),
                     status: "succeeded".into(),
                     needs_reconciliation: false,
+                    host: "hpc-a".into(),
+                    job: "job-ctrl-1".into(),
+                    remote_case: "/srv/cases/ctrl_case/runs/op-ctrl-1".into(),
                 }])
             }
         };
@@ -3322,6 +3403,9 @@ mod server_case_routing_tests {
                     run_case: run_dir.clone(),
                     status: bad_status.into(),
                     needs_reconciliation: false,
+                    host: "hpc-a".into(),
+                    job: "job-ctrl-1".into(),
+                    remote_case: "/srv/cases/ctrl_case/runs/op-ctrl-1".into(),
                 }])
             };
             let run_err =
@@ -3342,6 +3426,9 @@ mod server_case_routing_tests {
                 run_case: run_dir.clone(),
                 status: "succeeded".into(),
                 needs_reconciliation: true,
+                host: "hpc-a".into(),
+                job: "job-ctrl-1".into(),
+                remote_case: "/srv/cases/ctrl_case/runs/op-ctrl-1".into(),
             }])
         };
         let recon_err =
@@ -3367,12 +3454,18 @@ mod server_case_routing_tests {
                         run_case: newer.clone(),
                         status: "failed".into(),
                         needs_reconciliation: false,
+                        host: "hpc-a".into(),
+                        job: "job-ctrl-2".into(),
+                        remote_case: "/srv/cases/ctrl_case/runs/op-ctrl-2".into(),
                     },
                     RemoteControlRunEntry {
                         operation_id: "op-ctrl-1".into(),
                         run_case: older.clone(),
                         status: "succeeded".into(),
                         needs_reconciliation: false,
+                        host: "hpc-a".into(),
+                        job: "job-ctrl-1".into(),
+                        remote_case: "/srv/cases/ctrl_case/runs/op-ctrl-1".into(),
                     },
                 ])
             }
@@ -3405,12 +3498,18 @@ mod server_case_routing_tests {
                         run_case: newer.clone(),
                         status: "succeeded".into(),
                         needs_reconciliation: true,
+                        host: "hpc-a".into(),
+                        job: "job-ctrl-2".into(),
+                        remote_case: "/srv/cases/ctrl_case/runs/op-ctrl-2".into(),
                     },
                     RemoteControlRunEntry {
                         operation_id: "op-ctrl-1".into(),
                         run_case: older.clone(),
                         status: "succeeded".into(),
                         needs_reconciliation: false,
+                        host: "hpc-a".into(),
+                        job: "job-ctrl-1".into(),
+                        remote_case: "/srv/cases/ctrl_case/runs/op-ctrl-1".into(),
                     },
                 ])
             }
@@ -3431,6 +3530,39 @@ mod server_case_routing_tests {
             .unwrap(),
             "/srv/cases/ctrl_case/runs/op-ctrl-1"
         );
+
+        // Disk .colm-remote.json pointing to a different job/remote_case than the verified ledger
+        // record must be rejected (cannot verify job A and read job B).
+        std::fs::write(
+            run_dir.join(".colm-remote.json"),
+            br#"{"host":"hpc-a","job":"job-other","remote_case":"/srv/cases/ctrl_case/runs/op-ctrl-1","provenance":{"operation_id":"op-ctrl-1"}}"#,
+        )
+        .unwrap();
+        let job_mismatch_err =
+            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", succeeded_lookup())
+                .unwrap_err();
+        assert!(
+            job_mismatch_err.contains("不一致"),
+            "got: {job_mismatch_err}"
+        );
+        std::fs::write(
+            run_dir.join(".colm-remote.json"),
+            br#"{"host":"hpc-a","job":"job-ctrl-1","remote_case":"/srv/cases/ctrl_case/runs/op-other","provenance":{"operation_id":"op-ctrl-1"}}"#,
+        )
+        .unwrap();
+        let remote_case_mismatch_err =
+            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", succeeded_lookup())
+                .unwrap_err();
+        assert!(
+            remote_case_mismatch_err.contains("不一致"),
+            "got: {remote_case_mismatch_err}"
+        );
+        // Restore matching .colm-remote.json for subsequent checks.
+        std::fs::write(
+            run_dir.join(".colm-remote.json"),
+            br#"{"host":"hpc-a","job":"job-ctrl-1","remote_case":"/srv/cases/ctrl_case/runs/op-ctrl-1/","provenance":{"operation_id":"op-ctrl-1"}}"#,
+        )
+        .unwrap();
 
         // A materialized run_dir with .colm-remote.json but missing from history is rejected.
         let missing_hist_err =
@@ -3523,7 +3655,7 @@ mod server_case_routing_tests {
         .unwrap();
         std::fs::write(
             run_dir.join(".colm-remote.json"),
-            br#"{"host":"hpc-a","remote_case":"/srv/cases/treat_case/runs/op-treat-1"}"#,
+            br#"{"host":"hpc-a","job":"job-treat-1","remote_case":"/srv/cases/treat_case/runs/op-treat-1","provenance":{"operation_id":"op-treat-1"}}"#,
         )
         .unwrap();
 
@@ -3535,6 +3667,9 @@ mod server_case_routing_tests {
                     run_case: run_case.clone(),
                     status: "completed".into(),
                     needs_reconciliation: false,
+                    host: "hpc-a".into(),
+                    job: "job-treat-1".into(),
+                    remote_case: "/srv/cases/treat_case/runs/op-treat-1".into(),
                 }])
             }
         };
@@ -3545,8 +3680,55 @@ mod server_case_routing_tests {
                 completed_lookup()
             )
             .unwrap(),
-            "/srv/cases/treat_case/runs/op-treat-1"
+            run_dir.canonicalize().unwrap().to_string_lossy()
         );
+        assert_eq!(
+            verify_remote_treatment_completed_with(
+                src.to_str().unwrap(),
+                "hpc-a",
+                completed_lookup()
+            )
+            .unwrap(),
+            run_dir.canonicalize().unwrap().to_string_lossy()
+        );
+
+        // Legacy source dir carrying its own .colm-remote.json without model-run.json must be rejected
+        // rather than verifying runs/op-treat-1 while reading src/.colm-remote.json.
+        std::fs::write(
+            src.join(".colm-remote.json"),
+            br#"{"host":"hpc-a","job":"job-legacy","remote_case":"/srv/cases/treat_case"}"#,
+        )
+        .unwrap();
+        let legacy_treat_err = verify_remote_treatment_completed_with(
+            src.to_str().unwrap(),
+            "hpc-a",
+            completed_lookup(),
+        )
+        .unwrap_err();
+        assert!(
+            legacy_treat_err.contains("model-run.json"),
+            "got: {legacy_treat_err}"
+        );
+        let _ = std::fs::remove_file(src.join(".colm-remote.json"));
+
+        // Mismatched operation_id between disk .colm-remote.json and ledger record must be rejected.
+        std::fs::write(
+            run_dir.join(".colm-remote.json"),
+            br#"{"host":"hpc-a","job":"job-treat-1","remote_case":"/srv/cases/treat_case/runs/op-treat-1","provenance":{"operation_id":"op-other"}}"#,
+        )
+        .unwrap();
+        let op_mismatch_err = verify_remote_treatment_completed_with(
+            run_dir.to_str().unwrap(),
+            "hpc-a",
+            completed_lookup(),
+        )
+        .unwrap_err();
+        assert!(op_mismatch_err.contains("不一致"), "got: {op_mismatch_err}");
+        std::fs::write(
+            run_dir.join(".colm-remote.json"),
+            br#"{"host":"hpc-a","job":"job-treat-1","remote_case":"/srv/cases/treat_case/runs/op-treat-1","provenance":{"operation_id":"op-treat-1"}}"#,
+        )
+        .unwrap();
 
         for bad_status in ["failed", "cancelled", "running"] {
             let bad_lookup = |_: &std::path::Path| {
@@ -3555,6 +3737,9 @@ mod server_case_routing_tests {
                     run_case: run_dir.clone(),
                     status: bad_status.into(),
                     needs_reconciliation: false,
+                    host: "hpc-a".into(),
+                    job: "job-treat-1".into(),
+                    remote_case: "/srv/cases/treat_case/runs/op-treat-1".into(),
                 }])
             };
             let err = verify_remote_treatment_completed_with(
@@ -3576,6 +3761,9 @@ mod server_case_routing_tests {
                     run_case: run_dir.clone(),
                     status: "succeeded".into(),
                     needs_reconciliation: true,
+                    host: "hpc-a".into(),
+                    job: "job-treat-1".into(),
+                    remote_case: "/srv/cases/treat_case/runs/op-treat-1".into(),
                 }])
             })
             .unwrap_err();

@@ -1315,42 +1315,100 @@ pub(crate) fn has_cdr_history(run_case: &Path) -> bool {
     candidate_dirs.into_iter().any(|dir| dir_has_cdr_nc(&dir))
 }
 
+#[derive(Clone, Copy)]
+enum LocalCdrRole {
+    Treatment,
+    Control,
+}
+
+impl LocalCdrRole {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Treatment => "主算例（Treatment）",
+            Self::Control => "对照算例",
+        }
+    }
+}
+
 /// Resolve the local result directory for a paired Control case (`runs/<operation>` or direct CLI
 /// case directory), rejecting partial fetches and unfetched server-only controls.
 pub(crate) fn local_control_result_dir(control_case: &str) -> Result<String, String> {
-    local_control_result_dir_with(control_case, |source| {
+    local_verified_result_dir(control_case, LocalCdrRole::Control)
+}
+
+/// Verify and resolve the local result directory for a Treatment case used in paired `cdr-summary`,
+/// rejecting running/failed/unreconciled/partial/orphan runs even when partial `.nc` files exist.
+pub(crate) fn local_treatment_result_dir(treatment_case: &str) -> Result<String, String> {
+    local_verified_result_dir(treatment_case, LocalCdrRole::Treatment)
+}
+
+fn local_verified_result_dir(case_dir: &str, role: LocalCdrRole) -> Result<String, String> {
+    local_verified_result_dir_with(case_dir, role, |source| {
         let ledger = colm_history::History::open_default().map_err(|e| e.to_string())?;
         ledger.import_case(source).map_err(|e| e.to_string())?;
         case_run_rows(source, &ledger)
     })
 }
 
+#[cfg(test)]
 fn local_control_result_dir_with<F>(control_case: &str, lookup_rows: F) -> Result<String, String>
 where
     F: FnOnce(&Path) -> Result<Vec<Value>, String>,
 {
-    let raw = Path::new(control_case.trim());
+    local_verified_result_dir_with(control_case, LocalCdrRole::Control, lookup_rows)
+}
+
+#[cfg(test)]
+fn local_treatment_result_dir_with<F>(
+    treatment_case: &str,
+    lookup_rows: F,
+) -> Result<String, String>
+where
+    F: FnOnce(&Path) -> Result<Vec<Value>, String>,
+{
+    local_verified_result_dir_with(treatment_case, LocalCdrRole::Treatment, lookup_rows)
+}
+
+fn local_verified_result_dir_with<F>(
+    case_dir: &str,
+    role: LocalCdrRole,
+    lookup_rows: F,
+) -> Result<String, String>
+where
+    F: FnOnce(&Path) -> Result<Vec<Value>, String>,
+{
+    let role_label = role.label();
+    let raw = Path::new(case_dir.trim());
     let path = raw
         .canonicalize()
-        .map_err(|e| format!("对照算例目录不可用 {}: {e}", raw.display()))?;
+        .map_err(|e| format!("{role_label}目录不可用 {}: {e}", raw.display()))?;
     if !path.is_dir() {
-        return Err(format!("对照算例路径不是目录：{}", path.display()));
+        return Err(format!("{role_label}路径不是目录：{}", path.display()));
     }
 
-    // 1. Explicit materialized run directory (<ctrl>/runs/<op>): verify completed ledger status.
+    // 1. Explicit materialized run directory (<case>/runs/<op>): verify completed ledger status.
     let manifest_path = path.join(colm_model::RUN_MANIFEST);
     if manifest_path.is_file() {
-        let manifest_bytes = std::fs::read(&manifest_path)
-            .map_err(|e| format!("读取对照运行清单 {} 失败：{e}", manifest_path.display()))?;
-        let run: colm_model::MaterializedRun = serde_json::from_slice(&manifest_bytes)
-            .map_err(|e| format!("对照运行清单 {} 格式无效：{e}", manifest_path.display()))?;
+        let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| {
+            format!(
+                "读取{role_label}运行清单 {} 失败：{e}",
+                manifest_path.display()
+            )
+        })?;
+        let run: colm_model::MaterializedRun =
+            serde_json::from_slice(&manifest_bytes).map_err(|e| {
+                format!(
+                    "{role_label}运行清单 {} 格式无效：{e}",
+                    manifest_path.display()
+                )
+            })?;
         let manifest_run_case = run
             .run_case
             .canonicalize()
             .unwrap_or_else(|_| run.run_case.clone());
         if manifest_run_case != path {
             return Err(format!(
-                "对照运行清单记录的运行目录 {} 与当前目录 {} 不一致（可能是复制或迁移后的目录），不能借用原运行状态",
+                "{role_label}运行清单记录的运行目录 {} 与当前目录 {} 不一致（可能是复制或迁移后的目录），不能借用原运行状态",
                 manifest_run_case.display(),
                 path.display()
             ));
@@ -1375,90 +1433,105 @@ where
         });
         let Some(row) = matching else {
             return Err(format!(
-                "对照运行 {} 在历史台账中无已完成的运行记录，不能用于配对计算",
+                "{role_label}运行 {} 在历史台账中无已完成的运行记录，不能用于配对计算",
                 path.display()
             ));
         };
         if row["needs_reconciliation"].as_bool() == Some(true) {
-            return Err("对照运行状态尚待核对（可能未正常完成），请核对后再配对计算".into());
+            return Err(format!(
+                "{role_label}运行状态尚待核对（可能未正常完成），请核对后再配对计算"
+            ));
         }
         let status = row["status"].as_str().unwrap_or("unknown");
         if !matches!(status, "succeeded" | "completed") {
             return Err(format!(
-                "对照运行当前状态为 {status}（尚未成功完成），不能作为对照基准"
+                "{role_label}运行当前状态为 {status}（尚未成功完成），不能用于配对计算"
             ));
         }
         if fetch_marker(&path).is_some()
             || row["local_results"]["status"].as_str() == Some("partial")
         {
-            return Err("对照算例仅存在部分取回结果，请先将其完整结果取回本机后再配对计算".into());
+            return Err(format!(
+                "{role_label}仅存在部分取回结果，请先将其完整结果取回本机后再配对计算"
+            ));
         }
         if has_cdr_history(&path) {
             return Ok(path.to_string_lossy().into_owned());
         }
         if row["server"].is_string() || path.join(".colm-remote.json").is_file() {
-            return Err("对照算例结果仍在服务器上，请先将完整结果取回本机后再配对计算".into());
+            return Err(format!(
+                "{role_label}结果仍在服务器上，请先将完整结果取回本机后再配对计算"
+            ));
         }
         return Err(format!(
-            "所选对照运行目录尚无 CDR 伴随历史输出：{}",
+            "所选{role_label}运行目录尚无 CDR 伴随历史输出：{}",
             path.display()
         ));
     }
 
-    // 2. Source case directory: consult ledger rows (newest completed run first).
-    let mut saw_partial = false;
-    let mut saw_remote_unfetched = false;
-    let mut saw_incomplete = false;
+    // 2. Source case directory: check only the newest ledger run (no silent fallback to older runs).
+    if fetch_marker(&path).is_some() {
+        return Err(format!(
+            "{role_label}仅存在部分取回结果，请先将其完整结果取回本机后再配对计算"
+        ));
+    }
     let rows = lookup_rows(&path)?;
-    for row in &rows {
-        if row["needs_reconciliation"].as_bool() == Some(true)
-            || !matches!(row["status"].as_str(), Some("succeeded" | "completed"))
-        {
-            saw_incomplete = true;
-            continue;
+    if let Some(latest) = rows.first() {
+        if latest["needs_reconciliation"].as_bool() == Some(true) {
+            return Err(format!(
+                "{role_label} {} 最近一次运行状态尚待核对（属于运行中、失败或待核对状态），不能自动回退旧结果配对；请先核对状态，或手动指定具体已成功的运行目录",
+                path.display()
+            ));
         }
-        let Some(run_case_str) = row["run_case"].as_str().filter(|s| !s.is_empty()) else {
-            continue;
+        let status = latest["status"].as_str().unwrap_or("unknown");
+        if !matches!(status, "succeeded" | "completed") {
+            return Err(format!(
+                "{role_label} {} 最近一次运行状态为 {status}（尚未成功完成，属于运行中、失败或未完成状态），不能自动回退旧结果配对；请先完成运行，或手动指定具体已成功的运行目录",
+                path.display()
+            ));
+        }
+        let Some(run_case_str) = latest["run_case"].as_str().filter(|s| !s.is_empty()) else {
+            return Err(format!(
+                "未在{role_label} {} 找到已完成的本地 CDR 运行结果（包括 runs/<operation>）",
+                path.display()
+            ));
         };
         let run_path = PathBuf::from(run_case_str);
         if fetch_marker(&run_path).is_some()
-            || row["local_results"]["status"].as_str() == Some("partial")
+            || latest["local_results"]["status"].as_str() == Some("partial")
         {
-            saw_partial = true;
-            continue;
+            return Err(format!(
+                "{role_label}仅存在部分取回结果，请先将其完整结果取回本机后再配对计算"
+            ));
         }
         if has_cdr_history(&run_path) {
             let canonical = run_path.canonicalize().unwrap_or(run_path);
             return Ok(canonical.to_string_lossy().into_owned());
         }
-        if row["server"].is_string() || run_path.join(".colm-remote.json").is_file() {
-            saw_remote_unfetched = true;
+        if latest["server"].is_string() || run_path.join(".colm-remote.json").is_file() {
+            return Err(format!(
+                "{role_label}结果仍在服务器上，请先将完整结果取回本机后再配对计算"
+            ));
         }
+        return Err(format!(
+            "未在{role_label} {} 找到已完成的本地 CDR 运行结果（包括 runs/<operation>）",
+            path.display()
+        ));
     }
 
-    // 3. Direct CLI / legacy output directory (only when no `runs/` snapshots or incomplete ledger entries exist).
-    if fetch_marker(&path).is_some() {
-        return Err("对照算例仅存在部分取回结果，请先将其完整结果取回本机后再配对计算".into());
-    }
-    if rows.is_empty() && !path.join("runs").is_dir() && !saw_partial && has_cdr_history(&path) {
+    // 3. Direct CLI / legacy output directory (only when no `runs/` snapshots or ledger entries exist).
+    if !path.join("runs").is_dir() && has_cdr_history(&path) {
         return Ok(path.to_string_lossy().into_owned());
     }
-
-    if saw_partial {
-        Err("对照算例仅存在部分取回结果，请先将其完整结果取回本机后再配对计算".into())
-    } else if saw_remote_unfetched || path.join(".colm-remote.json").is_file() {
-        Err("对照算例结果仍在服务器上，请先将完整结果取回本机后再配对计算".into())
-    } else if saw_incomplete {
-        Err(format!(
-            "对照算例 {} 仅有运行中、失败或待核对的运行，尚未有成功完成的本地 CDR 对照结果",
-            path.display()
-        ))
-    } else {
-        Err(format!(
-            "未在对照算例 {} 找到已完成的本地 CDR 运行结果（包括 runs/<operation>）",
-            path.display()
-        ))
+    if path.join(".colm-remote.json").is_file() {
+        return Err(format!(
+            "{role_label}结果仍在服务器上，请先将完整结果取回本机后再配对计算"
+        ));
     }
+    Err(format!(
+        "未在{role_label} {} 找到已完成的本地 CDR 运行结果（包括 runs/<operation>）",
+        path.display()
+    ))
 }
 
 #[derive(Default)]
@@ -2148,6 +2221,153 @@ mod tests {
             super::local_control_result_dir_with(empty_ctrl.to_str().unwrap(), |_| Ok(Vec::new()))
                 .unwrap_err();
         assert!(empty_err.contains("CDR"), "got: {empty_err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn local_treatment_verification_and_no_stale_fallback_enforce_latest_run_completion() {
+        let root = std::env::temp_dir().join(format!("colm-local-treat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = root.join("treat_case");
+        let older_run = src.join("runs").join("op-local-1");
+        let newer_run = src.join("runs").join("op-local-2");
+        let older_hist = older_run.join("out").join("treat_case").join("history");
+        let newer_hist = newer_run.join("out").join("treat_case").join("history");
+        std::fs::create_dir_all(&older_hist).unwrap();
+        std::fs::create_dir_all(&newer_hist).unwrap();
+
+        let make_manifest = |op_id: &str, run_case: &Path| colm_model::MaterializedRun {
+            schema: colm_model::SCHEMA,
+            operation_id: op_id.into(),
+            source_case: src.clone(),
+            run_case: run_case.to_path_buf(),
+            version: colm_model::VersionRef {
+                id: "official".into(),
+                revision: 1,
+            },
+            code: colm_model::CodeRef {
+                kind: colm_model::CodeKind::Official,
+                workspace: None,
+                commit: None,
+                source_sha256: "0".repeat(64),
+            },
+            case_sha256: "1".repeat(64),
+            effective_nml_sha256: "2".repeat(64),
+            overlay_sha256: "3".repeat(64),
+            revision_fingerprint: "fp-treat".into(),
+            artifact_paths: Vec::new(),
+            inputs: std::collections::BTreeMap::new(),
+        };
+        std::fs::write(
+            older_run.join(colm_model::RUN_MANIFEST),
+            serde_json::to_vec(&make_manifest("op-local-1", &older_run)).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            newer_run.join(colm_model::RUN_MANIFEST),
+            serde_json::to_vec(&make_manifest("op-local-2", &newer_run)).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(older_hist.join("treat_case_cdr_hist_2020-01.nc"), b"older").unwrap();
+        std::fs::write(
+            newer_hist.join("treat_case_cdr_hist_2020-01.nc"),
+            b"newer-incomplete",
+        )
+        .unwrap();
+
+        let older_succeeded = json!({
+            "operation_id": "op-local-1",
+            "status": "succeeded",
+            "needs_reconciliation": false,
+            "run_case": older_run.to_string_lossy().to_string(),
+            "local_results": {"status": "complete"}
+        });
+
+        // 1. Verified completed Treatment run is accepted.
+        let ok_dir = super::local_treatment_result_dir_with(older_run.to_str().unwrap(), |_| {
+            Ok(vec![older_succeeded.clone()])
+        })
+        .unwrap();
+        assert_eq!(ok_dir, older_run.canonicalize().unwrap().to_string_lossy());
+
+        // 2. Running / failed / unreconciled Treatment run is rejected even when CDR .nc files exist on disk,
+        //    and source-dir lookup refuses to fall back silently to older_succeeded.
+        for bad_status in ["running", "failed", "cancelled"] {
+            let newer_bad = json!({
+                "operation_id": "op-local-2",
+                "status": bad_status,
+                "needs_reconciliation": false,
+                "run_case": newer_run.to_string_lossy().to_string(),
+                "local_results": {"status": "complete"}
+            });
+            let run_err =
+                super::local_treatment_result_dir_with(newer_run.to_str().unwrap(), |_| {
+                    Ok(vec![newer_bad.clone(), older_succeeded.clone()])
+                })
+                .unwrap_err();
+            assert!(
+                run_err.contains("主算例（Treatment）") && run_err.contains(bad_status),
+                "got: {run_err}"
+            );
+
+            let src_err = super::local_treatment_result_dir_with(src.to_str().unwrap(), |_| {
+                Ok(vec![newer_bad, older_succeeded.clone()])
+            })
+            .unwrap_err();
+            assert!(
+                src_err.contains("主算例（Treatment）")
+                    && src_err.contains(bad_status)
+                    && src_err.contains("不能自动回退旧结果"),
+                "got: {src_err}"
+            );
+
+            // Explicit older run_dir still succeeds.
+            assert_eq!(
+                super::local_treatment_result_dir_with(older_run.to_str().unwrap(), |_| {
+                    Ok(vec![older_succeeded.clone()])
+                })
+                .unwrap(),
+                older_run.canonicalize().unwrap().to_string_lossy()
+            );
+        }
+
+        let recon_err = super::local_treatment_result_dir_with(src.to_str().unwrap(), |_| {
+            Ok(vec![
+                json!({
+                    "operation_id": "op-local-2",
+                    "status": "succeeded",
+                    "needs_reconciliation": true,
+                    "run_case": newer_run.to_string_lossy().to_string(),
+                    "local_results": {"status": "complete"}
+                }),
+                older_succeeded.clone(),
+            ])
+        })
+        .unwrap_err();
+        assert!(
+            recon_err.contains("主算例（Treatment）") && recon_err.contains("尚待核对"),
+            "got: {recon_err}"
+        );
+
+        let orphan_err =
+            super::local_treatment_result_dir_with(newer_run.to_str().unwrap(), |_| Ok(Vec::new()))
+                .unwrap_err();
+        assert!(
+            orphan_err.contains("主算例（Treatment）") && orphan_err.contains("无已完成的运行记录"),
+            "got: {orphan_err}"
+        );
+
+        std::fs::write(older_run.join(super::FETCH_MARK), r#"{"vars":"f_co2"}"#).unwrap();
+        let partial_err =
+            super::local_treatment_result_dir_with(older_run.to_str().unwrap(), |_| {
+                Ok(vec![older_succeeded])
+            })
+            .unwrap_err();
+        assert!(
+            partial_err.contains("主算例（Treatment）") && partial_err.contains("部分取回"),
+            "got: {partial_err}"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
