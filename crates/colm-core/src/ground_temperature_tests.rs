@@ -117,3 +117,18 @@ fn ground_emissivity_follows_snow_water_and_lake_patch_type() {
     assert_eq!(ground_emissivity(31.0, 0), 0.97);
     assert_eq!(ground_emissivity(31.0, 3), 0.97);
 }
+
+#[test]
+fn ground_emissivity_with_satellite_respects_bounds_cap_and_snow_override() {
+    assert_eq!(ground_emissivity_with_satellite(0.0, 0, None), 0.96);
+    assert_eq!(ground_emissivity_with_satellite(0.0, 0, Some(0.91)), 0.91);
+    assert_eq!(ground_emissivity_with_satellite(0.0, 0, Some(0.98)), 0.96);
+    assert_eq!(ground_emissivity_with_satellite(0.0, 0, Some(0.5)), 0.96);
+    assert_eq!(ground_emissivity_with_satellite(0.0, 0, Some(1.01)), 0.96);
+    assert_eq!(
+        ground_emissivity_with_satellite(0.0, 0, Some(f64::NAN)),
+        0.96
+    );
+    assert_eq!(ground_emissivity_with_satellite(1.0, 0, Some(0.91)), 0.97);
+    assert_eq!(ground_emissivity_with_satellite(0.0, 3, Some(0.91)), 0.97);
+}

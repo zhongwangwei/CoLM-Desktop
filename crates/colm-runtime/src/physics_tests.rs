@@ -286,6 +286,14 @@ fn snicar_switches_follow_read_namelist() {
     )
     .expect("SNICAR is accepted in an urban run");
     assert!(physics.snicar && physics.urban_run);
+
+    let physics = land_physics_parameters(
+        &case_with("DEF_USE_SatelliteEmissivity = .true."),
+        LandCoverScheme::Igbp,
+        HEIGHTS,
+    )
+    .unwrap();
+    assert!(physics.satellite_emissivity);
 }
 
 /// 优化器由运行时承担（`baseflow_optimizer`），物理参数映射不再拦它。

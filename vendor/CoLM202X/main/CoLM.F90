@@ -80,6 +80,7 @@ PROGRAM CoLM
 #endif
 
    USE MOD_Lulcc_Driver
+   USE MOD_Lulcc_Reinit, only: LulccReinit
 
    USE MOD_Hydro_SoilWater
 
@@ -90,6 +91,7 @@ PROGRAM CoLM
    USE MOD_SnowSnicar, only: SnowAge_init, SnowOptics_init
 #endif
    USE MOD_Aerosol, only: AerosolDepInit, AerosolDepReadin
+   USE MOD_Emissivity, only: EmissivityInit, EmissivityReadin
 
    USE MOD_ParameterOptimization
    USE MOD_MT_Runtime, only: mt_runtime_land_init, mt_runtime_forcing_init, &
@@ -405,6 +407,11 @@ PROGRAM CoLM
          CALL AerosolDepInit ()
       ENDIF
 
+      ! Initialize satellite surface emissivity data
+      IF (DEF_USE_SatelliteEmissivity) THEN
+         CALL EmissivityInit ()
+      ENDIF
+
       IF (DEF_USE_BGC) THEN
       IF (DEF_USE_NITRIF) THEN
          CALL init_nitrif_data (ststamp)
@@ -505,6 +512,11 @@ PROGRAM CoLM
          ! Read in aerosol deposition forcing data
          IF (DEF_Aerosol_Readin) THEN
             CALL AerosolDepReadin (jdate)
+         ENDIF
+
+         ! Read in satellite surface emissivity data
+         IF (DEF_USE_SatelliteEmissivity) THEN
+            CALL EmissivityReadin (jdate)
          ENDIF
 
          ! Calendar for NEXT time step
@@ -610,6 +622,8 @@ PROGRAM CoLM
 
             CALL hist_init (dir_hist, lulcc_call=.true.)
             CALL allocate_1D_Fluxes
+
+            CALL LulccReinit (jdate, month, itstamp, n_spinupcycle)
          ENDIF
          ENDIF
 
@@ -745,6 +759,8 @@ PROGRAM CoLM
 
                      CALL hist_init (dir_hist, lulcc_call=.true.)
                      CALL allocate_1D_Fluxes
+
+                     CALL LulccReinit (jdate, s_month, itstamp, n_spinupcycle)
                      lulcc_in_spinup = .false.
                   ENDIF
                   CALL forcing_reset ()

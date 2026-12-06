@@ -2733,6 +2733,10 @@ fn check_spatial_lulcc(
         !logical_field(document, "DEF_USE_BGC")?,
         "LULCC is not supported for BGC upstream (MOD_Namelist stops too)"
     );
+    ensure!(
+        !(logical_field(document, "DEF_DA_TWS")? || logical_field(document, "DEF_DA_SM")?),
+        "LULCC with DataAssimilation is not supported yet (MOD_Namelist stops too)"
+    );
     // 城市：SAT 与 MEC 的城市段已移植。材料 + 城市模型上游在 `CoLMDRIVER.F90:89-92` 第一步就停机，
     // Rust 在装配城市 patch 的材料时拒绝（`assembly.rs`），不再单列 LULCC 的拒绝。
     // 上游灌溉只在 `#ifdef CROP` 下按作物物候施水（`CoLMMAIN.F90:849-858`），要 BGC 作物状态；
@@ -5025,28 +5029,31 @@ fn assemble_patch(
     // 它直接乘在 `rsubst`/`rsub` 上，参数标定过的算例差别是物理量级的。
     let baseflow_scale = read_baseflow_scale(layout, name, patch, block)?;
     template = template.with_baseflow_scale(baseflow_scale);
-    // `DEF_USE_OZONEDATA`：`init_ozone_data(sdate)` 读起始那一档，之后每跨 3 小时档换一次。
-    // 取值位置与 BGC 驱动数据相同：单点取站点所在格，空间按 patch 的像元面积加权。
-    if template.physics.ozone.is_some_and(|ozone| ozone.use_data) {
-        let constant = colm_init::RestartFile::open(&files.constant)?;
-        let degrees = |name: &str| -> Result<f64> {
-            let radians = *constant
-                .floats(name)?
-                .get(patch)
-                .with_context(|| format!("the constant restart has no {name} for patch {patch}"))?;
-            Ok(radians * 180.0 / std::f64::consts::PI)
-        };
-        let locator = match spatial_patch.as_ref() {
-            Some(spatial) => colm_runtime::bgc_step::Locator::Patch {
+    // `DEF_USE_OZONEDATA` 与 `DEF_USE_SatelliteEmissivity` 共用的定位器：
+    // 单点取站点所在格，空间按 patch 的像元面积加权。
+    let build_locator = || -> Result<colm_runtime::bgc_step::Locator<'_>> {
+        if let Some(spatial) = spatial_patch.as_ref() {
+            return Ok(colm_runtime::bgc_step::Locator::Patch {
                 pixel: spatial.pixel,
                 cells: spatial.cells,
                 shared_fraction: spatial.shared_fraction,
-            },
-            None => colm_runtime::bgc_step::Locator::Site {
-                latitude_deg: degrees("patchlatr")?,
-                longitude_deg: degrees("patchlonr")?,
-            },
+            });
+        }
+        let constant = colm_init::RestartFile::open(&files.constant)?;
+        let degrees = |field: &str| -> Result<f64> {
+            let radians = *constant.floats(field)?.get(patch).with_context(|| {
+                format!("the constant restart has no {field} for patch {patch}")
+            })?;
+            Ok(radians * 180.0 / std::f64::consts::PI)
         };
+        Ok(colm_runtime::bgc_step::Locator::Site {
+            latitude_deg: degrees("patchlatr")?,
+            longitude_deg: degrees("patchlonr")?,
+        })
+    };
+    // `DEF_USE_OZONEDATA`：`init_ozone_data(sdate)` 读起始那一档，之后每跨 3 小时档换一次。
+    if template.physics.ozone.is_some_and(|ozone| ozone.use_data) {
+        let locator = build_locator()?;
         if let Some((source, initial)) =
             colm_runtime::ozone::init_ozone_data(document, &template.physics, locator)?
         {
@@ -5075,6 +5082,14 @@ fn assemble_patch(
             None
         };
         template = template.with_snicar_tables(std::sync::Arc::new(tables), aerosol);
+    }
+    if template.physics.satellite_emissivity {
+        let locator = build_locator()?;
+        let source = colm_runtime::emissivity::EmissivitySource::open(
+            std::path::Path::new(&string_field(document, "DEF_dir_runtime")?),
+            locator,
+        )?;
+        template = template.with_emissivity_source(source);
     }
     Ok(template)
 }

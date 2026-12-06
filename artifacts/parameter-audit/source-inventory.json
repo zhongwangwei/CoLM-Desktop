@@ -29,8 +29,8 @@
   },
   "MOD_Namelist.F90": {
     "case_tuning_fields": 43,
-    "catalog_descriptors": 969,
-    "schema_fields": 925
+    "catalog_descriptors": 970,
+    "schema_fields": 926
   },
   "high_confidence_packages": {
     "bgc_fire_phenology_crop": "covered only where pft_override_fields.inc supplies a reviewed hook",
@@ -57,7 +57,7 @@
         "DEF_rawdata_nml"
       ],
       "limitation": "source parser and extractor coverage; not a Fortran compiler/preprocessor proof",
-      "parsed_namelist_members": 282
+      "parsed_namelist_members": 283
     }
   },
   "pft_override_fields.inc": {

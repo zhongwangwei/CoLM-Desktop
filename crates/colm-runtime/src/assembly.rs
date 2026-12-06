@@ -111,6 +111,8 @@ pub struct LandPhysicsParameters {
     pub aerosol_readin: bool,
     /// `DEF_Aerosol_Clim`：沉降取 2000 年均气候态。
     pub aerosol_climatology: bool,
+    /// `DEF_USE_SatelliteEmissivity`：使用月度卫星地表比辐射率气候态。
+    pub satellite_emissivity: bool,
     /// namelist 选的土壤水力关系；决定常数重启里读 `bsw` 还是五个 van Genuchten 场。
     pub hydraulic_model: HydraulicModel,
     /// `DEF_USE_VariablySaturatedFlow` **生效后**的取值。
@@ -1036,6 +1038,8 @@ pub struct StandardLctRestartTemplate {
     pub baseflow_scale: f64,
     /// `DEF_USE_OZONEDATA`：本 patch 的 3 小时臭氧数据源（colm-rs 挂上）；没有时 `forc_ozone` 不变。
     pub ozone_source: Option<std::sync::Arc<crate::ozone::OzoneSource>>,
+    /// `DEF_USE_SatelliteEmissivity`：本 patch 的月度卫星地表比辐射率数据源（colm-rs 挂上）。
+    pub emissivity_source: Option<std::sync::Arc<crate::emissivity::EmissivitySource>>,
     /// 逐波段辐射量的整变量缓冲，同上。
     radiation_fields: RadiationFields,
     /// 湖 patch 的湖层、`savedtke1`、`t_grnd` 与时不变量；其余 patch 为 `None`。
@@ -1631,6 +1635,7 @@ fn assemble(
         // 默认 1.0；调用方（`colm-rs`）读过 `ParaOpt/*_baseflow.nc` 之后覆盖。
         baseflow_scale: 1.0,
         ozone_source: None,
+        emissivity_source: None,
         soil,
         soil_thermal_inputs,
         soil_hydraulic_model,
@@ -1926,6 +1931,26 @@ impl StandardLctRestartTemplate {
             }
         }
         Ok(())
+    }
+
+    /// 挂上卫星地表比辐射率数据源（`DEF_USE_SatelliteEmissivity`）。
+    pub fn with_emissivity_source(mut self, source: crate::emissivity::EmissivitySource) -> Self {
+        self.emissivity_source = Some(std::sync::Arc::new(source));
+        self
+    }
+
+    /// `EmissivityReadin(jdate)`：本步（步首日期所在月）的卫星地表比辐射率；未启用时为 `None`。
+    pub fn satellite_emissivity(
+        &self,
+        forcing_time: colm_core::CalendarTime,
+    ) -> Result<Option<f64>> {
+        match &self.emissivity_source {
+            Some(source) => {
+                let (month, _) = colm_core::month_day(forcing_time)?;
+                source.emissivity(month).map(Some)
+            }
+            None => Ok(None),
+        }
     }
 
     /// history `wat` 的末项：VSF 打开时是 `wetwat`，关着时是 `wa`
@@ -2689,6 +2714,7 @@ impl StandardLctRestartTemplate {
                     });
                 context
             }),
+            satellite_emissivity: None,
         }
     }
 

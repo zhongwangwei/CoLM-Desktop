@@ -11,6 +11,7 @@ pub mod baseflow_optimizer;
 pub mod bgc;
 pub mod bgc_step;
 pub mod catchment;
+pub mod emissivity;
 pub mod history;
 mod history_manifest;
 pub mod history_sidecar;
@@ -1196,6 +1197,7 @@ fn advance_patch(
     if let Some(snicar) = input.snicar.as_mut() {
         snicar.aerosol_deposition_kg_m2_s = template.aerosol_deposition(step.clock.forcing_time)?;
     }
+    input.satellite_emissivity = template.satellite_emissivity(step.clock.forcing_time)?;
     // `CoLM.F90:495-541` 的 BGC 数据更新对所有 patch 都做；非土壤 patch 不跑 `bgc_driver`。
     let end = step.clock.end_time;
     let idate = [
@@ -1295,6 +1297,7 @@ fn advance_patch(
                     snicar.aerosol_deposition_kg_m2_s =
                         sub.aerosol_deposition(step.clock.forcing_time)?;
                 }
+                input.satellite_emissivity = sub.satellite_emissivity(step.clock.forcing_time)?;
                 // 干湖子步：与下面单步的干湖分支相同，`totwb` 取本子步开头的。
                 if lake.site.is_dry(state) {
                     let initial_total = initial_total_water_mm(&sub, state);
@@ -2351,6 +2354,7 @@ mod tests {
             snicar: false,
             aerosol_readin: false,
             aerosol_climatology: false,
+            satellite_emissivity: false,
             hydraulic_model: colm_core::HydraulicModel::VanGenuchten,
             variably_saturated_flow: false,
             plant_hydraulics: false,

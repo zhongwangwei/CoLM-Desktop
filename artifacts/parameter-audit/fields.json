@@ -1625,6 +1625,18 @@
   },
   {
     "arity": null,
+    "default": ".false.",
+    "derived": false,
+    "doc": null,
+    "group": "nl_colm",
+    "kind": "Logical",
+    "name": "DEF_USE_SatelliteEmissivity",
+    "requires": [],
+    "section": "水热过程",
+    "values": []
+  },
+  {
+    "arity": null,
     "default": ".true.",
     "derived": false,
     "doc": null,

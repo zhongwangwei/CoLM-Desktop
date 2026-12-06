@@ -133,7 +133,9 @@
   （`ncio_write_vector (…, 't_roof', …)`）；`mkinidata/` 里没有任何地方给它们赋值。
 - **原因**：`t_roof`/`t_wall` 是诊断量，只在 `UrbanTHERMAL` 里算；冷启动 `allocate` 后直接写出。
 - **影响**：只有冷启动重启里的这两个值（实测 macOS 上是 0）；第一步 `UrbanTHERMAL` 会覆盖它们。
-- **处理**：vendor 已修（第 554 轮）：分配后 `t_roof(:) = 0.; t_wall(:) = 0.`，与 colm-init 写的 0 一致。
+- **处理**：vendor 已修（第 554 轮）：分配后 `t_roof(:) = 0.; t_wall(:) = 0.`，与 colm-init 写的 0 一致；
+  上游 `17b3691f` 随后在 `mkinidata/MOD_Initialize.F90` 城市冷启动块初始化 `t_roof/t_wall/tafu = 283`、
+  `Fahe/Fhah = 0`，现 vendor Fortran 与 `colm-init` 均已同步与之对齐。
 
 ### 23. 单点历史写回模式下 `DEF_HIST_FREQ = 'none'` 读未初始化的 `secs_write`（SIGILL）
 

@@ -413,6 +413,7 @@ OBJS_MAIN = \
 				MOD_FrictionVelocity.o                    \
 				MOD_TurbulenceLEddy.o                     \
 				MOD_Ozone.o                               \
+				MOD_Emissivity.o                          \
 				MOD_CanopyLayerProfile.o                  \
 				MOD_LeafTemperature.o                     \
 				MOD_LeafTemperaturePC.o                   \
@@ -491,6 +492,7 @@ OBJS_MAIN = \
 				MOD_Lulcc_Initialize.o                    \
 				MOD_MT_Lulcc.o                            \
 				MOD_Lulcc_Driver.o                        \
+				MOD_Lulcc_Reinit.o                        \
 				CoLMDRIVER.o                              \
 				CoLMMAIN.o                                \
 				 MOD_MT_SnowHost.o                \
@@ -638,7 +640,7 @@ $(OBJS_POST1): | mkdir_build
 $(OBJS_POST2): | mkdir_build
 $(OBJS_POST3): | mkdir_build
 $(OBJS_POST4): | mkdir_build
-CoLM.o: MOD_CaMa_colmCaMa.o MOD_Catch_LateralFlow.o MOD_CheckEquilibrium.o MOD_DA_Main.o MOD_Forcing.o MOD_Grid_RiverLakeFlow.o MOD_Hist.o MOD_HistWriteBack.o MOD_LightningData.o MOD_Lulcc_Driver.o MOD_MT_Runtime.o MOD_Ozone.o MOD_ParameterOptimization.o MOD_Vars_1DAccFluxes.o MOD_Vars_2DForcing.o
+CoLM.o: MOD_CaMa_colmCaMa.o MOD_Catch_LateralFlow.o MOD_CheckEquilibrium.o MOD_DA_Main.o MOD_Emissivity.o MOD_Forcing.o MOD_Grid_RiverLakeFlow.o MOD_Hist.o MOD_HistWriteBack.o MOD_LightningData.o MOD_Lulcc_Driver.o MOD_Lulcc_Reinit.o MOD_MT_Runtime.o MOD_Ozone.o MOD_ParameterOptimization.o MOD_Vars_1DAccFluxes.o MOD_Vars_2DForcing.o
 CoLMDRIVER.o: MOD_AssimStomataConductance.o MOD_Forcing.o MOD_Grid_RiverLakeFlow.o MOD_MT_LandPhase.o MOD_MT_SpecialPatches.o
 CoLMMAIN.o: MOD_CaMa_colmCaMa.o MOD_Glacier.o MOD_Grid_RiverLakeFlow.o MOD_Irrigation.o MOD_Lake.o MOD_LeafInterception.o MOD_MT_Hist.o MOD_MT_LandPhase.o MOD_MT_RiverLakeCoupling.o MOD_MT_SpecialPatches.o MOD_NetSolar.o MOD_NetSolar_Hyper.o MOD_NewSnow.o MOD_RainSnowTemp.o MOD_SimpleOcean.o MOD_SnowLayersCombineDivide.o MOD_SoilSnowHydrology.o MOD_Thermal.o
 CoLMMAIN_Urban.o: MOD_Lake.o MOD_LeafInterception.o MOD_NewSnow.o MOD_RainSnowTemp.o MOD_SnowLayersCombineDivide.o MOD_Urban_Hydrology.o MOD_Urban_LUCY.o MOD_Urban_NetSolar.o MOD_Urban_Thermal.o
@@ -719,6 +721,7 @@ MOD_LeafTemperaturePC.o: MOD_AssimStomataConductance.o MOD_CanopyLayerProfile.o 
 MOD_Lulcc_Driver.o: MOD_Lulcc_Initialize.o MOD_Lulcc_MassEnergyConserve.o MOD_Lulcc_TransferTraceReadin.o MOD_Lulcc_Vars_TimeInvariants.o MOD_Lulcc_Vars_TimeVariables.o MOD_MT_Lulcc.o MOD_Opt_Baseflow.o
 MOD_Lulcc_Initialize.o: MOD_Lulcc_Vars_TimeInvariants.o MOD_Lulcc_Vars_TimeVariables.o
 MOD_Lulcc_MassEnergyConserve.o: MOD_GroundTemperature.o MOD_Lulcc_TransferTraceReadin.o MOD_Lulcc_Vars_TimeInvariants.o MOD_Lulcc_Vars_TimeVariables.o
+MOD_Lulcc_Reinit.o: MOD_CheckEquilibrium.o MOD_Emissivity.o MOD_LightningData.o MOD_Ozone.o
 MOD_Lulcc_Vars_TimeVariables.o: MOD_Lulcc_Vars_TimeInvariants.o MOD_Opt_Baseflow.o
 MOD_MT_Conservation.o: MOD_MT_Frac.o MOD_MT_Solute.o MOD_MT_Vars.o
 MOD_MT_Defs.o: MOD_MT_Namelist.o

@@ -98,6 +98,7 @@ const LABELS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   DEF_USE_SNICAR: pair('启用 SNICAR 积雪辐射模型', 'Enable SNICAR snow-radiation model'),
   DEF_Aerosol_Readin: pair('读取气溶胶数据', 'Read aerosol data'),
   DEF_Aerosol_Clim: pair('使用气溶胶气候态', 'Use aerosol climatology'),
+  DEF_USE_SatelliteEmissivity: pair('使用卫星地表比辐射率', 'Use satellite surface emissivity'),
   DEF_HighResSoil: pair('高光谱土壤反照率', 'Hyperspectral soil albedo'),
   DEF_HighResVeg: pair('高光谱植被反射率', 'Hyperspectral vegetation reflectance'),
   DEF_PROSPECT: pair('启用 PROSPECT 叶片光学模型', 'Enable PROSPECT leaf optics'),

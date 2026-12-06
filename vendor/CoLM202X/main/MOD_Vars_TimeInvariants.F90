@@ -224,6 +224,7 @@ MODULE MOD_Vars_TimeInvariants
    real(r8), allocatable :: soil_d_v_alb   (:)  !albedo of visible of the dry soil
    real(r8), allocatable :: soil_s_n_alb   (:)  !albedo of near infrared of the saturated soil
    real(r8), allocatable :: soil_d_n_alb   (:)  !albedo of near infrared of the dry soil
+   real(r8), allocatable :: em_satellite   (:)  !emissivity of ground surface of satellite data
 #ifdef HYPERSPECTRAL
    real(r8), allocatable :: soil_alb     (:,:) ! hyper spectral soil albedo. (numpatch, nwl)
 #endif
@@ -372,6 +373,7 @@ ENDIF
             allocate (soil_d_v_alb         (numpatch))
             allocate (soil_s_n_alb         (numpatch))
             allocate (soil_d_n_alb         (numpatch))
+            allocate (em_satellite         (numpatch)); em_satellite(:) = 0.96_r8
 #ifdef HYPERSPECTRAL
             allocate (soil_alb        (nwl, numpatch))
 #endif
@@ -941,6 +943,7 @@ ENDIF
             deallocate (soil_d_v_alb   )
             deallocate (soil_s_n_alb   )
             deallocate (soil_d_n_alb   )
+            deallocate (em_satellite   )
 #ifdef HYPERSPECTRAL
             deallocate (soil_alb       )
 #endif

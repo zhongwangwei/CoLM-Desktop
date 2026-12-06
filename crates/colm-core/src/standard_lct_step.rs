@@ -295,6 +295,8 @@ pub struct StandardLctSnowSoilInput<'a> {
     pub snicar: Option<crate::SnicarStepInput<'a>>,
     /// 材料记账的配置与本步强迫比值；与状态里的 `material` 同有同无。
     pub material: Option<crate::material::step::MaterialStepContext<'a>>,
+    /// `DEF_USE_SatelliteEmissivity` 打开时本步的卫星地表比辐射率 `em_satellite(ipatch)`；关闭时为 `None`。
+    pub satellite_emissivity: Option<f64>,
 }
 
 /// Results from one linked active-snow energy and water step.
@@ -1132,9 +1134,10 @@ pub fn standard_lct_snow_soil_step(
     };
     // `MOD_Thermal.F90:485-486` 的 `emg` 按**本步开始时**的 `scv` 与 `patchtype` 定，
     // 雪在这里可能已经融完 —— 用装配期的固定值会让融雪后的步骤仍按雪面辐射。
-    let emissivity = crate::ground_emissivity(
+    let emissivity = crate::ground_emissivity_with_satellite(
         state.snow.water_equivalent_kg_m2,
         energy_input.ground_temperature.patch_type,
+        input.satellite_emissivity,
     );
     energy_input.ground_temperature.ground_emissivity = emissivity;
     energy_input.leaf_temperature.ground_emissivity = emissivity;

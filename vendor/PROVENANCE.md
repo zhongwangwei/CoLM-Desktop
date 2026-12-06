@@ -305,3 +305,28 @@ GDAS_GPCP step2_Merge_Data），未接入运行或自动测试；脚本来源仍
 - 验证：`oracle/scripts/build_kernel.sh default` 与 `latlon` 重建成功（后者启用
   USEMPI，覆盖改动的 MPI 分支）；四张生成表 drift、namelist roundtrip 与两个
   workspace 的测试/clippy/fmt 按仓库标准套件通过。
+
+## 2026-12-06：追平上游 `25a324db`（卫星比辐射率、LULCC 重建、城市冷启动与 Rust 对齐）
+
+- 现状：核对上游 `zhongwangwei/CoLM202X` `bf9ad007..25a324db` 共 6 个提交
+  （`17b3691f`、`12ca2870`、`d6cd4f58`、`d426d64b`、`83b19e24`、`25a324db`），涉及 18 个文件：
+  - `17b3691f`（城市冷启动初始化 `t_roof/t_wall/tafu = 283`、`Fahe/Fhah = 0`）：已同步至
+    `mkinidata/MOD_Initialize.F90` 与 Rust `crates/colm-init/src/urban_restart.rs`。
+  - `12ca2870`（LULCC MEC `get_zwt_from_wa` mm→m 换算）：vendor 与 Rust 此前已通过
+    upstream-bugs #45 独立修复，语义一致，无需重复改动。
+  - `d6cd4f58`（卫星月度宽波段地表比辐射率 `DEF_USE_SatelliteEmissivity`）：已并入
+    `MOD_Emissivity.F90`（`RangeCheck` 改为运行期开关 `DEF_USE_RangeCheck`）、
+    `MOD_Vars_TimeInvariants.F90`、`MOD_Thermal.F90`、`MOD_Namelist.F90`、`CoLM.F90` 与 `Makefile`；
+    Rust 侧同步补齐 `colm-schema`、`colm-core`（`ground_emissivity_with_satellite`、
+    `StandardLctSnowSoilInput::satellite_emissivity`）、`colm-runtime::emissivity::EmissivitySource`、
+    `colm-rs`、`colm-case`、`colm-cli/fingerprint` 与 GUI 参数展示。
+  - `d426d64b`/`83b19e24`/`25a324db`（LULCC 后缓存模块重建与冲突守卫）：已并入
+    `MOD_Lulcc_Reinit.F90`（`BGC`/`LULCC` 改用运行期开关）、7 个模块的 `optional :: lulcc_call`
+    接口、`MOD_Opt_Baseflow`/`MOD_ParameterOptimization` 的 `lulcc_reinit` 入口、
+    `MOD_Namelist.F90` 的 LULCC 与 `CatchLateralFlow`/`DataAssimilation`/`CaMa_Flood` 冲突检查，
+    以及 `CoLM.F90` 年末与 spinup 回卷两处的 `LulccReinit` 调用（Rust `check_spatial_lulcc`
+    同步补齐 `DEF_DA_TWS`/`DEF_DA_SM` 拒绝守卫）。
+- **本地保留（upstream-bugs #43）**：`MOD_Lulcc_Reinit.F90` 刻意不调用 `ParaOptLulccReinit`，
+  因为 vendor 的 `MOD_Lulcc_Vars_TimeVariables` 与 `MOD_Lulcc_Driver` 已按 SAT 重映射
+  `scale_baseflow`/`zwt_init`/`rchg_year`/`rsub_year`（与 Rust `BaseflowOptimizer::carried_over`
+  对齐），调用它会把标定后的 `scale_baseflow` 清回 `1.0`。

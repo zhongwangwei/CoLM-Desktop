@@ -36,11 +36,25 @@ const STEFAN_BOLTZMANN_W_M2_K4: f64 = 5.67e-8;
 ///
 /// `snow_water_equivalent_kg_m2` 就是上游的 `scv`（mm 与 kg m⁻² 同值）。
 pub fn ground_emissivity(snow_water_equivalent_kg_m2: f64, patch_type: i32) -> f64 {
-    if snow_water_equivalent_kg_m2 > 0.0 || patch_type == 3 {
-        0.97
-    } else {
-        0.96
+    ground_emissivity_with_satellite(snow_water_equivalent_kg_m2, patch_type, None)
+}
+
+/// `MOD_Thermal.F90` 的地表比辐射率 `emg`（含可选的卫星地表比辐射率 `DEF_USE_SatelliteEmissivity`）。
+pub fn ground_emissivity_with_satellite(
+    snow_water_equivalent_kg_m2: f64,
+    patch_type: i32,
+    satellite_emissivity: Option<f64>,
+) -> f64 {
+    let mut emg = 0.96;
+    if let Some(em_sat) = satellite_emissivity {
+        if em_sat > 0.5 && em_sat <= 1.0 {
+            emg = em_sat.min(0.96);
+        }
     }
+    if snow_water_equivalent_kg_m2 > 0.0 || patch_type == 3 {
+        emg = 0.97;
+    }
+    emg
 }
 
 /// Inputs to one `MOD_GroundTemperature:GroundTemperature` update.
