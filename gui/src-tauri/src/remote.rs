@@ -1711,9 +1711,12 @@ impl RemoteCdrRole {
     }
 }
 
-struct VerifiedRemoteRun {
-    local_run_dir: String,
-    remote_case: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedRemoteRun {
+    pub(crate) local_run_dir: String,
+    pub(crate) host: String,
+    pub(crate) job: String,
+    pub(crate) remote_case: String,
 }
 
 fn normalize_remote_case_dir(raw: &str) -> Option<String> {
@@ -1734,7 +1737,7 @@ fn read_verified_remote_case_record(
     expected_host: &str,
     expected_entry: &RemoteControlRunEntry,
     role: RemoteCdrRole,
-) -> Result<String, String> {
+) -> Result<(String, String, String), String> {
     let role_label = role.label();
     let bytes = match std::fs::read(run_dir.join(".colm-remote.json")) {
         Ok(bytes) => bytes,
@@ -1781,7 +1784,7 @@ fn read_verified_remote_case_record(
             "{role_label}磁盘记录（host={host}, job={job}, remote_case={remote_case}）与历史台账中已校验的作业身份不一致，拒绝用于配对计算"
         ));
     }
-    Ok(remote_case)
+    Ok((host.to_owned(), job.to_owned(), remote_case))
 }
 
 fn remote_verified_result_dir(
@@ -1813,15 +1816,12 @@ pub(crate) fn remote_control_result_dir(
 
 /// Verify that a remote Treatment case used in paired `cdr-summary` has completed successfully on
 /// `expected_host` with matching ledger & `.colm-remote.json` job identity, returning the exact
-/// verified local run directory to pass to `read_on_server`.
+/// verified local run directory and job identity to pass to `read_on_server`.
 pub(crate) fn verify_remote_treatment_completed(
     treatment_case: &str,
     expected_host: &str,
-) -> Result<String, String> {
-    Ok(
-        remote_verified_result_dir(treatment_case, expected_host, RemoteCdrRole::Treatment)?
-            .local_run_dir,
-    )
+) -> Result<VerifiedRemoteRun, String> {
+    remote_verified_result_dir(treatment_case, expected_host, RemoteCdrRole::Treatment)
 }
 
 #[cfg(test)]
@@ -1847,17 +1847,16 @@ fn verify_remote_treatment_completed_with<F>(
     treatment_case: &str,
     expected_host: &str,
     lookup: F,
-) -> Result<String, String>
+) -> Result<VerifiedRemoteRun, String>
 where
     F: FnOnce(&std::path::Path) -> Result<Vec<RemoteControlRunEntry>, String>,
 {
-    Ok(remote_verified_result_dir_with(
+    remote_verified_result_dir_with(
         treatment_case,
         expected_host,
         RemoteCdrRole::Treatment,
         lookup,
-    )?
-    .local_run_dir)
+    )
 }
 
 fn remote_verified_result_dir_with<F>(
@@ -1920,9 +1919,12 @@ where
                 entry.status
             ));
         }
-        let remote_case = read_verified_remote_case_record(&target, expected_host, entry, role)?;
+        let (host, job, remote_case) =
+            read_verified_remote_case_record(&target, expected_host, entry, role)?;
         return Ok(VerifiedRemoteRun {
             local_run_dir: target.to_string_lossy().into_owned(),
+            host,
+            job,
             remote_case,
         });
     }
@@ -1956,7 +1958,7 @@ where
             "{role_label}最近一次已完成的服务器作业缺少远程身份文件，无法确认结果目录"
         ));
     }
-    let remote_case =
+    let (host, job, remote_case) =
         read_verified_remote_case_record(&latest.run_case, expected_host, latest, role)?;
     let verified_local_dir = latest
         .run_case
@@ -1966,6 +1968,8 @@ where
         .into_owned();
     Ok(VerifiedRemoteRun {
         local_run_dir: verified_local_dir,
+        host,
+        job,
         remote_case,
     })
 }
@@ -3673,6 +3677,16 @@ mod server_case_routing_tests {
                 }])
             }
         };
+        let expected_verified = VerifiedRemoteRun {
+            local_run_dir: run_dir
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            host: "hpc-a".into(),
+            job: "job-treat-1".into(),
+            remote_case: "/srv/cases/treat_case/runs/op-treat-1".into(),
+        };
         assert_eq!(
             verify_remote_treatment_completed_with(
                 run_dir.to_str().unwrap(),
@@ -3680,7 +3694,7 @@ mod server_case_routing_tests {
                 completed_lookup()
             )
             .unwrap(),
-            run_dir.canonicalize().unwrap().to_string_lossy()
+            expected_verified
         );
         assert_eq!(
             verify_remote_treatment_completed_with(
@@ -3689,7 +3703,7 @@ mod server_case_routing_tests {
                 completed_lookup()
             )
             .unwrap(),
-            run_dir.canonicalize().unwrap().to_string_lossy()
+            expected_verified
         );
 
         // Legacy source dir carrying its own .colm-remote.json without model-run.json must be rejected

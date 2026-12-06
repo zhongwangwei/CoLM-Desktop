@@ -3053,3 +3053,58 @@ fn operator_stop_requires_confirmation_expected_job_and_packed_record_before_ssh
         .to_string()
         .contains("scheduler job ID is missing"));
 }
+
+#[test]
+fn remote_read_rejects_record_identity_drift_before_ssh() {
+    let (fixture, pending) = PendingFixture::new("remote-read-expected-identity");
+    std::fs::write(
+        fixture.0.join(RECORD),
+        serde_json::to_vec(&pending.record).unwrap(),
+    )
+    .unwrap();
+    let case_str = fixture.0.to_string_lossy().into_owned();
+
+    let matching_opts = Opts {
+        positional: vec![case_str.clone()],
+        flags: vec![
+            ("--command".into(), "cdr-summary".into()),
+            ("--expected-host".into(), pending.record.host.clone()),
+            ("--expected-job".into(), pending.record.job.clone()),
+            (
+                "--expected-remote-case".into(),
+                format!("{}/", pending.record.remote_case),
+            ),
+        ],
+    };
+    verify_expected_read_record(&pending.record, &matching_opts).unwrap();
+
+    for (flag, wrong_value, needle) in [
+        ("--expected-host", "other-host", "record host changed"),
+        ("--expected-job", "other-job", "record job changed"),
+        (
+            "--expected-remote-case",
+            "/remote/cases/other",
+            "record remote_case changed",
+        ),
+    ] {
+        let mut flags = vec![
+            ("--command".into(), "cdr-summary".into()),
+            ("--expected-host".into(), pending.record.host.clone()),
+            ("--expected-job".into(), pending.record.job.clone()),
+            (
+                "--expected-remote-case".into(),
+                pending.record.remote_case.clone(),
+            ),
+        ];
+        if let Some((_, value)) = flags.iter_mut().find(|(k, _)| k == flag) {
+            *value = wrong_value.into();
+        }
+        let err = cmd_read(&Opts {
+            positional: vec![case_str.clone()],
+            flags,
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains(needle), "for {flag}, got: {err}");
+    }
+}

@@ -2796,6 +2796,31 @@ pub(super) fn cmd_status(opts: &Opts) -> Result<()> {
     Ok(())
 }
 
+fn verify_expected_read_record(record: &Record, opts: &Opts) -> Result<()> {
+    if let Some(expected_host) = opts.get("--expected-host") {
+        ensure!(
+            record.host == expected_host,
+            "remote-read record host changed: expected {expected_host}, got {}",
+            record.host
+        );
+    }
+    if let Some(expected_job) = opts.get("--expected-job") {
+        ensure!(
+            record.job == expected_job,
+            "remote-read record job changed: expected {expected_job}, got {}",
+            record.job
+        );
+    }
+    if let Some(expected_remote_case) = opts.get("--expected-remote-case") {
+        ensure!(
+            trim_slash(&record.remote_case) == trim_slash(&expected_remote_case),
+            "remote-read record remote_case changed: expected {expected_remote_case}, got {}",
+            record.remote_case
+        );
+    }
+    Ok(())
+}
+
 /// 结果页看服务器上的运行：在服务器上用这次运行的引擎读它的 history，只把结果（变量表约 15 KB、
 /// 一条曲线约 70 KB）传回来，不搬 NetCDF。天河实测 AU-Cpr（84 个月文件，457 MB）：变量表第一次 9 s、
 /// 之后约 1 s，一条曲线 3–7 s（2026-10-19）。只放行只读的结果命令。
@@ -2816,6 +2841,7 @@ pub(super) fn cmd_read(opts: &Opts) -> Result<()> {
     );
     let case = opts.positional_case()?;
     let record = read_record(&case)?;
+    verify_expected_read_record(&record, opts)?;
     let mut args = vec![command, record.remote_case.clone()];
     // 评估在服务器上算（2026-10-22 用户定的）：观测文件和模型输出都在那边，回传的只是指标与抽样后的
     // 配对点。`--obs` 是服务器上的路径。`--pairs-var` 可以给多次，所以每个参数出现几次就转几次。

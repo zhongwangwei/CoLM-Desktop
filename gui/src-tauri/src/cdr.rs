@@ -159,16 +159,24 @@ async fn remote_paired_cdr_targets_with<FTreat, TreatFut, FCtrl, CtrlFut>(
 ) -> Result<(String, Vec<(&'static str, String)>), String>
 where
     FTreat: FnOnce() -> TreatFut,
-    TreatFut: std::future::Future<Output = Result<String, String>>,
+    TreatFut: std::future::Future<Output = Result<crate::remote::VerifiedRemoteRun, String>>,
     FCtrl: FnOnce(String) -> CtrlFut,
     CtrlFut: std::future::Future<Output = Result<String, String>>,
 {
     let Some(ctrl) = control else {
         return Ok((case_dir, Vec::new()));
     };
-    let verified_treatment_dir = verify_treatment().await?;
+    let verified_treatment = verify_treatment().await?;
     let remote_ctrl = resolve_control(ctrl).await?;
-    Ok((verified_treatment_dir, vec![("--control", remote_ctrl)]))
+    Ok((
+        verified_treatment.local_run_dir,
+        vec![
+            ("--control", remote_ctrl),
+            ("--expected-host", verified_treatment.host),
+            ("--expected-job", verified_treatment.job),
+            ("--expected-remote-case", verified_treatment.remote_case),
+        ],
+    ))
 }
 
 async fn local_paired_cdr_args_with<FTreat, TreatFut, FCtrlHost, FCtrl, CtrlFut>(
@@ -395,7 +403,12 @@ mod tests {
             None,
             move || async move {
                 t1.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok("/local/treat/runs/op-1".into())
+                Ok(crate::remote::VerifiedRemoteRun {
+                    local_run_dir: "/local/treat/runs/op-1".into(),
+                    host: "hpc-a".into(),
+                    job: "job-1".into(),
+                    remote_case: "/srv/cases/treat/runs/op-1".into(),
+                })
             },
             move |ctrl| async move {
                 c1.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -428,11 +441,19 @@ mod tests {
             "Control resolution must not run when Treatment verification fails"
         );
 
-        // 3. Verified Treatment + Control forwards the VERIFIED Treatment dir (not raw case_dir).
+        // 3. Verified Treatment + Control forwards the VERIFIED Treatment dir and exact job identity
+        //    assertions (closing the reload TOCTOU window in `colm-cli remote-read`).
         let paired = tauri::async_runtime::block_on(remote_paired_cdr_targets_with(
             "/local/treat".into(),
             Some("/local/ctrl".into()),
-            || async { Ok("/local/treat/runs/op-treat-verified".into()) },
+            || async {
+                Ok(crate::remote::VerifiedRemoteRun {
+                    local_run_dir: "/local/treat/runs/op-treat-verified".into(),
+                    host: "hpc-a".into(),
+                    job: "job-treat-verified".into(),
+                    remote_case: "/srv/cases/treat/runs/op-treat-verified".into(),
+                })
+            },
             |_| async { Ok("/srv/cases/ctrl/runs/op-1".into()) },
         ))
         .unwrap();
@@ -440,7 +461,15 @@ mod tests {
             paired,
             (
                 "/local/treat/runs/op-treat-verified".into(),
-                vec![("--control", "/srv/cases/ctrl/runs/op-1".into())],
+                vec![
+                    ("--control", "/srv/cases/ctrl/runs/op-1".into()),
+                    ("--expected-host", "hpc-a".into()),
+                    ("--expected-job", "job-treat-verified".into()),
+                    (
+                        "--expected-remote-case",
+                        "/srv/cases/treat/runs/op-treat-verified".into()
+                    ),
+                ],
             )
         );
     }
