@@ -1619,38 +1619,90 @@ pub(crate) fn server_case_args(case: &str, host: &str) -> Result<Vec<String>, St
     Ok(vec!["--server-case".into(), directory])
 }
 
-/// Resolve the completed server result directory (`remote_case`, e.g. `.../runs/<op>`) for a
-/// Control case used in paired `cdr-summary`, verifying that it ran on `expected_host` and is not
-/// pending or local-only.
-pub(crate) fn remote_control_result_dir(
-    control_case: &str,
-    expected_host: &str,
-) -> Result<String, String> {
-    remote_control_result_dir_with(control_case, expected_host, |source| {
-        let history = colm_history::History::open_default().map_err(|error| error.to_string())?;
-        recorded_run_case(&history, source)
-    })
+struct RemoteControlRunEntry {
+    operation_id: String,
+    run_case: PathBuf,
+    status: String,
+    needs_reconciliation: bool,
 }
 
-fn remote_control_result_dir_with<F>(
-    control_case: &str,
-    expected_host: &str,
-    lookup: F,
-) -> Result<String, String>
-where
-    F: FnOnce(&std::path::Path) -> Result<Option<(PathBuf, bool)>, String>,
-{
-    let Some((record, pending, _target)) = run_record_with(control_case, lookup)? else {
-        return Err(
-            "对照算例尚无已完成的服务器运行记录，无法在服务器上配对计算；请先在同服务器完成对照运行，或将主算例结果完整取回本机后再配对"
-                .into(),
-        );
+fn recorded_remote_control_runs(
+    history: &colm_history::History,
+    source: &std::path::Path,
+) -> Result<Vec<RemoteControlRunEntry>, String> {
+    let mut query = colm_history::Query {
+        case_path: Some(source.display().to_string()),
+        limit: 1000,
+        ..Default::default()
     };
-    if pending {
-        return Err(
-            "对照算例的远程提交尚未完成确认，不能用于配对计算；请先核对对照作业状态".into(),
-        );
+    let mut entries = Vec::new();
+    loop {
+        let page = history.query(&query).map_err(|error| error.to_string())?;
+        let count = page.items.len() as u64;
+        for operation in page.items {
+            let event = &operation.latest;
+            if !matches!(
+                event.kind.as_str(),
+                "run" | "remote-run" | "remote_run" | "history-replay"
+            ) || event.location.as_deref() != Some("remote")
+            {
+                continue;
+            }
+            let binding = &event.detail["remote_record"];
+            if !["host", "root", "job", "engine", "remote_case"]
+                .iter()
+                .all(|key| {
+                    binding[*key]
+                        .as_str()
+                        .is_some_and(|value| !value.is_empty())
+                })
+            {
+                continue;
+            }
+            let Some(value) = event.detail.get("model_run") else {
+                continue;
+            };
+            let run: colm_model::MaterializedRun = serde_json::from_value(value.clone())
+                .map_err(|_| "历史中的模型运行身份不合法")?;
+            if run.operation_id != event.operation_id
+                || run.source_case.canonicalize().map_err(|e| e.to_string())? != source
+            {
+                return Err("历史中的模型运行与原算例身份不一致".into());
+            }
+            if run.run_case == source {
+                continue;
+            }
+            entries.push(RemoteControlRunEntry {
+                operation_id: run.operation_id,
+                run_case: run.run_case,
+                status: event.status.clone(),
+                needs_reconciliation: operation.needs_reconciliation,
+            });
+        }
+        query.offset += count;
+        if count == 0 || query.offset >= page.total {
+            break;
+        }
     }
+    Ok(entries)
+}
+
+fn read_verified_remote_control_record(
+    run_dir: &std::path::Path,
+    expected_host: &str,
+) -> Result<String, String> {
+    let bytes = match std::fs::read(run_dir.join(".colm-remote.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(
+                "对照算例尚无已完成的服务器运行记录，无法在服务器上配对计算；请先在同服务器完成对照运行，或将主算例结果完整取回本机后再配对"
+                    .into(),
+            );
+        }
+        Err(error) => return Err(format!("读取对照算例远程作业记录失败：{error}")),
+    };
+    let record: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "对照算例的远程作业记录不合法")?;
     let ctrl_host = record["host"]
         .as_str()
         .filter(|h| !h.is_empty() && !h.contains(|c: char| c.is_whitespace() || c.is_control()))
@@ -1671,6 +1723,107 @@ where
         })
         .ok_or("对照算例的远程作业记录缺少有效的服务器结果目录 remote_case")?;
     Ok(remote_case.trim_end_matches('/').to_owned())
+}
+
+/// Resolve the completed server result directory (`remote_case`, e.g. `.../runs/<op>`) for a
+/// Control case used in paired `cdr-summary`, verifying ledger success status and that it ran on
+/// `expected_host` and is not pending, failed, cancelled, unreconciled, or local-only.
+pub(crate) fn remote_control_result_dir(
+    control_case: &str,
+    expected_host: &str,
+) -> Result<String, String> {
+    remote_control_result_dir_with(control_case, expected_host, |source| {
+        let history = colm_history::History::open_default().map_err(|error| error.to_string())?;
+        history.import_case(source).map_err(|error| error.to_string())?;
+        recorded_remote_control_runs(&history, source)
+    })
+}
+
+fn remote_control_result_dir_with<F>(
+    control_case: &str,
+    expected_host: &str,
+    lookup: F,
+) -> Result<String, String>
+where
+    F: FnOnce(&std::path::Path) -> Result<Vec<RemoteControlRunEntry>, String>,
+{
+    let source = run_source(control_case)?;
+    match source.join(".colm-remote-pending.json").try_exists() {
+        Ok(true) => {
+            return Err(
+                "对照算例的远程提交尚未完成确认，不能用于配对计算；请先核对对照作业状态".into(),
+            );
+        }
+        Ok(false) => (),
+        Err(error) => return Err(format!("检查对照算例远程提交意图失败：{error}")),
+    }
+
+    let target = PathBuf::from(control_case)
+        .canonicalize()
+        .map_err(|e| format!("无法打开对照算例目录：{e}"))?;
+    let manifest_path = target.join(colm_model::RUN_MANIFEST);
+    if manifest_path.is_file() {
+        let bytes = std::fs::read(&manifest_path)
+            .map_err(|e| format!("读取对照运行清单失败：{e}"))?;
+        let run: colm_model::MaterializedRun =
+            serde_json::from_slice(&bytes).map_err(|_| "对照运行清单格式无效")?;
+        if run.run_case.canonicalize().map_err(|e| e.to_string())? != target {
+            return Err("对照运行目录与清单记录身份不一致，不能用于配对计算".into());
+        }
+        let entries = lookup(&source)?;
+        let matching = entries.iter().find(|entry| {
+            entry.operation_id == run.operation_id
+                && entry
+                    .run_case
+                    .canonicalize()
+                    .unwrap_or_else(|_| entry.run_case.clone())
+                    == target
+        });
+        let Some(entry) = matching else {
+            return Err(
+                "对照运行在历史台账中无已完成的服务器运行记录，不能用于配对计算".into(),
+            );
+        };
+        if entry.needs_reconciliation {
+            return Err(
+                "对照算例的远程运行状态尚待核对（可能未正常完成），请先核对状态后再配对计算"
+                    .into(),
+            );
+        }
+        if !matches!(entry.status.as_str(), "succeeded" | "completed") {
+            return Err(format!(
+                "对照算例的远程运行状态为 {}（尚未成功完成），不能作为对照基准",
+                entry.status
+            ));
+        }
+        return read_verified_remote_control_record(&target, expected_host);
+    }
+
+    let entries = lookup(&source)?;
+    let Some(latest) = entries.first() else {
+        return Err(
+            "对照算例尚无已完成的服务器运行记录，无法在服务器上配对计算；请先在同服务器完成对照运行，或将主算例结果完整取回本机后再配对"
+                .into(),
+        );
+    };
+    if latest.needs_reconciliation {
+        return Err(
+            "对照算例最近一次服务器运行状态尚待核对（可能未正常完成），不能自动配对；请先核对状态，或手动指定具体已成功的运行目录"
+                .into(),
+        );
+    }
+    if !matches!(latest.status.as_str(), "succeeded" | "completed") {
+        return Err(format!(
+            "对照算例最近一次服务器运行状态为 {}（尚未成功完成），不能自动回退旧结果配对；请先完成对照运行，或手动指定具体已成功的运行目录",
+            latest.status
+        ));
+    }
+    if !latest.run_case.join(".colm-remote.json").is_file() {
+        return Err(
+            "对照算例最近一次已完成的服务器作业缺少远程身份文件，无法确认结果目录".into(),
+        );
+    }
+    read_verified_remote_control_record(&latest.run_case, expected_host)
 }
 
 /// 调度与环境的参数（编内核、跑算例共用）。
@@ -3070,23 +3223,168 @@ mod server_case_routing_tests {
         )
         .unwrap();
 
-        let no_lookup = |_: &std::path::Path| Ok(None);
+        let empty_lookup = |_: &std::path::Path| Ok(Vec::new());
+        let succeeded_lookup = || {
+            let run_case = run_dir.clone();
+            move |_: &std::path::Path| {
+                Ok(vec![RemoteControlRunEntry {
+                    operation_id: "op-ctrl-1".into(),
+                    run_case: run_case.clone(),
+                    status: "succeeded".into(),
+                    needs_reconciliation: false,
+                }])
+            }
+        };
         // Materialized run dir resolves to the actual runs/op-ctrl-1 output directory, NOT /srv/cases/ctrl_case.
         assert_eq!(
-            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", no_lookup).unwrap(),
+            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", succeeded_lookup())
+                .unwrap(),
             "/srv/cases/ctrl_case/runs/op-ctrl-1"
         );
         // Passing the source dir also resolves to runs/op-ctrl-1 via history lookup.
-        let with_lookup = |_: &std::path::Path| Ok(Some((run_dir.clone(), false)));
         assert_eq!(
-            remote_control_result_dir_with(src.to_str().unwrap(), "hpc-a", with_lookup).unwrap(),
+            remote_control_result_dir_with(src.to_str().unwrap(), "hpc-a", succeeded_lookup())
+                .unwrap(),
             "/srv/cases/ctrl_case/runs/op-ctrl-1"
         );
 
-        // Host mismatch is rejected.
-        let host_err =
-            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-b", no_lookup)
+        // Failed, cancelled, running, and unreconciled runs must be rejected for BOTH run_dir and source dir.
+        for bad_status in ["failed", "cancelled", "running"] {
+            let bad_lookup = |_: &std::path::Path| {
+                Ok(vec![RemoteControlRunEntry {
+                    operation_id: "op-ctrl-1".into(),
+                    run_case: run_dir.clone(),
+                    status: bad_status.into(),
+                    needs_reconciliation: false,
+                }])
+            };
+            let run_err =
+                remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", bad_lookup)
+                    .unwrap_err();
+            assert!(run_err.contains(bad_status), "got: {run_err}");
+            let src_err =
+                remote_control_result_dir_with(src.to_str().unwrap(), "hpc-a", bad_lookup)
+                    .unwrap_err();
+            assert!(
+                src_err.contains(bad_status) && src_err.contains("尚未成功完成"),
+                "got: {src_err}"
+            );
+        }
+        let unreconciled_lookup = |_: &std::path::Path| {
+            Ok(vec![RemoteControlRunEntry {
+                operation_id: "op-ctrl-1".into(),
+                run_case: run_dir.clone(),
+                status: "succeeded".into(),
+                needs_reconciliation: true,
+            }])
+        };
+        let recon_err = remote_control_result_dir_with(
+            run_dir.to_str().unwrap(),
+            "hpc-a",
+            unreconciled_lookup,
+        )
+        .unwrap_err();
+        assert!(recon_err.contains("尚待核对"), "got: {recon_err}");
+        let recon_src_err =
+            remote_control_result_dir_with(src.to_str().unwrap(), "hpc-a", unreconciled_lookup)
                 .unwrap_err();
+        assert!(recon_src_err.contains("尚待核对"), "got: {recon_src_err}");
+
+        // If the newest run failed or needs reconciliation, source-dir lookup must reject rather than
+        // silently falling back to an older succeeded run, while explicitly passing the older run_dir
+        // still succeeds.
+        let newer_run_dir = src.join("runs").join("op-ctrl-2");
+        let newer_failed_lookup = || {
+            let newer = newer_run_dir.clone();
+            let older = run_dir.clone();
+            move |_: &std::path::Path| {
+                Ok(vec![
+                    RemoteControlRunEntry {
+                        operation_id: "op-ctrl-2".into(),
+                        run_case: newer.clone(),
+                        status: "failed".into(),
+                        needs_reconciliation: false,
+                    },
+                    RemoteControlRunEntry {
+                        operation_id: "op-ctrl-1".into(),
+                        run_case: older.clone(),
+                        status: "succeeded".into(),
+                        needs_reconciliation: false,
+                    },
+                ])
+            }
+        };
+        let fallback_failed_err = remote_control_result_dir_with(
+            src.to_str().unwrap(),
+            "hpc-a",
+            newer_failed_lookup(),
+        )
+        .unwrap_err();
+        assert!(
+            fallback_failed_err.contains("failed")
+                && fallback_failed_err.contains("不能自动回退旧结果"),
+            "got: {fallback_failed_err}"
+        );
+        assert_eq!(
+            remote_control_result_dir_with(
+                run_dir.to_str().unwrap(),
+                "hpc-a",
+                newer_failed_lookup(),
+            )
+            .unwrap(),
+            "/srv/cases/ctrl_case/runs/op-ctrl-1"
+        );
+
+        let newer_recon_lookup = || {
+            let newer = newer_run_dir.clone();
+            let older = run_dir.clone();
+            move |_: &std::path::Path| {
+                Ok(vec![
+                    RemoteControlRunEntry {
+                        operation_id: "op-ctrl-2".into(),
+                        run_case: newer.clone(),
+                        status: "succeeded".into(),
+                        needs_reconciliation: true,
+                    },
+                    RemoteControlRunEntry {
+                        operation_id: "op-ctrl-1".into(),
+                        run_case: older.clone(),
+                        status: "succeeded".into(),
+                        needs_reconciliation: false,
+                    },
+                ])
+            }
+        };
+        let fallback_recon_err = remote_control_result_dir_with(
+            src.to_str().unwrap(),
+            "hpc-a",
+            newer_recon_lookup(),
+        )
+        .unwrap_err();
+        assert!(fallback_recon_err.contains("尚待核对"), "got: {fallback_recon_err}");
+        assert_eq!(
+            remote_control_result_dir_with(
+                run_dir.to_str().unwrap(),
+                "hpc-a",
+                newer_recon_lookup(),
+            )
+            .unwrap(),
+            "/srv/cases/ctrl_case/runs/op-ctrl-1"
+        );
+
+        // A materialized run_dir with .colm-remote.json but missing from history is rejected.
+        let missing_hist_err =
+            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", empty_lookup)
+                .unwrap_err();
+        assert!(missing_hist_err.contains("历史台账"), "got: {missing_hist_err}");
+
+        // Host mismatch is rejected.
+        let host_err = remote_control_result_dir_with(
+            run_dir.to_str().unwrap(),
+            "hpc-b",
+            succeeded_lookup(),
+        )
+        .unwrap_err();
         assert!(host_err.contains("不一致"));
 
         // Local-only Control without .colm-remote.json is rejected rather than sending Mac path to SSH.
@@ -3094,7 +3392,7 @@ mod server_case_routing_tests {
         std::fs::create_dir_all(&local_only).unwrap();
         std::fs::write(local_only.join("case.nml"), "&nl_colm\n/\n").unwrap();
         let local_err =
-            remote_control_result_dir_with(local_only.to_str().unwrap(), "hpc-a", no_lookup)
+            remote_control_result_dir_with(local_only.to_str().unwrap(), "hpc-a", empty_lookup)
                 .unwrap_err();
         assert!(local_err.contains("服务器运行记录"));
 
@@ -3104,9 +3402,12 @@ mod server_case_routing_tests {
             br#"{"host":"hpc-a","remote_case":"relative/path"}"#,
         )
         .unwrap();
-        assert!(
-            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", no_lookup).is_err()
-        );
+        assert!(remote_control_result_dir_with(
+            run_dir.to_str().unwrap(),
+            "hpc-a",
+            succeeded_lookup()
+        )
+        .is_err());
 
         // Pending submission is rejected.
         std::fs::write(
@@ -3125,9 +3426,12 @@ mod server_case_routing_tests {
             .unwrap(),
         )
         .unwrap();
-        let pend_err =
-            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", no_lookup)
-                .unwrap_err();
+        let pend_err = remote_control_result_dir_with(
+            run_dir.to_str().unwrap(),
+            "hpc-a",
+            succeeded_lookup(),
+        )
+        .unwrap_err();
         assert!(pend_err.contains("尚未完成确认"), "got: {pend_err}");
 
         let _ = std::fs::remove_dir_all(&root);

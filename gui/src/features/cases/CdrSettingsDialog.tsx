@@ -7,9 +7,9 @@ import {
   doyToMonthDay,
   formatSchedulePairs,
   mineralLabel,
-  normalizeScheduleYears,
-  parseCsvNumbers,
-  parseSchedulePairs,
+  parseAllowedLandtypesStrict,
+  parseSchedulePairsStrict,
+  parseScheduleYearsStrict,
   presetLabel,
   resolveActiveMinerals,
   suggestedDatasetPath,
@@ -111,25 +111,65 @@ export default function CdrSettingsDialog({
       );
       return;
     }
-    const parsedSchedule = parseSchedulePairs(scheduleText);
-    if (draft.application_mode === 'schedule' && parsedSchedule.length === 0) {
+    let nextSchedule = draft.schedule;
+    if (draft.application_mode === 'schedule') {
+      const parsedSchedule = parseSchedulePairsStrict(scheduleText);
+      if (parsedSchedule.invalid.length > 0) {
+        setError(
+          t(
+            `日程表包含无效项：${parsedSchedule.invalid.join(', ')}（请使用英文逗号分隔的「DOY:剂量」，DOY 为 1–366 整数、剂量为非负数）。`,
+            `Invalid schedule entries: ${parsedSchedule.invalid.join(', ')} (expected comma-separated DOY:rate pairs with DOY in 1–366 and rate >= 0).`,
+          ),
+        );
+        return;
+      }
+      if (parsedSchedule.values.length === 0) {
+        setError(
+          t(
+            '日程模式 (schedule) 至少需要一组「DOY:剂量(t/ha)」，例如 115:25, 280:25。',
+            'Schedule mode requires at least one DOY:rate pair, e.g. 115:25, 280:25.',
+          ),
+        );
+        return;
+      }
+      nextSchedule = parsedSchedule.values;
+    }
+
+    let nextYears: number[] = [];
+    if (draft.application_mode !== 'once') {
+      const parsedYears = parseScheduleYearsStrict(yearsText);
+      if (parsedYears.invalid.length > 0) {
+        setError(
+          t(
+            `限定施岩年份包含无效项：${parsedYears.invalid.join(', ')}（请使用英文逗号或空格分隔 1–9999 的整数年份）。`,
+            `Invalid application year entries: ${parsedYears.invalid.join(', ')} (expected integer years 1–9999 separated by ASCII commas or spaces).`,
+          ),
+        );
+        return;
+      }
+      nextYears = parsedYears.values;
+    }
+
+    const parsedLandtypes = parseAllowedLandtypesStrict(landtypesText);
+    if (parsedLandtypes.invalid.length > 0) {
       setError(
         t(
-          '日程模式 (schedule) 至少需要一组「DOY:剂量(t/ha)」，例如 115:25, 280:25。',
-          'Schedule mode requires at least one DOY:rate pair, e.g. 115:25, 280:25.',
+          `自定义允许地类号包含无效项：${parsedLandtypes.invalid.join(', ')}（请使用英文逗号或空格分隔非负整数代码，如 12, 14）。`,
+          `Invalid allowed landtype entries: ${parsedLandtypes.invalid.join(', ')} (expected non-negative integer IDs separated by ASCII commas or spaces, e.g. 12, 14).`,
         ),
       );
       return;
     }
+
     setSaving(true);
     setError('');
     try {
       const payload: CdrConfigState = {
         ...draft,
         mineral_fractions: draft.preset ? {} : draft.mineral_fractions,
-        schedule: parsedSchedule,
-        years: draft.application_mode === 'once' ? [] : normalizeScheduleYears(yearsText),
-        allowed_landtypes: parseCsvNumbers(landtypesText).map((n) => Math.trunc(n)),
+        schedule: nextSchedule,
+        years: nextYears,
+        allowed_landtypes: parsedLandtypes.values,
       };
       await invokeJson<{ ok: boolean; path: string; raw_toml: string }>('cdr_save_config', {
         caseDir,
@@ -259,7 +299,7 @@ export default function CdrSettingsDialog({
         if (!next && !saving) onClose();
       }}
       closeAction="cdr-settings-close"
-      className="param-dialog"
+      className="cdr-settings-dialog"
       title={t('负排放 / 增强岩石风化（CDR / ERW）配置', 'CDR / Enhanced Rock Weathering Settings')}
       description={t(
         '管理矿物原料、粒径分布（PSD）、施岩时空调度、空间土壤化学与河湖-海洋碳汇路由；保存后写入当前算例的 cdr.toml。',
@@ -267,7 +307,8 @@ export default function CdrSettingsDialog({
       )}
     >
       {error && <Notice tone="error">{error}</Notice>}
-      {response.validation_error && !error && (
+      <div className="cdr-settings-body">
+        {response.validation_error && !error && (
         <Notice tone="warning">{response.validation_error}</Notice>
       )}
       {!response.compatibility.has_bgc && draft.enabled && (draft.enable_n_ph_coupling || draft.enable_soc_ph_scaling) && (
@@ -998,8 +1039,9 @@ export default function CdrSettingsDialog({
           </Field>
         </div>
       </Advanced>
+      </div>
 
-      <div className="button-row">
+      <div className="button-row cdr-settings-footer">
         <ActionButton
           action="cdr-settings-save"
           kind="commit"

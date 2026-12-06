@@ -1259,6 +1259,22 @@ fn rewrite_cloned_namelist_paths(
     Ok(doc.to_string())
 }
 
+struct TempDirGuard(Option<PathBuf>);
+
+impl TempDirGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
     let layout = Layout::new(src);
     ensure!(
@@ -1271,12 +1287,36 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
         "destination Control case directory already exists: {}",
         dest.display()
     );
+    let dest_file_name = dest
+        .file_name()
+        .with_context(|| format!("invalid destination Control case path: {}", dest.display()))?;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("cannot create parent directory {}", parent.display()))?;
+    let canonical_parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let canonical_src = src.canonicalize().unwrap_or_else(|_| src.to_path_buf());
+    let canonical_dest = canonical_parent.join(dest_file_name);
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let stage_dir = parent.join(format!(
+        ".{}.clone-tmp-{}-{stamp}",
+        dest_file_name.to_string_lossy(),
+        std::process::id()
+    ));
+    if stage_dir.exists() {
+        std::fs::remove_dir_all(&stage_dir)?;
+    }
+    std::fs::create_dir_all(&stage_dir)
+        .with_context(|| format!("cannot create staging directory {}", stage_dir.display()))?;
+    let mut stage_guard = TempDirGuard(Some(stage_dir.clone()));
+
     let src_name = colm_case::case_name(&layout.case_nml())?;
     let dest_name = format!("{src_name}_control");
-
-    std::fs::create_dir_all(dest).with_context(|| format!("cannot create {}", dest.display()))?;
-    let canonical_src = src.canonicalize().unwrap_or_else(|_| src.to_path_buf());
-    let canonical_dest = std::fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
 
     let entries =
         std::fs::read_dir(src).with_context(|| format!("cannot list {}", src.display()))?;
@@ -1301,15 +1341,20 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
             continue;
         }
         let src_file = entry.path();
-        let dst_file = dest.join(&name);
+        let dst_file = stage_dir.join(&name);
         if name_str == "case.nml" {
             let mut text = std::fs::read_to_string(&src_file)?;
             let mut doc = colm_namelist::parse(&text)?;
             let new_out = canonical_dest.join("out").display().to_string();
             text = doc.replace_or_set_character("DEF_CASE_NAME", &dest_name, &text);
             text = doc.replace_or_set_character("DEF_dir_output", &new_out, &text);
-            text =
-                rewrite_cloned_namelist_paths(&text, src, &canonical_src, dest, &canonical_dest)?;
+            text = rewrite_cloned_namelist_paths(
+                &text,
+                src,
+                &canonical_src,
+                &stage_dir,
+                &canonical_dest,
+            )?;
             std::fs::write(&dst_file, text)?;
         } else if name_str.ends_with(".nml") {
             let raw_text = std::fs::read_to_string(&src_file)?;
@@ -1317,7 +1362,7 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
                 &raw_text,
                 src,
                 &canonical_src,
-                dest,
+                &stage_dir,
                 &canonical_dest,
             )?;
             std::fs::write(&dst_file, rewritten)?;
@@ -1362,14 +1407,14 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
             obj.remove("run_host");
         }
         std::fs::write(
-            dest.join(".colm-desktop.json"),
+            stage_dir.join(".colm-desktop.json"),
             serde_json::to_string_pretty(&meta_val)?,
         )?;
     }
 
     let src_hybrid_climate = src.join("hybrid_climate");
     if src_hybrid_climate.is_dir() {
-        let dst_hybrid_climate = dest.join("hybrid_climate");
+        let dst_hybrid_climate = stage_dir.join("hybrid_climate");
         std::fs::create_dir_all(&dst_hybrid_climate)?;
         for item in std::fs::read_dir(&src_hybrid_climate)? {
             let item = item?;
@@ -1384,7 +1429,7 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
 
     // Preserve model revision bindings (`model-binding.json`) and case override sidecars
     // (`case-data.json`), updating case-specific SHA/paths to match the cloned Control `case.nml`.
-    clone_model_sidecars(src, dest, &canonical_dest)?;
+    clone_model_sidecars(src, &stage_dir, &canonical_dest)?;
 
     // Write Control cdr.toml keeping identical feedstock/soil/BGC/river chemistry & diagnostics
     // while zeroing all rock application sources for exact subtractable ERW - Control baselines.
@@ -1402,7 +1447,8 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
         &mut ctrl_cfg.background_file,
     ] {
         if let Some(raw) = field.take() {
-            let resolved = clone_relative_asset_or_canonicalize(src, &canonical_src, dest, &raw)?;
+            let resolved =
+                clone_relative_asset_or_canonicalize(src, &canonical_src, &stage_dir, &raw)?;
             if !resolved.is_empty() {
                 *field = Some(resolved);
             }
@@ -1416,7 +1462,16 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
     }
     ctrl_cfg.application_map_file = None;
     let _ = ctrl_cfg.to_core_config()?;
-    std::fs::write(dest.join("cdr.toml"), ctrl_cfg.to_toml_string()?)?;
+    std::fs::write(stage_dir.join("cdr.toml"), ctrl_cfg.to_toml_string()?)?;
+
+    ensure!(
+        !dest.exists(),
+        "destination Control case directory already exists: {}",
+        dest.display()
+    );
+    std::fs::rename(&stage_dir, dest)
+        .with_context(|| format!("cannot finalize cloned Control case {}", dest.display()))?;
+    stage_guard.disarm();
 
     println!(
         "{}",
@@ -5260,6 +5315,45 @@ mod tests {
         );
         let res_single = build_single_summary(&single_ok).unwrap();
         assert_eq!(res_single.time_unix.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn clone_control_cleans_up_staging_on_failure_and_allows_retry() {
+        let tmp = std::env::temp_dir().join(format!("colm-clone-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let src = tmp.join("erw_case");
+        let dest = tmp.join("erw_case_control");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("case.nml"),
+            "&nl_colm\n  DEF_CASE_NAME = 'erw_case'\n  DEF_dir_output = 'out'\n/\n",
+        )
+        .unwrap();
+        // Corrupt cdr.toml triggers failure midway AFTER copying case.nml.
+        std::fs::write(src.join("cdr.toml"), "enabled = [invalid_toml").unwrap();
+
+        let err = cmd_clone_control(&src, &dest).unwrap_err();
+        assert!(!dest.exists(), "failed clone must not leave half-created dest: {err}");
+        let leftovers: Vec<_> = std::fs::read_dir(&tmp)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("clone-tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "staging temp dirs must be cleaned up on error");
+
+        // Fixing the broken source file allows immediate retry without deleting dest.
+        std::fs::write(
+            src.join("cdr.toml"),
+            "enabled = true\nrate_t_ha = 40.0\n",
+        )
+        .unwrap();
+        cmd_clone_control(&src, &dest).unwrap();
+        assert!(dest.is_dir());
+        let cloned_case = std::fs::read_to_string(dest.join("case.nml")).unwrap();
+        assert!(cloned_case.contains("erw_case_control"));
+        assert!(!cloned_case.contains("clone-tmp"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

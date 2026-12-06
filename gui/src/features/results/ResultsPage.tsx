@@ -2241,7 +2241,6 @@ export default function ResultsPage({
             caseDir={caseDir}
             en={en}
             disabled={busy}
-            onCompare={() => setTab('comparison')}
           />
           <Card className="results-plot-card">
             <div className="results-plot-heading">

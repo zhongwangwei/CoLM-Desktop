@@ -4,6 +4,7 @@ import {
   buildPhPathSegments,
   cdrRiskFlags,
   cdrRiverCardMeta,
+  computePhChartScale,
   controlCloneParams,
   formatCdrLedgerMetrics,
   reduceCdrPairingState,
@@ -49,6 +50,9 @@ test('all 18 CDR_* variables register bilingual titles and chart ordering', () =
     { name: 'CDR_SOIL_PH_PW', kind: 'series', dimensions: [] },
   ]).map((v) => v.name);
   assert.deepEqual(ordered, ['CDR_SOIL_PH_PW', 'CDR_OCEAN_NET_CDR', 'f_zz_unknown']);
+  assert.doesNotMatch(variableTitle('CDR_OCEAN_NET_CDR', false), /最终净负排放/);
+  assert.match(variableTitle('CDR_OCEAN_NET_CDR', false), /含背景|扣对照/);
+  assert.match(variableTitle('CDR_OCEAN_NET_CDR', true), /gross|Control/i);
 });
 
 test('CDR ledger formatting and environmental risk badges detect high Omega / NH3', () => {
@@ -236,4 +240,23 @@ test('controlCloneParams clones from viewed runDir snapshot while placing dest b
     destDir: '/cases/site_a_control',
   });
   assert.equal(controlCloneParams('', ''), null);
+});
+
+test('computePhChartScale handles long series without stack overflow and plots proportional timestamps', () => {
+  const longLen = 200_000;
+  const longTime = Array.from({ length: longLen }, (_, i) => i * 3600);
+  const longPw = Array.from({ length: longLen }, (_, i) => (i === 0 ? 5.8 : i === longLen - 1 ? 6.9 : 6.2));
+  const longLab = new Array<number | null>(longLen).fill(null);
+
+  const longScale = computePhChartScale(longTime, longPw, longLab, 500, 40);
+  assert.equal(longScale.hasData, true);
+  assert.ok(longScale.yMin <= 5.8);
+  assert.ok(longScale.yMax >= 6.9);
+  assert.equal(longScale.toX(0), 40);
+  assert.equal(longScale.toX(longLen - 1), 540);
+
+  const unevenScale = computePhChartScale([0, 10, 100], [6.0, 6.2, 6.4], [5.8, 6.0, 6.2], 500, 40);
+  assert.equal(unevenScale.toX(0), 40);
+  assert.equal(unevenScale.toX(1), 90);
+  assert.equal(unevenScale.toX(2), 540);
 });

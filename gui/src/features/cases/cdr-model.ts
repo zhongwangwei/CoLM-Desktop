@@ -283,6 +283,11 @@ export function resolveActiveMinerals(
     .sort((a, b) => b.fraction - a.fraction);
 }
 
+export interface ParsedListResult<T> {
+  values: T[];
+  invalid: string[];
+}
+
 export function parseCsvNumbers(raw: string): number[] {
   return raw
     .split(/[,\s]+/)
@@ -316,6 +321,83 @@ export function parseSchedulePairs(raw: string): [number, number][] {
     }
   }
   return out;
+}
+
+export function parseAllowedLandtypesStrict(raw: string): ParsedListResult<number> {
+  const values: number[] = [];
+  const seen = new Set<number>();
+  const invalid: string[] = [];
+  const trimmed = raw.trim();
+  if (!trimmed) return { values, invalid };
+
+  for (const token of trimmed.split(/[,\s]+/).filter(Boolean)) {
+    if (!/^\d+$/.test(token)) {
+      invalid.push(token);
+      continue;
+    }
+    const n = Number(token);
+    if (!Number.isSafeInteger(n)) {
+      invalid.push(token);
+      continue;
+    }
+    if (!seen.has(n)) {
+      seen.add(n);
+      values.push(n);
+    }
+  }
+  return { values, invalid };
+}
+
+export function parseScheduleYearsStrict(raw: string): ParsedListResult<number> {
+  const seen = new Set<number>();
+  const invalid: string[] = [];
+  const trimmed = raw.trim();
+  if (!trimmed) return { values: [], invalid };
+
+  for (const token of trimmed.split(/[,\s]+/).filter(Boolean)) {
+    if (!/^\d+$/.test(token)) {
+      invalid.push(token);
+      continue;
+    }
+    const y = Number(token);
+    if (!Number.isSafeInteger(y) || y < 1 || y > 9999) {
+      invalid.push(token);
+      continue;
+    }
+    seen.add(y);
+  }
+  return { values: [...seen].sort((a, b) => a - b), invalid };
+}
+
+export function parseSchedulePairsStrict(raw: string): ParsedListResult<[number, number]> {
+  const values: [number, number][] = [];
+  const invalid: string[] = [];
+  const trimmed = raw.trim();
+  if (!trimmed) return { values, invalid };
+
+  for (const token of trimmed.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const parts = token.split(/[:@/\s]+/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length !== 2 || !/^\d+$/.test(parts[0])) {
+      invalid.push(token);
+      continue;
+    }
+    const doy = Number(parts[0]);
+    if (!Number.isSafeInteger(doy) || doy < 1 || doy > 366) {
+      invalid.push(token);
+      continue;
+    }
+    if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(parts[1])) {
+      invalid.push(token);
+      continue;
+    }
+    const rate = Number(parts[1]);
+    if (!Number.isFinite(rate) || rate < 0) {
+      invalid.push(token);
+      continue;
+    }
+    values.push([doy, rate]);
+  }
+  return { values, invalid };
 }
 
 export function formatSchedulePairs(pairs: [number, number][]): string {

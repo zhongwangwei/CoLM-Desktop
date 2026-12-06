@@ -9,7 +9,10 @@ import {
   formatSchedulePairs,
   mineralLabel,
   normalizeScheduleYears,
+  parseAllowedLandtypesStrict,
   parseSchedulePairs,
+  parseSchedulePairsStrict,
+  parseScheduleYearsStrict,
   presetLabel,
   resolveActiveMinerals,
   suggestedDatasetPath,
@@ -89,6 +92,43 @@ test('normalizeScheduleYears and parseSchedulePairs validate inputs', () => {
     [280, 15.5],
   ]);
   assert.equal(formatSchedulePairs(pairs), '115:25, 280:15.5');
+});
+
+test('strict CDR scope parsers reject malformed tokens instead of silently dropping them', () => {
+  assert.deepEqual(parseAllowedLandtypesStrict('12, 14, 12'), {
+    values: [12, 14],
+    invalid: [],
+  });
+  assert.deepEqual(parseAllowedLandtypesStrict(''), { values: [], invalid: [] });
+  assert.deepEqual(parseAllowedLandtypesStrict('12，14'), {
+    values: [],
+    invalid: ['12，14'],
+  });
+  assert.deepEqual(parseAllowedLandtypesStrict('12, 12a, 14.5, -1'), {
+    values: [12],
+    invalid: ['12a', '14.5', '-1'],
+  });
+
+  assert.deepEqual(parseScheduleYearsStrict('2025, 2020 2022, 2020'), {
+    values: [2020, 2022, 2025],
+    invalid: [],
+  });
+  assert.deepEqual(parseScheduleYearsStrict('2020, 0, 10000, 2022a'), {
+    values: [2020],
+    invalid: ['0', '10000', '2022a'],
+  });
+
+  assert.deepEqual(parseSchedulePairsStrict('115:25, 280:15.5'), {
+    values: [
+      [115, 25],
+      [280, 15.5],
+    ],
+    invalid: [],
+  });
+  assert.deepEqual(parseSchedulePairsStrict('115:25, 400:10, 90:-2, bad'), {
+    values: [[115, 25]],
+    invalid: ['400:10', '90:-2', 'bad'],
+  });
 });
 
 test('controlCloneDestDir and cdrStatusSummary reflect state cleanly', () => {

@@ -173,8 +173,9 @@ export function buildPhPathSegments(
 
   for (let i = 0; i < arr.length; i++) {
     const v = arr[i];
-    if (typeof v === 'number' && Number.isFinite(v)) {
-      run.push({ x: toX(i), y: toY(v) });
+    const x = toX(i);
+    if (typeof v === 'number' && Number.isFinite(v) && Number.isFinite(x)) {
+      run.push({ x, y: toY(v) });
     } else {
       flushRun();
     }
@@ -213,7 +214,6 @@ type Props = {
   caseDir: string;
   en: boolean;
   disabled?: boolean;
-  onCompare?: () => void;
 };
 
 export interface CdrPairingState {
@@ -263,7 +263,6 @@ export default function CdrResultsPanel({
   caseDir,
   en,
   disabled = false,
-  onCompare,
 }: Props) {
   const tr = (zh: string, english: string) => (en ? english : zh);
   const [loadState, setLoadState] = useState<CdrLoadState>({
@@ -616,10 +615,11 @@ export default function CdrResultsPanel({
                 caseDir: params.sourceDir,
                 destDir: params.destDir,
               });
+              setControlDraft(res.control_dir);
               setCloneNotice(
                 tr(
-                  `已生成无施岩对照算例 ${res.case_name}（路径：${res.control_dir}）。运行后可在「多算例对比」查看 ERW 净增量。`,
-                  `Created Control case ${res.case_name} at ${res.control_dir}. Run it and use Comparison to inspect ERW minus Control deltas.`,
+                  `已生成无施岩对照算例 ${res.case_name}（路径：${res.control_dir}）。运行该对照算例后，可直接在上方「配对零施岩对照组」填入路径并点击「按对照核算净值」。`,
+                  `Created Control case ${res.case_name} at ${res.control_dir}. After running it, click "Apply Control Δ" above to compute ERW minus Control net deltas.`,
                 ),
               );
             } catch (err) {
@@ -627,15 +627,6 @@ export default function CdrResultsPanel({
             }
           }}
         />
-        {onCompare && (
-          <ActionButton
-            action="cdr-results-compare"
-            kind="click"
-            label={tr('前往多算例对比 (ERW vs Control)', 'Compare ERW vs Control')}
-            disabled={disabled}
-            run={onCompare}
-          />
-        )}
       </div>
     </Card>
   );
@@ -662,6 +653,74 @@ function KpiBox({ label, value, sub }: { label: string; value: string; sub: stri
   );
 }
 
+export interface PhChartScale {
+  hasData: boolean;
+  yMin: number;
+  yMax: number;
+  ySpan: number;
+  tMin: number;
+  tMax: number;
+  toX: (i: number) => number;
+}
+
+export function computePhChartScale(
+  time: number[],
+  pw: (number | null)[],
+  lab: (number | null)[],
+  plotW: number,
+  padL: number,
+): PhChartScale {
+  const n = time.length;
+  let minRaw = Infinity;
+  let maxRaw = -Infinity;
+  let tMin = Infinity;
+  let tMax = -Infinity;
+
+  for (let i = 0; i < n; i++) {
+    const t = time[i];
+    if (!Number.isFinite(t)) continue;
+    if (t < tMin) tMin = t;
+    if (t > tMax) tMax = t;
+    const p = pw[i];
+    if (typeof p === 'number' && Number.isFinite(p)) {
+      if (p < minRaw) minRaw = p;
+      if (p > maxRaw) maxRaw = p;
+    }
+    const l = lab[i];
+    if (typeof l === 'number' && Number.isFinite(l)) {
+      if (l < minRaw) minRaw = l;
+      if (l > maxRaw) maxRaw = l;
+    }
+  }
+
+  if (!Number.isFinite(minRaw) || !Number.isFinite(tMin)) {
+    return {
+      hasData: false,
+      yMin: 0,
+      yMax: 1,
+      ySpan: 1,
+      tMin: 0,
+      tMax: 0,
+      toX: () => padL + plotW / 2,
+    };
+  }
+
+  const pad = Math.max(0.25, (maxRaw - minRaw) * 0.15);
+  const yMin = Math.floor((minRaw - pad) * 10) / 10;
+  const yMax = Math.ceil((maxRaw + pad) * 10) / 10;
+  const ySpan = Math.max(0.2, yMax - yMin);
+  const tSpan = tMax - tMin;
+
+  const toX = (i: number): number => {
+    const t = time[i];
+    if (!Number.isFinite(t)) return Number.NaN;
+    if (!(tSpan > 0)) return padL + plotW / 2;
+    return padL + ((t - tMin) / tSpan) * plotW;
+  };
+
+  return { hasData: true, yMin, yMax, ySpan, tMin, tMax, toX };
+}
+
 function PairedPhChartSvg({
   time,
   pw,
@@ -673,21 +732,6 @@ function PairedPhChartSvg({
   lab: (number | null)[];
   en: boolean;
 }) {
-  const validVals = [...pw, ...lab].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-  if (time.length === 0 || validVals.length === 0) {
-    return (
-      <p className="muted" style={{ margin: '6px 0' }}>
-        {en ? 'No finite pH points recorded in this run.' : '本运行尚无有效土壤 pH 时间序列数据。'}
-      </p>
-    );
-  }
-  const minRaw = Math.min(...validVals);
-  const maxRaw = Math.max(...validVals);
-  const pad = Math.max(0.25, (maxRaw - minRaw) * 0.15);
-  const yMin = Math.floor((minRaw - pad) * 10) / 10;
-  const yMax = Math.ceil((maxRaw + pad) * 10) / 10;
-  const ySpan = Math.max(0.2, yMax - yMin);
-
   const w = 580;
   const h = 150;
   const padL = 40;
@@ -697,9 +741,18 @@ function PairedPhChartSvg({
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
+  const scale = computePhChartScale(time, pw, lab, plotW, padL);
+  if (!scale.hasData) {
+    return (
+      <p className="muted" style={{ margin: '6px 0' }}>
+        {en ? 'No finite pH points recorded in this run.' : '本运行尚无有效土壤 pH 时间序列数据。'}
+      </p>
+    );
+  }
+  const { yMin, ySpan, tMin, tMax, toX } = scale;
+
   const n = time.length;
-  const toX = (i: number) => (n <= 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW);
-  const toY = (v: number) => padT + ((yMax - v) / ySpan) * plotH;
+  const toY = (v: number) => padT + ((scale.yMax - v) / ySpan) * plotH;
 
   const pwSegs = buildPhPathSegments(pw.slice(0, n), toX, toY);
   const labSegs = buildPhPathSegments(lab.slice(0, n), toX, toY);
@@ -739,11 +792,11 @@ function PairedPhChartSvg({
           <circle key={`lab-${idx}`} cx={pt.x} cy={pt.y} r={3.2} fill="#f58518" />
         ))}
         <text x={padL} y={h - 6} textAnchor="start" fontSize="9.5" fill="currentColor" opacity={0.7}>
-          {fmtDate(time[0])}
+          {fmtDate(tMin)}
         </text>
-        {time.length > 1 && (
+        {tMax > tMin && (
           <text x={padL + plotW} y={h - 6} textAnchor="end" fontSize="9.5" fill="currentColor" opacity={0.7}>
-            {fmtDate(time[time.length - 1])}
+            {fmtDate(tMax)}
           </text>
         )}
       </svg>

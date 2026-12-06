@@ -123,10 +123,10 @@ export const CDR_VARIABLE_LABELS: HistoryVariableItem[] = [
   },
   {
     name: 'CDR_OCEAN_NET_CDR',
-    label_zh: '入海口最终净负排放 (Ocean Net CDR)',
-    label_en: 'Net oceanic CO2 sequestration',
+    label_zh: '入海口碱度折算碳汇（单算例含背景，需扣对照）',
+    label_en: 'Ocean alkalinity CO2 sequestration flux (single-run gross; subtract Control for net CDR)',
     category: 'carbon',
-    long_name: 'net oceanic CO2 sequestration flux',
+    long_name: 'single-run river-mouth alkalinity-equivalent CO2 sequestration flux (subtract zero-rock Control for net ERW CDR)',
   },
 ];
 

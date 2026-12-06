@@ -3795,6 +3795,25 @@ table input {
   height: 88vh;
   overflow: hidden;
 }
+.dialog-content.cdr-settings-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(1040px, 95vw);
+  max-height: 88vh;
+  overflow: hidden;
+}
+.cdr-settings-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.cdr-settings-footer {
+  flex-shrink: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
 .param-tabs {
   display: flex;
   flex-wrap: wrap;
