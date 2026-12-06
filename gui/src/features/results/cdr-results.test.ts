@@ -11,7 +11,12 @@ import {
   resolveCdrPanelView,
   selectPhLayerSeries,
 } from './CdrResultsPanel';
-import { CDR_VARIABLE_LABELS, chartVariables, variableOption, variableTitle } from './variable-labels';
+import {
+  CDR_VARIABLE_LABELS,
+  chartVariables,
+  variableOption,
+  variableTitle,
+} from './variable-labels';
 import type { CdrSummaryKpis, CdrSummarySeries } from '../cases/cdr-model';
 
 const ALL_18_CDR_VARS = [
@@ -42,7 +47,10 @@ test('all 18 CDR_* variables register bilingual titles and chart ordering', () =
     const en = variableTitle(name, true);
     assert.notEqual(zh, name, `missing zh label for ${name}`);
     assert.notEqual(en, name, `missing en label for ${name}`);
-    assert.match(variableOption({ name, kind: 'series', dimensions: [], units: '1' }, true), new RegExp(name));
+    assert.match(
+      variableOption({ name, kind: 'series', dimensions: [], units: '1' }, true),
+      new RegExp(name),
+    );
   }
   const ordered = chartVariables([
     { name: 'CDR_OCEAN_NET_CDR', kind: 'series', dimensions: [] },
@@ -121,7 +129,11 @@ test('selectPhLayerSeries switches between column summary and 10-layer depth pro
 });
 
 test('buildPhPathSegments breaks SVG path at null gaps and emits circle markers for single points', () => {
-  const single = buildPhPathSegments([6.2], () => 120, (v) => 100 - v);
+  const single = buildPhPathSegments(
+    [6.2],
+    () => 120,
+    (v) => 100 - v,
+  );
   assert.equal(single.path, '');
   assert.deepEqual(single.singlePoints, [{ x: 120, y: 93.8 }]);
 
@@ -163,21 +175,35 @@ test('resolveCdrPanelView suppresses stale run data and surfaces summary read er
   };
   assert.deepEqual(
     resolveCdrPanelView(
-      { runDir: '/tmp/run_a', response: { available: true, kpis: sampleKpis, series: sampleSeries }, error: '' },
+      {
+        runDir: '/tmp/run_a',
+        response: { available: true, kpis: sampleKpis, series: sampleSeries },
+        error: '',
+      },
       '/tmp/run_b',
     ),
     { kind: 'hidden' },
   );
   assert.deepEqual(
-    resolveCdrPanelView({ runDir: '/tmp/run_b', response: { available: false }, error: '' }, '/tmp/run_b'),
+    resolveCdrPanelView(
+      { runDir: '/tmp/run_b', response: { available: false }, error: '' },
+      '/tmp/run_b',
+    ),
     { kind: 'hidden' },
   );
   assert.deepEqual(
-    resolveCdrPanelView({ runDir: '/tmp/run_b', response: null, error: 'corrupt netcdf' }, '/tmp/run_b'),
+    resolveCdrPanelView(
+      { runDir: '/tmp/run_b', response: null, error: 'corrupt netcdf' },
+      '/tmp/run_b',
+    ),
     { kind: 'error', message: 'corrupt netcdf' },
   );
   const ready = resolveCdrPanelView(
-    { runDir: '/tmp/run_b', response: { available: true, kpis: sampleKpis, series: sampleSeries }, error: '' },
+    {
+      runDir: '/tmp/run_b',
+      response: { available: true, kpis: sampleKpis, series: sampleSeries },
+      error: '',
+    },
     '/tmp/run_b',
   );
   assert.equal(ready.kind, 'ready');
@@ -220,10 +246,10 @@ test('reduceCdrPairingState preserves pairError across single-run fallback reloa
     activeControlDir: '',
     pairError: '',
   });
-  assert.deepEqual(
-    reduceCdrPairingState(failed, { type: 'apply', controlDir: '/cases/ctrl2' }),
-    { activeControlDir: '/cases/ctrl2', pairError: '' },
-  );
+  assert.deepEqual(reduceCdrPairingState(failed, { type: 'apply', controlDir: '/cases/ctrl2' }), {
+    activeControlDir: '/cases/ctrl2',
+    pairError: '',
+  });
   assert.deepEqual(reduceCdrPairingState(failed, { type: 'reset_run' }), {
     activeControlDir: '',
     pairError: '',
@@ -245,7 +271,9 @@ test('controlCloneParams clones from viewed runDir snapshot while placing dest b
 test('computePhChartScale handles long series without stack overflow and plots proportional timestamps', () => {
   const longLen = 200_000;
   const longTime = Array.from({ length: longLen }, (_, i) => i * 3600);
-  const longPw = Array.from({ length: longLen }, (_, i) => (i === 0 ? 5.8 : i === longLen - 1 ? 6.9 : 6.2));
+  const longPw = Array.from({ length: longLen }, (_, i) =>
+    i === 0 ? 5.8 : i === longLen - 1 ? 6.9 : 6.2,
+  );
   const longLab = new Array<number | null>(longLen).fill(null);
 
   const longScale = computePhChartScale(longTime, longPw, longLab, 500, 40);

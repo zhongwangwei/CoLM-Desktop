@@ -1662,8 +1662,8 @@ fn recorded_remote_control_runs(
             let Some(value) = event.detail.get("model_run") else {
                 continue;
             };
-            let run: colm_model::MaterializedRun = serde_json::from_value(value.clone())
-                .map_err(|_| "历史中的模型运行身份不合法")?;
+            let run: colm_model::MaterializedRun =
+                serde_json::from_value(value.clone()).map_err(|_| "历史中的模型运行身份不合法")?;
             if run.operation_id != event.operation_id
                 || run.source_case.canonicalize().map_err(|e| e.to_string())? != source
             {
@@ -1734,7 +1734,9 @@ pub(crate) fn remote_control_result_dir(
 ) -> Result<String, String> {
     remote_control_result_dir_with(control_case, expected_host, |source| {
         let history = colm_history::History::open_default().map_err(|error| error.to_string())?;
-        history.import_case(source).map_err(|error| error.to_string())?;
+        history
+            .import_case(source)
+            .map_err(|error| error.to_string())?;
         recorded_remote_control_runs(&history, source)
     })
 }
@@ -1763,8 +1765,8 @@ where
         .map_err(|e| format!("无法打开对照算例目录：{e}"))?;
     let manifest_path = target.join(colm_model::RUN_MANIFEST);
     if manifest_path.is_file() {
-        let bytes = std::fs::read(&manifest_path)
-            .map_err(|e| format!("读取对照运行清单失败：{e}"))?;
+        let bytes =
+            std::fs::read(&manifest_path).map_err(|e| format!("读取对照运行清单失败：{e}"))?;
         let run: colm_model::MaterializedRun =
             serde_json::from_slice(&bytes).map_err(|_| "对照运行清单格式无效")?;
         if run.run_case.canonicalize().map_err(|e| e.to_string())? != target {
@@ -1780,14 +1782,11 @@ where
                     == target
         });
         let Some(entry) = matching else {
-            return Err(
-                "对照运行在历史台账中无已完成的服务器运行记录，不能用于配对计算".into(),
-            );
+            return Err("对照运行在历史台账中无已完成的服务器运行记录，不能用于配对计算".into());
         };
         if entry.needs_reconciliation {
             return Err(
-                "对照算例的远程运行状态尚待核对（可能未正常完成），请先核对状态后再配对计算"
-                    .into(),
+                "对照算例的远程运行状态尚待核对（可能未正常完成），请先核对状态后再配对计算".into(),
             );
         }
         if !matches!(entry.status.as_str(), "succeeded" | "completed") {
@@ -1819,9 +1818,7 @@ where
         ));
     }
     if !latest.run_case.join(".colm-remote.json").is_file() {
-        return Err(
-            "对照算例最近一次已完成的服务器作业缺少远程身份文件，无法确认结果目录".into(),
-        );
+        return Err("对照算例最近一次已完成的服务器作业缺少远程身份文件，无法确认结果目录".into());
     }
     read_verified_remote_control_record(&latest.run_case, expected_host)
 }
@@ -3278,12 +3275,9 @@ mod server_case_routing_tests {
                 needs_reconciliation: true,
             }])
         };
-        let recon_err = remote_control_result_dir_with(
-            run_dir.to_str().unwrap(),
-            "hpc-a",
-            unreconciled_lookup,
-        )
-        .unwrap_err();
+        let recon_err =
+            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", unreconciled_lookup)
+                .unwrap_err();
         assert!(recon_err.contains("尚待核对"), "got: {recon_err}");
         let recon_src_err =
             remote_control_result_dir_with(src.to_str().unwrap(), "hpc-a", unreconciled_lookup)
@@ -3314,12 +3308,9 @@ mod server_case_routing_tests {
                 ])
             }
         };
-        let fallback_failed_err = remote_control_result_dir_with(
-            src.to_str().unwrap(),
-            "hpc-a",
-            newer_failed_lookup(),
-        )
-        .unwrap_err();
+        let fallback_failed_err =
+            remote_control_result_dir_with(src.to_str().unwrap(), "hpc-a", newer_failed_lookup())
+                .unwrap_err();
         assert!(
             fallback_failed_err.contains("failed")
                 && fallback_failed_err.contains("不能自动回退旧结果"),
@@ -3355,13 +3346,13 @@ mod server_case_routing_tests {
                 ])
             }
         };
-        let fallback_recon_err = remote_control_result_dir_with(
-            src.to_str().unwrap(),
-            "hpc-a",
-            newer_recon_lookup(),
-        )
-        .unwrap_err();
-        assert!(fallback_recon_err.contains("尚待核对"), "got: {fallback_recon_err}");
+        let fallback_recon_err =
+            remote_control_result_dir_with(src.to_str().unwrap(), "hpc-a", newer_recon_lookup())
+                .unwrap_err();
+        assert!(
+            fallback_recon_err.contains("尚待核对"),
+            "got: {fallback_recon_err}"
+        );
         assert_eq!(
             remote_control_result_dir_with(
                 run_dir.to_str().unwrap(),
@@ -3376,15 +3367,15 @@ mod server_case_routing_tests {
         let missing_hist_err =
             remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", empty_lookup)
                 .unwrap_err();
-        assert!(missing_hist_err.contains("历史台账"), "got: {missing_hist_err}");
+        assert!(
+            missing_hist_err.contains("历史台账"),
+            "got: {missing_hist_err}"
+        );
 
         // Host mismatch is rejected.
-        let host_err = remote_control_result_dir_with(
-            run_dir.to_str().unwrap(),
-            "hpc-b",
-            succeeded_lookup(),
-        )
-        .unwrap_err();
+        let host_err =
+            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-b", succeeded_lookup())
+                .unwrap_err();
         assert!(host_err.contains("不一致"));
 
         // Local-only Control without .colm-remote.json is rejected rather than sending Mac path to SSH.
@@ -3426,12 +3417,9 @@ mod server_case_routing_tests {
             .unwrap(),
         )
         .unwrap();
-        let pend_err = remote_control_result_dir_with(
-            run_dir.to_str().unwrap(),
-            "hpc-a",
-            succeeded_lookup(),
-        )
-        .unwrap_err();
+        let pend_err =
+            remote_control_result_dir_with(run_dir.to_str().unwrap(), "hpc-a", succeeded_lookup())
+                .unwrap_err();
         assert!(pend_err.contains("尚未完成确认"), "got: {pend_err}");
 
         let _ = std::fs::remove_dir_all(&root);

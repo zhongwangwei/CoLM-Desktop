@@ -255,7 +255,20 @@ export function doyToMonthDay(doy: number, en: boolean): string {
     rem -= months[m];
     m += 1;
   }
-  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const monthNames = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
   return en ? `${monthNames[m]} ${rem}` : `${m + 1} 月 ${rem} 日`;
 }
 
@@ -298,25 +311,29 @@ export function parseCsvNumbers(raw: string): number[] {
 }
 
 export function normalizeScheduleYears(raw: string): number[] {
-  return [...new Set(parseCsvNumbers(raw).map((n) => Math.trunc(n)).filter((y) => y >= 1 && y <= 9999))].sort(
-    (a, b) => a - b,
-  );
+  return [
+    ...new Set(
+      parseCsvNumbers(raw)
+        .map((n) => Math.trunc(n))
+        .filter((y) => y >= 1 && y <= 9999),
+    ),
+  ].sort((a, b) => a - b);
 }
 
 export function parseSchedulePairs(raw: string): [number, number][] {
   const out: [number, number][] = [];
-  for (const token of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
-    const parts = token.split(/[:@/\s]+/).map((s) => s.trim()).filter(Boolean);
+  for (const token of raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)) {
+    const parts = token
+      .split(/[:@/\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
     if (parts.length !== 2) continue;
     const doy = Math.trunc(Number(parts[0]));
     const rate = Number(parts[1]);
-    if (
-      Number.isFinite(doy) &&
-      doy >= 1 &&
-      doy <= 366 &&
-      Number.isFinite(rate) &&
-      rate >= 0
-    ) {
+    if (Number.isFinite(doy) && doy >= 1 && doy <= 366 && Number.isFinite(rate) && rate >= 0) {
       out.push([doy, rate]);
     }
   }
@@ -375,8 +392,14 @@ export function parseSchedulePairsStrict(raw: string): ParsedListResult<[number,
   const trimmed = raw.trim();
   if (!trimmed) return { values, invalid };
 
-  for (const token of trimmed.split(',').map((s) => s.trim()).filter(Boolean)) {
-    const parts = token.split(/[:@/\s]+/).map((s) => s.trim()).filter(Boolean);
+  for (const token of trimmed
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)) {
+    const parts = token
+      .split(/[:@/\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
     if (parts.length !== 2 || !/^\d+$/.test(parts[0])) {
       invalid.push(token);
       continue;

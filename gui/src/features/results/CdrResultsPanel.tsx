@@ -48,19 +48,12 @@ export function formatCdrLedgerMetrics(
     netSoilCo2Text: `${kpis.net_soil_co2_t_ha.toFixed(2)} t CO₂/ha`,
     leachTaText: `${kpis.leach_ta_kmol_ha.toFixed(2)} kmol/ha`,
     leachDicText: `${kpis.leach_dic_t_co2_ha.toFixed(2)} t CO₂/ha`,
-    riverLossText: hasRiver
-      ? `${riverLoss.toFixed(2)} t CO₂`
-      : en
-        ? 'Soil-only run'
-        : '仅土壤过程',
+    riverLossText: hasRiver ? `${riverLoss.toFixed(2)} t CO₂` : en ? 'Soil-only run' : '仅土壤过程',
     oceanNetCdrText: hasRiver
       ? `${kpis.ocean_net_cdr_t_co2.toFixed(2)} t CO₂`
       : `${kpis.net_soil_co2_t_ha.toFixed(2)} t CO₂/ha`,
     captureRatioText: `${kpis.capture_ratio_tco2_per_trock.toFixed(3)} t CO₂/t rock`,
-    deltaPhText:
-      deltaPh != null
-        ? `${deltaPh >= 0 ? '+' : ''}${deltaPh.toFixed(2)}`
-        : '—',
+    deltaPhText: deltaPh != null ? `${deltaPh >= 0 ? '+' : ''}${deltaPh.toFixed(2)}` : '—',
   };
 }
 
@@ -96,30 +89,20 @@ export function cdrRiverCardMeta(
           : '土壤风化净碳汇',
       riverLabel: en ? 'River Transport Losses' : '河道传输损失',
       oceanLabel: en ? 'Capture Efficiency' : '风化捕获效率',
-      oceanSub: () =>
-        en ? 't CO₂ per tonne rock applied' : '每吨岩石捕获 CO₂ 当量',
+      oceanSub: () => (en ? 't CO₂ per tonne rock applied' : '每吨岩石捕获 CO₂ 当量'),
     };
   }
   if (pairedControl) {
     return {
-      soilLabel: en
-        ? 'Net Soil ERW CO₂ Drawdown (Δ vs Control)'
-        : '土壤 ERW 净碳汇增量 (Δ)',
-      riverLabel: en
-        ? 'River ERW Transport Losses (Δ vs Control)'
-        : '河道 ERW 传输损失增量 (Δ)',
-      oceanLabel: en
-        ? 'Net Ocean ERW CDR (ERW − Control)'
-        : '入海 ERW 净负排放（处理组 − 对照组）',
-      oceanSub: (captureRatioText) =>
-        `${en ? 'Soil yield' : '土壤捕获率'}: ${captureRatioText}`,
+      soilLabel: en ? 'Net Soil ERW CO₂ Drawdown (Δ vs Control)' : '土壤 ERW 净碳汇增量 (Δ)',
+      riverLabel: en ? 'River ERW Transport Losses (Δ vs Control)' : '河道 ERW 传输损失增量 (Δ)',
+      oceanLabel: en ? 'Net Ocean ERW CDR (ERW − Control)' : '入海 ERW 净负排放（处理组 − 对照组）',
+      oceanSub: (captureRatioText) => `${en ? 'Soil yield' : '土壤捕获率'}: ${captureRatioText}`,
     };
   }
   return {
     soilLabel: en ? 'Net Soil CO₂ Drawdown' : '土壤风化净碳汇',
-    riverLabel: en
-      ? 'River Fluxes (incl. background)'
-      : '河道传输通量（含背景）',
+    riverLabel: en ? 'River Fluxes (incl. background)' : '河道传输通量（含背景）',
     oceanLabel: en
       ? 'Gross Ocean Alkalinity Export (incl. background)'
       : '入海总碱度等效碳（含天然背景）',
@@ -258,12 +241,7 @@ export function reduceCdrPairingState(
   }
 }
 
-export default function CdrResultsPanel({
-  runDir,
-  caseDir,
-  en,
-  disabled = false,
-}: Props) {
+export default function CdrResultsPanel({ runDir, caseDir, en, disabled = false }: Props) {
   const tr = (zh: string, english: string) => (en ? english : zh);
   const [loadState, setLoadState] = useState<CdrLoadState>({
     runDir: '',
@@ -363,14 +341,11 @@ export default function CdrResultsPanel({
   const ledger = formatCdrLedgerMetrics(kpis, hasRiver, en);
   const cardMeta = cdrRiverCardMeta(hasRiver, pairedControl, en);
   const risk = cdrRiskFlags(kpis, hasRiver);
-  const nLayers = summary.layered ? summary.series!.ph_pw_layers?.length ?? 0 : 0;
+  const nLayers = summary.layered ? (summary.series!.ph_pw_layers?.length ?? 0) : 0;
 
   return (
     <Card
-      title={tr(
-        '增强岩石风化与负排放碳账本（CDR / ERW）',
-        'Enhanced Rock Weathering & CDR Ledger',
-      )}
+      title={tr('增强岩石风化与负排放碳账本（CDR / ERW）', 'Enhanced Rock Weathering & CDR Ledger')}
       description={tr(
         `已读取 ${summary.files ?? 1} 个 _cdr_hist_ 诊断文件；完整串联土壤溶解、淋溶碱度、氮循环副效应与河湖-海洋端碳汇。`,
         `Aggregated across ${summary.files ?? 1} _cdr_hist_ diagnostic file(s): rock dissolution, TA/DIC leaching, N-cycle side effects, and river-ocean accounting.`,
@@ -404,7 +379,9 @@ export default function CdrResultsPanel({
         <Button
           disabled={disabled}
           onClick={() => {
-            const target = (controlDraft.trim() || (caseDir ? controlCloneDestDir(caseDir) : '')).trim();
+            const target = (
+              controlDraft.trim() || (caseDir ? controlCloneDestDir(caseDir) : '')
+            ).trim();
             if (target) {
               setControlDraft(target);
               dispatchPairing({ type: 'apply', controlDir: target });
@@ -514,8 +491,7 @@ export default function CdrResultsPanel({
           className="result-badge"
           style={risk.nh3Risk ? { background: '#fff3e0', color: '#9c4200' } : undefined}
         >
-          {tr('平均游离 NH₃ 占比', 'Mean NH₃ frac')}:{' '}
-          <strong>{risk.meanNh3Pct.toFixed(1)}%</strong>
+          {tr('平均游离 NH₃ 占比', 'Mean NH₃ frac')}: <strong>{risk.meanNh3Pct.toFixed(1)}%</strong>
           {risk.nh3Risk ? tr('（挥发偏高）', ' (High)') : ''}
         </span>
         {hasRiver && (
@@ -575,25 +551,21 @@ export default function CdrResultsPanel({
                   disabled={disabled}
                   onChange={(e) => setLayerIndex(Number(e.target.value))}
                 >
-                  <option value="-1">
-                    {tr('表层 / 剖面默认', 'Surface / Default')}
-                  </option>
-                  {Array.from({ length: Math.min(nLayers, CDR_SOIL_DEPTHS_LABEL.length) }, (_, i) => (
-                    <option key={i} value={String(i)}>
-                      {CDR_SOIL_DEPTHS_LABEL[i]}
-                    </option>
-                  ))}
+                  <option value="-1">{tr('表层 / 剖面默认', 'Surface / Default')}</option>
+                  {Array.from(
+                    { length: Math.min(nLayers, CDR_SOIL_DEPTHS_LABEL.length) },
+                    (_, i) => (
+                      <option key={i} value={String(i)}>
+                        {CDR_SOIL_DEPTHS_LABEL[i]}
+                      </option>
+                    ),
+                  )}
                 </Select>
               </Field>
             </div>
           )}
         </div>
-        <PairedPhChartSvg
-          time={summary.series!.time}
-          pw={phSeries.pw}
-          lab={phSeries.lab}
-          en={en}
-        />
+        <PairedPhChartSvg time={summary.series!.time} pw={phSeries.pw} lab={phSeries.lab} en={en} />
       </div>
 
       {cloneNotice && <Notice tone="success">{cloneNotice}</Notice>}
@@ -774,8 +746,22 @@ function PairedPhChartSvg({
           const y = toY(yVal);
           return (
             <g key={frac}>
-              <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="currentColor" strokeOpacity={0.14} />
-              <text x={padL - 5} y={y + 3} textAnchor="end" fontSize="9.5" fill="currentColor" opacity={0.7}>
+              <line
+                x1={padL}
+                y1={y}
+                x2={padL + plotW}
+                y2={y}
+                stroke="currentColor"
+                strokeOpacity={0.14}
+              />
+              <text
+                x={padL - 5}
+                y={y + 3}
+                textAnchor="end"
+                fontSize="9.5"
+                fill="currentColor"
+                opacity={0.7}
+              >
                 {yVal.toFixed(1)}
               </text>
             </g>
@@ -786,27 +772,56 @@ function PairedPhChartSvg({
           <circle key={`pw-${idx}`} cx={pt.x} cy={pt.y} r={3.2} fill="#2466b2" />
         ))}
         {labSegs.path && (
-          <path d={labSegs.path} fill="none" stroke="#f58518" strokeWidth={2} strokeDasharray="5 3" />
+          <path
+            d={labSegs.path}
+            fill="none"
+            stroke="#f58518"
+            strokeWidth={2}
+            strokeDasharray="5 3"
+          />
         )}
         {labSegs.singlePoints.map((pt, idx) => (
           <circle key={`lab-${idx}`} cx={pt.x} cy={pt.y} r={3.2} fill="#f58518" />
         ))}
-        <text x={padL} y={h - 6} textAnchor="start" fontSize="9.5" fill="currentColor" opacity={0.7}>
+        <text
+          x={padL}
+          y={h - 6}
+          textAnchor="start"
+          fontSize="9.5"
+          fill="currentColor"
+          opacity={0.7}
+        >
           {fmtDate(tMin)}
         </text>
         {tMax > tMin && (
-          <text x={padL + plotW} y={h - 6} textAnchor="end" fontSize="9.5" fill="currentColor" opacity={0.7}>
+          <text
+            x={padL + plotW}
+            y={h - 6}
+            textAnchor="end"
+            fontSize="9.5"
+            fill="currentColor"
+            opacity={0.7}
+          >
             {fmtDate(tMax)}
           </text>
         )}
       </svg>
       <div style={{ display: 'flex', gap: '16px', fontSize: '12px', marginTop: '4px' }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-          <span style={{ width: '16px', height: '2.5px', background: '#2466b2', display: 'inline-block' }} />
+          <span
+            style={{
+              width: '16px',
+              height: '2.5px',
+              background: '#2466b2',
+              display: 'inline-block',
+            }}
+          />
           {en ? 'In-situ porewater pH (CDR_SOIL_PH_PW)' : '原位孔隙水 pH (CDR_SOIL_PH_PW)'}
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-          <span style={{ width: '16px', borderTop: '2px dashed #f58518', display: 'inline-block' }} />
+          <span
+            style={{ width: '16px', borderTop: '2px dashed #f58518', display: 'inline-block' }}
+          />
           {en ? 'Simulated lab slurry pH (CDR_SOIL_PH_LAB)' : '实验室提取 pH (CDR_SOIL_PH_LAB)'}
         </span>
       </div>

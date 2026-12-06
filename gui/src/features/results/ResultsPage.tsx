@@ -2236,12 +2236,7 @@ export default function ResultsPage({
               </div>
             </div>
           </section>
-          <CdrResultsPanel
-            runDir={source || caseDir}
-            caseDir={caseDir}
-            en={en}
-            disabled={busy}
-          />
+          <CdrResultsPanel runDir={source || caseDir} caseDir={caseDir} en={en} disabled={busy} />
           <Card className="results-plot-card">
             <div className="results-plot-heading">
               <h2>{tr('模拟与观测', 'Simulation and observations')}</h2>

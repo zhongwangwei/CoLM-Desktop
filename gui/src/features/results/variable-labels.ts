@@ -124,9 +124,11 @@ export const CDR_VARIABLE_LABELS: HistoryVariableItem[] = [
   {
     name: 'CDR_OCEAN_NET_CDR',
     label_zh: '入海口碱度折算碳汇（单算例含背景，需扣对照）',
-    label_en: 'Ocean alkalinity CO2 sequestration flux (single-run gross; subtract Control for net CDR)',
+    label_en:
+      'Ocean alkalinity CO2 sequestration flux (single-run gross; subtract Control for net CDR)',
     category: 'carbon',
-    long_name: 'single-run river-mouth alkalinity-equivalent CO2 sequestration flux (subtract zero-rock Control for net ERW CDR)',
+    long_name:
+      'single-run river-mouth alkalinity-equivalent CO2 sequestration flux (subtract zero-rock Control for net ERW CDR)',
   },
 ];
 

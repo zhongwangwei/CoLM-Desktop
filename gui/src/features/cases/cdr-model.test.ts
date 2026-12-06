@@ -151,10 +151,7 @@ test('controlCloneDestDir and cdrStatusSummary reflect state cleanly', () => {
   assert.match(zh, /河湖-海洋路由/);
   assert.match(en, /cropland-only/);
   assert.match(en, /River\+Ocean/);
-  assert.match(
-    cdrStatusSummary({ ...on, application_mode: 'continuous' }, true),
-    /Continuous/,
-  );
+  assert.match(cdrStatusSummary({ ...on, application_mode: 'continuous' }, true), /Continuous/);
   assert.match(
     cdrStatusSummary({ ...on, application_mode: 'schedule', schedule: [[115, 25]] }, false),
     /1 次\/年/,

@@ -5335,20 +5335,22 @@ mod tests {
         std::fs::write(src.join("cdr.toml"), "enabled = [invalid_toml").unwrap();
 
         let err = cmd_clone_control(&src, &dest).unwrap_err();
-        assert!(!dest.exists(), "failed clone must not leave half-created dest: {err}");
+        assert!(
+            !dest.exists(),
+            "failed clone must not leave half-created dest: {err}"
+        );
         let leftovers: Vec<_> = std::fs::read_dir(&tmp)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().contains("clone-tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "staging temp dirs must be cleaned up on error");
+        assert!(
+            leftovers.is_empty(),
+            "staging temp dirs must be cleaned up on error"
+        );
 
         // Fixing the broken source file allows immediate retry without deleting dest.
-        std::fs::write(
-            src.join("cdr.toml"),
-            "enabled = true\nrate_t_ha = 40.0\n",
-        )
-        .unwrap();
+        std::fs::write(src.join("cdr.toml"), "enabled = true\nrate_t_ha = 40.0\n").unwrap();
         cmd_clone_control(&src, &dest).unwrap();
         assert!(dest.is_dir());
         let cloned_case = std::fs::read_to_string(dest.join("case.nml")).unwrap();
