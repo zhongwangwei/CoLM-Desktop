@@ -1347,10 +1347,7 @@ test('vegetation snow immediately follows the canopy interception selector with 
       kind,
       section: '水热过程',
       default: value,
-      values:
-        name === 'DEF_Interception_scheme'
-          ? ['1', '2', '3', '4', '5', '6', '7', '8']
-          : [],
+      values: name === 'DEF_Interception_scheme' ? ['1', '2', '3', '4', '5', '6', '7', '8'] : [],
       derived: false,
     });
   h.render();
