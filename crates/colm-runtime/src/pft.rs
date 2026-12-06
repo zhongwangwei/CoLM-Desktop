@@ -304,7 +304,7 @@ impl PftTemplate {
         );
         // `READ_PFTimeInvariants`：`DEF_Interception_scheme == 8` 时读 `ncd_p`/`ncw_p`/`bcw_p`
         // （`MOD_Vars_TimeInvariants.F90:93-97`，没有 `defval`，缺了就停）。
-        let crown = if physics.colm2024_interception {
+        let crown = if physics.interception_scheme == colm_core::InterceptionScheme::CoLM2024 {
             let read = |name: &str| -> Result<Vec<f64>> {
                 let values = constant.floats(name).with_context(|| {
                     format!(

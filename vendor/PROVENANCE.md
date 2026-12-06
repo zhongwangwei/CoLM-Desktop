@@ -330,3 +330,19 @@ GDAS_GPCP step2_Merge_Data），未接入运行或自动测试；脚本来源仍
   因为 vendor 的 `MOD_Lulcc_Vars_TimeVariables` 与 `MOD_Lulcc_Driver` 已按 SAT 重映射
   `scale_baseflow`/`zwt_init`/`rchg_year`/`rsub_year`（与 Rust `BaseflowOptimizer::carried_over`
   对齐），调用它会把标定后的 `scale_baseflow` 清回 `1.0`。
+
+## 2026-12-06：接入全部 9 种冠层截留方案（schemes 1–9，Fortran + Rust + GUI）
+
+- 将 `extends/interception/MOD_LeafInterception_Extended.F90` 中的其余 7 套冠层截留方案
+  （`2: CLM4.5`、`3: CLM5`、`4: Noah-MP`、`5: MATSIRO`、`6: VIC`、`7: JULES`、`9: CoLM202x`）
+  合入标准 `main/` 构建路径下的新模块 `main/MOD_LeafInterception_Schemes.F90`（不恢复已退役的
+  `extend_interception` 宏及 `MOD_LeafTemperature_Extended` 等扩展叶温分支；保留 `#ifdef CoLMDEBUG`
+  → 运行期 `IF (DEF_USE_CoLMDEBUG)` 转换与过程级局部变量以保 OpenMP 安全），并在
+  `main/MOD_LeafInterception.F90`（`LEAF_interception_wrap` / `LEAF_interception_pftwrap`）、
+  `MOD_LeafTemperature.F90`、`MOD_LeafTemperaturePC.F90` 与 `share/MOD_Namelist.F90` 放行 `1..=9`。
+- 为 `2: CLM4.5` 与 `9: CoLM202x`（单储水桶 `ldew`）补齐 `DEF_VEG_SNOW` 下 `ldew_rain`/`ldew_snow`
+  同步，以及 7 套方案向 `MOD_LeafInterception::mt_leaf_qdrp_{rain,snow}` 导出真实冠层排水率，
+  保证 MaterialTransport 总截留记账准确。
+- Rust 侧同步在 `colm-core::interception` 实现 `InterceptionScheme`（1..=9）、通过 `colm-runtime`
+  与 `colm-cli` 接线，并更新 `colm-schema`、`artifacts/parameter-audit`、用户手册附录与 GUI 参数选项；
+  新增 `oracle/scripts/test_interception_schemes_reference.py` 与 63 组 Fortran–Rust 对位回归测试。

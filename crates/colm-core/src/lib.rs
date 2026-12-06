@@ -304,7 +304,7 @@ pub use urban_thermal::{
 
 pub use interception::{
     canopy_storage_capacity_colm2024, canopy_wetness, intercept_canopy, CanopyInterceptionFluxes,
-    CanopyInterceptionInput, CanopyWater, CanopyWetness, Colm2024Canopy,
+    CanopyInterceptionInput, CanopyWater, CanopyWetness, Colm2024Canopy, InterceptionScheme,
 };
 pub use irrigation::{
     dominant_irrigation_pft, irrigation_needed, IrrigationApplicationFluxes, IrrigationColumn,

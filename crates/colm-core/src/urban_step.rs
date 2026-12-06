@@ -240,17 +240,21 @@ pub fn urban_step(
     // `:867-868` `totwb = .FMA ((1-froof)*wa, fgper, .FMA (fveg, ldew, (scv + sum(wice+wliq))))`
     let total_water_before = total_water(state, fveg, one_minus_froof, fgper);
 
-    // 截留（`:882-891`）
+    // 截留（`:882-891`）：城市主循环直接调用 CoLM2014。
     let interception = intercept_canopy(
         CanopyInterceptionInput {
+            scheme: crate::InterceptionScheme::CoLM2014,
             convective_rain_kg_m2_s: prc_rain,
             convective_snow_kg_m2_s: prc_snow,
             large_scale_rain_kg_m2_s: prl_rain,
             large_scale_snow_kg_m2_s: prl_snow,
+            air_temperature_k: input.energy.forcing.air_temperature_k,
+            vegetation_free_fraction: sigf,
             leaf_temperature_k: state.energy.leaf.leaf_temperature_k,
             leaf_area_index: lai,
             stem_area_index: sai,
             sprinkler_irrigation_kg_m2_s: 0.0,
+            colm2024: None,
             ..input.energy.interception
         },
         &mut state.energy.leaf.canopy_water,

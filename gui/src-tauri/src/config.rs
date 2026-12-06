@@ -2679,23 +2679,13 @@ fn field_runtime_state(
         return hidden("站点 POINT 强迫场始终循环同一文件，此开关不会改变读入");
     }
 
-    // 完整扩展截留模块由 extend_interception 宏选择整套源文件，带宏时 1..8 都有计算路径。
-    // 不带宏（随软件发布的内核都是这样）时 `main/` 的 `LEAF_interception_wrap`/`_pftwrap`
-    // 接受 1（CoLM2014）与 8（CoLM2024），其余档位 `CALL abort`（`MOD_LeafInterception.F90`）。
+    // 所有 9 种冠层截留方案（1..=9）均已接入 Fortran 主分支内核（MOD_LeafInterception_Schemes）与 Rust 引擎。
     if name == "DEF_Interception_scheme" {
-        return if c.have.contains("extend_interception") && !c.rust_engine {
-            (
-                FieldMode::Editable,
-                Some("当前内核已编入扩展截留模块，8 种方案在 Fortran 引擎里都有计算路径；Rust 引擎只支持 1 与 8"),
-                vec!["1", "2", "3", "4", "5", "6", "7", "8"],
-            )
-        } else {
-            (
-                FieldMode::Editable,
-                Some("当前引擎与内核支持 CoLM2014（1）与 CoLM2024（8）两种方案"),
-                vec!["1", "8"],
-            )
-        };
+        return (
+            FieldMode::Editable,
+            None,
+            vec!["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+        );
     }
 
     if name == "DEF_MATSIRO_CWCAP_SCALE" && c.interception != 5 {

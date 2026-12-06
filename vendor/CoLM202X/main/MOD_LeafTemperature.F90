@@ -1194,9 +1194,9 @@ ENDIF
 !-----------------------------------------------------------------------
 ! Update dew accumulation (kg/m2)
 !-----------------------------------------------------------------------
-      ! Upstream used to branch on DEF_Interception_scheme here, but the eight branches
+      ! Upstream used to branch on DEF_Interception_scheme here, but all nine branches
       ! are identical; only an unknown scheme aborts.
-      IF (DEF_Interception_scheme < 1 .or. DEF_Interception_scheme > 8) CALL abort
+      IF (DEF_Interception_scheme < 1 .or. DEF_Interception_scheme > 9) CALL abort
          ldew = max(0., ldew-evplwet*deltim)
 
          ! account for vegetation snow and update ldew_rain, ldew_snow, ldew

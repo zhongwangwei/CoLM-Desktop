@@ -104,18 +104,12 @@ pub fn land_physics_parameters(
         None
     };
     let split_soil_snow = logical(document, "DEF_SPLIT_SOILSNOW")? && !urban_run;
-    // `DEF_Interception_scheme`：`main/` 的 `LEAF_interception_wrap` 只接受 1（CoLM2014）
-    // 与 8（CoLM2024，CoLM2014 外加按冠层结构算的雨容量），其余档位在非扩展构建里
-    // `CALL abort`（`MOD_LeafInterception.F90:614-617`）。这里照样拒绝。
-    let interception_scheme = integer(document, "DEF_Interception_scheme")?;
-    let colm2024_interception = match interception_scheme {
-        1 => false,
-        8 => true,
-        other => bail!(
-            "DEF_Interception_scheme = {other}: the kernel (main/, non-extended build) supports only \
-             schemes 1 (CoLM2014) and 8 (CoLM2024) and aborts on any other value"
-        ),
-    };
+    let raw_interception = integer(document, "DEF_Interception_scheme")?;
+    let interception_scheme = i32::try_from(raw_interception)
+        .ok()
+        .map(colm_core::InterceptionScheme::from_code)
+        .transpose()?
+        .with_context(|| format!("DEF_Interception_scheme = {raw_interception}: out of range"))?;
     // `DEF_Optimize_Baseflow` 不在这里：它不改物理参数，而是在主循环里逐年改写
     // `scale_baseflow`，由 `colm-rs` 装一个 `BaseflowOptimizer` 给运行时（`MOD_Opt_Baseflow`）。
     // `DEF_USE_Dynamic_Wetland`：湿地按土壤地面算地面湿度（`MOD_Thermal.F90:601-602`），VSF 下走土壤水分支
@@ -326,7 +320,7 @@ pub fn land_physics_parameters(
         ozone,
         vegetation_snow,
         split_soil_snow,
-        colm2024_interception,
+        interception_scheme,
         land_cover_scheme,
         root_fraction_scheme: ROOT_FRACTION_SCHEME,
         timestep_seconds,
