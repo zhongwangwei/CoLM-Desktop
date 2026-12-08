@@ -112,10 +112,12 @@ CONTAINS
       sag_gper,      &! non dimensional snow age [-]
       sag_lake        ! non dimensional snow age [-]
 
+   real(r8), intent(inout) :: &
+      alb  (2,2)      ! averaged albedo [-]
+
    real(r8), intent(out) :: &
       dfwsun,        &! change of fwsun
       extkd,         &! diffuse and scattered diffuse PAR extinction coefficient
-      alb  (2,2),    &! averaged albedo [-]
       ssun (2,2),    &! sunlit canopy absorption for solar radiation
       ssha (2,2),    &! shaded canopy absorption for solar radiation,
       sroof(2,2),    &! roof absorption for solar radiation,
@@ -169,25 +171,27 @@ CONTAINS
       snal1 = 0.65    ! long wave
 
 ! ----------------------------------------------------------------------
+      dfwsun       = 0.
+      extkd        = 0.718
+      ssun  (:,:)  = 0.
+      ssha  (:,:)  = 0.
+      sroof (:,:)  = 0.
+      swsun (:,:)  = 0.
+      swsha (:,:)  = 0.
+      sgimp (:,:)  = 0.
+      sgper (:,:)  = 0.
+      slake (:,:)  = 0.
+
+      IF (coszen <= -0.3) THEN
+         IF (all(alb > 0._r8 .and. alb < 1._r8 - 1.e-6_r8)) THEN
+            !print *, "coszen < 0, ipatch and coszen: ", ipatch, coszen
+            RETURN  !only do albedo when coszen > -0.3 or existing alb is invalid
+         ENDIF
+      ENDIF
+
 ! set default soil and vegetation albedos and solar absorption
       alb     (:,:) = 1. ! averaged
-      ssun    (:,:) = 0.
-      ssha    (:,:) = 0.
-      sroof   (:,:) = 0.
-      swsun   (:,:) = 0.
-      swsha   (:,:) = 0.
-      sgimp   (:,:) = 0.
-      sgper   (:,:) = 0.
       alblake (:,:) = 1.
-      slake   (:,:) = 0.
-
-      dfwsun = 0.
-      extkd  = 0.718
-
-      IF(coszen <= -0.3) THEN
-         !print *, "coszen < 0, ipatch and coszen: ", ipatch, coszen
-         RETURN  !only do albedo when coszen > -0.3
-      ENDIF
 
       czen = max(coszen, 0.01)
       albsno(:,:) = 0.    !set initial snow albedo
@@ -361,7 +365,7 @@ CONTAINS
          ssun(:,:) = 0.
       ENDIF
 
-      dfwsun = fwsun_ - fwsun
+      IF (coszen > -0.3) dfwsun = fwsun_ - fwsun
 
       alb(:,:) = (1.-flake)*alb(:,:) + flake*alblake(:,:)
 

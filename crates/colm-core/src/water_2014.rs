@@ -680,9 +680,8 @@ fn wetland_soil_step(
         } else {
             0.0
         };
-        // `rsubst`（调用方的 `rsub`）在湿地分支里从未赋值，保持 1D 通量初始化的 `spval`；
-        // `qlayer` 同理。history 的 `acc1d` 跳过 `spval`，两者都留填充值。
-        (runoff, runoff, crate::MISSING)
+        // `WATER_VSF` 湿地分支中 `rnof = rsur`, `rsubst = 0._r8`。
+        (runoff, runoff, 0.0)
     } else {
         for layer in 0..layers {
             if input.temperature_k[layer] > crate::FREEZING_K {
@@ -693,7 +692,7 @@ fn wetland_soil_step(
         }
         state.aquifer_water_mm = 4800.0;
         let runoff = water_input.max(0.0);
-        (runoff, 0.0, 0.0 - runoff)
+        (runoff, runoff, 0.0)
     };
     state.water_table_depth_m = 0.0;
     Ok(Water2014SoilOutput {

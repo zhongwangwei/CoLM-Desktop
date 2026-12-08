@@ -423,8 +423,6 @@ CONTAINS
        fsun,                     &! fraction of sunlit canopy
        hr,                       &! relative humidity
        htvp,                     &! latent heat of vapor of water (or sublimation) [j/kg]
-       olru,                     &! olrg excluding dwonwelling reflection [W/m2]
-       olrb,                     &! olrg assuming blackbody emission [W/m2]
        psit,                     &! negative potential of soil
        qg,                       &! ground specific humidity [kg/kg]
 ! 03/07/2020, yuan:
@@ -1497,10 +1495,22 @@ ENDIF
            + 4.*emg*stefnc*t_grnd_bef**3*tinc
 
 ! averaged bulk surface emissivity
-      olrb = stefnc*t_grnd_bef**3*(4.*tinc)
-      olru = ulrad + emg*olrb
-      olrb = ulrad + olrb
-      emis = olru / olrb
+      IF (patchtype==0 .and. (DEF_USE_PFT .or. DEF_USE_PC)) THEN
+         ps = patch_pft_s(ipatch)
+         pe = patch_pft_e(ipatch)
+         IF (pe >= ps .and. sum(pftfrac(ps:pe)) > 0._r8) THEN
+            emis = 1._r8 - (1._r8 - emg) * &
+               sum(min(max(thermk_p(ps:pe), 0._r8), 1._r8)**2 * pftfrac(ps:pe)) / sum(pftfrac(ps:pe))
+         ELSE
+            emis = emg
+         ENDIF
+      ELSE
+         IF (lai+sai > 1e-6) THEN
+            emis = 1._r8 - (1._r8 - emg) * min(max(thermk, 0._r8), 1._r8)**2
+         ELSE
+            emis = emg
+         ENDIF
+      ENDIF
 
 ! radiative temperature
       IF (olrg < 0) THEN

@@ -82,7 +82,7 @@ pub const LCT_ENERGY_VARIABLES: [&str; 8] = [
 /// 其余是 Monin-Obukhov 诊断。名字一一对应，不经过任何换算。
 ///
 /// **两个看起来很像的量刻意不在此列：**
-/// - `emis` 是**平均体积发射率**（`MOD_Thermal.F90:1360` 的 `emis = olru/olrb`），
+/// - `emis` 是**平均体积发射率**（`MOD_Thermal.F90` 的物理等效发射率 `1 - (1 - emg) * thermk^2`），
 ///   不是算例里那个固定的地表发射率；
 /// - `rss` 在方案 4 下被赋成 `1.`（LP92 的**电导标志**），其余方案才是阻力
 ///   （`MOD_Thermal.F90:618-628`）。同一个变量两种含义，条件映射得先核对
@@ -2358,8 +2358,7 @@ pub fn set_lct_energy_fluxes(
 ///
 /// ```fortran
 /// olrg   = ulrad + 4.*emg*stefnc*t_grnd_bef**3*tinc
-/// olrb   = stefnc*t_grnd_bef**3*(4.*tinc)
-/// emis   = (ulrad + emg*olrb) / (ulrad + olrb)
+/// emis   = 1. - (1. - emg) * thermk**2   (bounded in [emg, 1], = emg for bare ground)
 /// trad   = (olrg/stefnc)**0.25
 /// fgrnd  = sabg + dlrad*emg - emg*stefnc*t_grnd_bef**4            &
 ///          - emg*stefnc*t_grnd_bef**3*(4.*tinc) - (fseng+fevpg*htvp) &

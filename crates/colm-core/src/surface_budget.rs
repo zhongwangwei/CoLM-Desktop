@@ -4,7 +4,7 @@
 //! 然后**两个消费者**读它：history 写出（`MOD_Hist.F90` 的 `a_*`）与重启写出
 //! （`MOD_Vars_TimeVariables` 的 `trad`/`emis`）。本仓库原先把它放在
 //! `colm-runtime/history.rs` 里，于是重启写回拿不到 —— 实测重启里 `trad`/`emis`
-//! 一直是入参那份（283.0 / 1.0），而上游同时刻是 254.261338 / 1.000315。
+//! 一直是入参那份（283.0 / 1.0）。
 //!
 //! 放在 `colm-core` 是因为它只依赖内核输出，且**必须**只有一份实现：分成两份
 //! 就会出现"同一份文件里的 `f_zerr` 与 `f_olrg` 互相矛盾"这种只在拼错时才暴露的坑。
@@ -71,9 +71,6 @@ pub fn surface_budget(energy: &StandardLctEnergyOutput) -> Result<SurfaceBudget>
 
     let emissivity = energy.ground_emissivity;
     let upward_longwave = energy.leaf.upward_longwave_w_m2;
-    let blackbody_change = STEFAN_BOLTZMANN_W_M2_K4
-        * previous_surface_temperature_k.powi(3)
-        * (4.0 * temperature_change_k);
     // `olrg = ulrad + 4.*emg*stefnc*t_grnd_bef**3*tinc`（`…Thermal…_Extended.F90:1364`）。
     // dump（`th_ext.opt`）显示内核把它收成
     // `_1813=emg*4; _1814=_1813*stefnc; _1816=_1814*t**3; olrg=FMA(_1816,tinc,ulrad)` ——
@@ -82,8 +79,14 @@ pub fn surface_budget(energy: &StandardLctEnergyOutput) -> Result<SurfaceBudget>
         emissivity * 4.0 * STEFAN_BOLTZMANN_W_M2_K4 * previous_surface_temperature_k.powi(3);
     let outgoing_longwave =
         outgoing_longwave_coefficient.contract(temperature_change_k, upward_longwave);
-    let bulk_emissivity = emissivity.contract(blackbody_change, upward_longwave)
-        / (upward_longwave + blackbody_change);
+    // Physical bulk emissivity `1 - (1 - emg) * thermk^2` bounded in `[emg, 1]`,
+    // matching `MOD_Thermal.F90` and avoiding `emis > 1` on surface cooling.
+    let effective_thermal_gap_sq = energy.effective_thermal_gap_sq.clamp(0.0, 1.0);
+    let bulk_emissivity = if effective_thermal_gap_sq >= 1.0 {
+        emissivity
+    } else {
+        1.0 - (1.0 - emissivity) * effective_thermal_gap_sq
+    };
     let radiative_temperature_k = (outgoing_longwave / STEFAN_BOLTZMANN_W_M2_K4).lpow(0.25);
 
     // 上游的 `htvp`（`MOD_Thermal.F90:539-540`）由内核按**表层是否纯冰**定好，

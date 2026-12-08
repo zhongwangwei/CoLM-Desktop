@@ -244,6 +244,9 @@ pub struct StandardLctEnergyOutput {
     /// 会把 0.97 算成 0.96 —— AT-Neu 第 46 步实测 `f_fgrnd` 差 0.034 W/m²、
     /// `f_olrg` 差 0.017 W/m²，而 `t_grnd` 逐位相同（求解用的是对的那个）。
     pub ground_emissivity: f64,
+    /// Effective squared thermal gap fraction `thermk^2` in `0..=1` used to
+    /// compute physical bulk surface emissivity `1 - (1 - emg) * effective_thermal_gap_sq`.
+    pub effective_thermal_gap_sq: f64,
     /// Runtime-derived lower humidity boundary for a non-split surface.
     /// Split soil/snow still has separate soil and snow boundaries.
     pub ground_humidity: Option<GroundHumidityState>,
@@ -685,6 +688,40 @@ fn finish_energy_step(
     let total_evaporation_kg_m2_s =
         leaf.leaf_evaporation_kg_m2_s + corrected_ground_evaporation_kg_m2_s;
 
+    let effective_thermal_gap_sq = if input.solar.patch_type == 0 {
+        if let Some(pft) = state.pft.as_ref() {
+            let total_frac: f64 = pft.parameters.iter().map(|p| p.fraction).sum();
+            if total_frac > 0.0 {
+                let weighted_sq: f64 = pft
+                    .parameters
+                    .iter()
+                    .zip(pft.columns.iter())
+                    .map(|(param, col)| {
+                        let t = col.thermal_gap_fraction.clamp(0.0, 1.0);
+                        t * t * param.fraction
+                    })
+                    .sum();
+                (weighted_sq / total_frac).clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        } else if input.leaf_temperature.leaf_area_index + input.leaf_temperature.stem_area_index
+            > 1.0e-6
+        {
+            let t = state.radiation.thermal_gap_fraction.clamp(0.0, 1.0);
+            t * t
+        } else {
+            1.0
+        }
+    } else if input.leaf_temperature.leaf_area_index + input.leaf_temperature.stem_area_index
+        > 1.0e-6
+    {
+        let t = state.radiation.thermal_gap_fraction.clamp(0.0, 1.0);
+        t * t
+    } else {
+        1.0
+    };
+
     Ok(StandardLctEnergyOutput {
         river_lake_flow_build: input.river_lake_flow_build,
         precipitation,
@@ -694,6 +731,7 @@ fn finish_energy_step(
         surface_temperature_k,
         surface_temperature_k_before: ground_temperature_k,
         ground_emissivity: input.ground_temperature.ground_emissivity,
+        effective_thermal_gap_sq,
         split_surface: input
             .ground_temperature
             .use_split_soil_snow

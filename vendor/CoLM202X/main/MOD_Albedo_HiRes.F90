@@ -174,19 +174,20 @@ CONTAINS
         mss_dst3     ( maxsnl+1:0 ), &! mass of dust species 3 in snow  (col,lyr) [kg]
         mss_dst4     ( maxsnl+1:0 )   ! mass of dust species 4 in snow  (col,lyr) [kg]
 
-   real(r8), intent(inout) :: sag     ! non dimensional snow age [-]
+   real(r8), intent(inout) :: &
+        sag,              &! non dimensional snow age [-]
+        alb(2,2),         &! averaged albedo [-]
+        alb_hires(211,2), &! high resolution albedo, (wavelength, dir/dif)
+        thermk             ! canopy gap fraction for tir radiation
 
    real(r8), intent(out) :: &
-        alb(2,2),      &! averaged albedo [-]
         ssun(2,2),     &! sunlit canopy absorption for solar radiation
         ssha(2,2),     &! shaded canopy absorption for solar radiation,
                         ! normalized by the incident flux
-        thermk,        &! canopy gap fraction for tir radiation
         extkb,         &! (k, g(mu)/mu) direct solar extinction coefficient
         extkd           ! diffuse and scattered diffuse PAR extinction coefficient
 
    real(r8), intent(out) :: &
-        alb_hires        (211, 2) ,&! high resolution albedo, (wavelength, dir/dif)
         reflectance_out  (211, 0:15) ,&!
         transmittance_out(211, 0:15)
 
@@ -309,72 +310,19 @@ CONTAINS
       snal1 = 0.65         !near infrared
 
 ! ----------------------------------------------------------------------
-! set default soil and vegetation albedos and solar absorption
-      alb (:,:) = 1.       !averaged
-      albg(:,:) = 1.       !ground
-      albv(:,:) = 1.       !vegetation
-      ssun(:,:) = 0.       !sunlit leaf absorption
-      ssha(:,:) = 0.       !shaded leaf absorption
-
-      alb_hires (:,:)   = 1.   ! high resolution albedo
-      albg_hires(:,:)   = 1.   ! high resolution ground albedo
-      albv_hires(:,:)   = 1.   ! high resolution vegetation albedo
-      ssun_hires (:,:)  = 0.
-      ssha_hires (:,:)  = 0.
-
-      ! albsoi_hires    (:,:) = 1.
-
-      tran(:,1) = 0.       !incident direct  radiation diffuse transmittance
-      tran(:,2) = 1.       !incident diffuse radiation diffuse transmittance
-      tran(:,3) = 1.       !incident direct  radiation direct  transmittance
-
-      tran_hires(:,1) = 0.   !incident direct  radiation diffuse transmittance
-      tran_hires(:,2) = 1.   !incident diffuse radiation diffuse transmittance
-      tran_hires(:,3) = 1.   !incident direct  radiation direct  transmittance
-
-      reflectance_out  (:,:) = -999.
-      transmittance_out(:,:) = -999.
-
       ! 07/06/2023, yuan: use the values of previous timestep.
       ! for nighttime longwave calculations.
       !thermk   = 1.e-3
       IF (lai+sai <= 1.e-6) THEN
          thermk = 1.
       ENDIF
-      extkb     = 1.
-      extkd     = 0.718
-
-      albsno    (:,:) = 1. !set initial snow albedo
-      albsno_pur(:,:) = 1. !set initial pure snow albedo
-      albsno_bc (:,:) = 1. !set initial BC   snow albedo
-      albsno_oc (:,:) = 1. !set initial OC   snow albedo
-      albsno_dst(:,:) = 1. !set initial dust snow albedo
-
-      alb_sno_hires   (:,:) = 1.! high resolution albedo, (wavelength, dir/dif)
-      albsno_pur_5band(:,:) = 1.
-      albsno_bc_5band (:,:) = 1.
-      albsno_oc_5band (:,:) = 1.
-      albsno_dst_5band(:,:) = 1.
-
-      ! soil and snow absorption
-      ssoi      (:,:) = 0. !set initial soil absorption
-      ssno      (:,:) = 0. !set initial snow absorption
-      ssno_lyr(:,:,:) = 0. !set initial snow layer absorption
-
 IF (patchtype == 0) THEN
 IF (DEF_USE_PFT .or. DEF_USE_PC) THEN
       ps = patch_pft_s(ipatch)
       pe = patch_pft_e(ipatch)
-      ssun_p(:,:,ps:pe) = 0.
-      ssha_p(:,:,ps:pe) = 0.
-
-      ssun_hires_p(:,:,ps:pe) = 0.
-      ssha_hires_p(:,:,ps:pe) = 0.
       ! 07/06/2023, yuan: use the values of previous timestep.
       !thermk_p(ps:pe)   = 1.e-3
       WHERE (lai_p(ps:pe)+sai_p(ps:pe) <= 1.e-6) thermk_p(ps:pe) = 1.
-      extkb_p(ps:pe)    = 1.
-      extkd_p(ps:pe)    = 0.718
 ENDIF
 ENDIF
 
@@ -413,9 +361,70 @@ END IF
 ! ----------------------------------------------------------------------
 
       lsai = lai + sai
-      IF(coszen <= -0.3) THEN
-         RETURN  !only DO albedo when coszen > -0.3
+      ssun(:,:)            = 0.       !sunlit leaf absorption
+      ssha(:,:)            = 0.       !shaded leaf absorption
+      reflectance_out(:,:)   = -999.
+      transmittance_out(:,:) = -999.
+      extkb                = 1.
+      extkd                = 0.718
+      ! soil and snow absorption
+      ssoi(:,:)            = 0.       !set initial soil absorption
+      ssno(:,:)            = 0.       !set initial snow absorption
+      ssno_lyr(:,:,:)      = 0.       !set initial snow layer absorption
+
+IF (patchtype == 0) THEN
+IF (DEF_USE_PFT .or. DEF_USE_PC) THEN
+      ps = patch_pft_s(ipatch)
+      pe = patch_pft_e(ipatch)
+      ssun_p(:,:,ps:pe) = 0.
+      ssha_p(:,:,ps:pe) = 0.
+
+      ssun_hires_p(:,:,ps:pe) = 0.
+      ssha_hires_p(:,:,ps:pe) = 0.
+      extkb_p(ps:pe)    = 1.
+      extkd_p(ps:pe)    = 0.718
+ENDIF
+ENDIF
+
+      IF (coszen <= -0.3) THEN
+         IF (all(alb > 0._r8 .and. alb < 1._r8 - 1.e-6_r8) .and. &
+             all(alb_hires > 0._r8 .and. alb_hires < 1._r8 - 1.e-6_r8)) THEN
+            RETURN  !only DO albedo when coszen > -0.3 or existing alb is invalid
+         ENDIF
       ENDIF
+
+! set default soil and vegetation albedos and solar absorption
+      alb (:,:) = 1.       !averaged
+      albg(:,:) = 1.       !ground
+      albv(:,:) = 1.       !vegetation
+
+      alb_hires (:,:)   = 1.   ! high resolution albedo
+      albg_hires(:,:)   = 1.   ! high resolution ground albedo
+      albv_hires(:,:)   = 1.   ! high resolution vegetation albedo
+      ssun_hires (:,:)  = 0.
+      ssha_hires (:,:)  = 0.
+
+      ! albsoi_hires    (:,:) = 1.
+
+      tran(:,1) = 0.       !incident direct  radiation diffuse transmittance
+      tran(:,2) = 1.       !incident diffuse radiation diffuse transmittance
+      tran(:,3) = 1.       !incident direct  radiation direct  transmittance
+
+      tran_hires(:,1) = 0.   !incident direct  radiation diffuse transmittance
+      tran_hires(:,2) = 1.   !incident diffuse radiation diffuse transmittance
+      tran_hires(:,3) = 1.   !incident direct  radiation direct  transmittance
+
+      albsno    (:,:) = 1. !set initial snow albedo
+      albsno_pur(:,:) = 1. !set initial pure snow albedo
+      albsno_bc (:,:) = 1. !set initial BC   snow albedo
+      albsno_oc (:,:) = 1. !set initial OC   snow albedo
+      albsno_dst(:,:) = 1. !set initial dust snow albedo
+
+      alb_sno_hires   (:,:) = 1.! high resolution albedo, (wavelength, dir/dif)
+      albsno_pur_5band(:,:) = 1.
+      albsno_bc_5band (:,:) = 1.
+      albsno_oc_5band (:,:) = 1.
+      albsno_dst_5band(:,:) = 1.
 
       czen = max(coszen, 0.001)
 

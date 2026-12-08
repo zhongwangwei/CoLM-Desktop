@@ -46,7 +46,7 @@ MODULE MOD_UserSpecifiedForcing
 
    logical  :: solarin_all_band      ! whether solar radiation in all bands is available
 
-   character(len=256) :: HEIGHT_mode ! observation height mode
+   character(len=256) :: HEIGHT_mode = 'absolute' ! observation height mode
    real(r8) :: HEIGHT_V              ! observation height of wind speed
    real(r8) :: HEIGHT_T              ! observation height of air temperature
    real(r8) :: HEIGHT_Q              ! observation height of specific humidity

@@ -1091,3 +1091,111 @@ fn snow_soil_step_applies_satellite_emissivity_only_without_snow() {
     .unwrap();
     assert_eq!(snow_out.energy.ground_emissivity, 0.97);
 }
+
+#[test]
+fn surface_budget_bulk_emissivity_stays_bounded_under_surface_cooling() {
+    let forcing = prepare_runtime_forcing(RuntimeForcingInput {
+        air_temperature_k: 240.0,
+        specific_humidity: 0.001,
+        surface_pressure_pa: 101_325.0,
+        precipitation_kg_m2_s: 0.0,
+        eastward_wind_m_s: 2.5,
+        northward_or_scalar_wind_m_s: 1.0,
+        wind_is_vector: true,
+        downward_shortwave_w_m2: 0.0,
+        downward_longwave_w_m2: 120.0,
+        calendar_day: 180.5,
+        longitude_radians: 0.0,
+        latitude_radians: 0.5,
+        grid_longitude_radians: 0.5,
+        grid_latitude_radians: 0.5,
+        boundary_layer_height_m: None,
+    })
+    .unwrap();
+    let snow_water = SnowWaterInput {
+        time_step_seconds: 1800.0,
+        irreducible_saturation: 0.03,
+        impermeable_porosity: 0.05,
+        rainfall_kg_m2_s: 0.0,
+        evaporation_kg_m2_s: 0.0,
+        dew_kg_m2_s: 0.0,
+        sublimation_kg_m2_s: 0.0,
+        frost_kg_m2_s: 0.0,
+    };
+    let make_state = |energy| StandardLctSnowSoilState {
+        irrigation: None,
+        energy,
+        snow: RuntimeSnowColumn::empty(),
+        soil_temperature_k: vec![289.0, 289.0],
+        soil_water: Water2014SoilState {
+            liquid_water_kg_m2: vec![20.0, 80.0],
+            ice_water_kg_m2: vec![0.0, 0.0],
+            water_table_depth_m: 1.0,
+            aquifer_water_mm: 100.0,
+            surface_water_mm: 0.0,
+            wetland_water_mm: 0.0,
+            matric_potential_mm: vec![-10_000.0; 2],
+            hydraulic_conductivity_mm_s: vec![0.0; 2],
+        },
+        lake: None,
+        urban: None,
+        bgc: None,
+        snicar: None,
+        material: None,
+    };
+
+    let mut bare_energy_in = input(forcing);
+    bare_energy_in.ground_temperature.ground_emissivity = 0.96;
+    bare_energy_in.leaf_temperature.ground_emissivity = 0.96;
+    bare_energy_in.leaf_temperature.leaf_area_index = 0.0;
+    bare_energy_in.leaf_temperature.stem_area_index = 0.0;
+    bare_energy_in.solar.leaf_area_index = 0.0;
+    bare_energy_in.solar.stem_area_index = 0.0;
+    bare_energy_in.interception.leaf_area_index = 0.0;
+    bare_energy_in.interception.stem_area_index = 0.0;
+    let mut bare_energy_state = energy_state(forcing);
+    bare_energy_state.radiation.thermal_gap_fraction = 1.0;
+    let mut bare_state = make_state(bare_energy_state);
+    let bare_out = standard_lct_snow_soil_step(
+        StandardLctSnowSoilInput {
+            energy: bare_energy_in,
+            snow_water,
+            soil_water: water_input(),
+            snicar: None,
+            material: None,
+            satellite_emissivity: None,
+        },
+        &mut bare_state,
+    )
+    .unwrap();
+    assert!(bare_out.energy.surface_temperature_k < bare_out.energy.surface_temperature_k_before);
+    let bare_budget = crate::surface_budget(&bare_out.energy).unwrap();
+    assert_eq!(
+        bare_budget.bulk_emissivity,
+        bare_out.energy.ground_emissivity
+    );
+
+    let mut veg_energy_in = input(forcing);
+    veg_energy_in.ground_temperature.ground_emissivity = 0.96;
+    veg_energy_in.leaf_temperature.ground_emissivity = 0.96;
+    let mut veg_energy_state = energy_state(forcing);
+    veg_energy_state.radiation.thermal_gap_fraction = 0.4;
+    let mut veg_state = make_state(veg_energy_state);
+    let veg_out = standard_lct_snow_soil_step(
+        StandardLctSnowSoilInput {
+            energy: veg_energy_in,
+            snow_water,
+            soil_water: water_input(),
+            snicar: None,
+            material: None,
+            satellite_emissivity: None,
+        },
+        &mut veg_state,
+    )
+    .unwrap();
+    let veg_budget = crate::surface_budget(&veg_out.energy).unwrap();
+    let emg = veg_out.energy.ground_emissivity;
+    let expected = 1.0 - (1.0 - emg) * veg_out.energy.effective_thermal_gap_sq;
+    assert!((veg_budget.bulk_emissivity - expected).abs() < 1.0e-12);
+    assert!((emg..=1.0).contains(&veg_budget.bulk_emissivity));
+}

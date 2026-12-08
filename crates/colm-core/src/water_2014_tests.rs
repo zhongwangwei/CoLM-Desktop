@@ -118,7 +118,7 @@ fn water_2014_soil_refuses_non_soil_branches() {
 }
 
 /// 非 VSF 湿地（`WATER_2014` 第 [6] 节）：融化层整层充满液水、冰清零，
-/// `rsur = max(0, gwat)`、`rnof = 0`、`rsub = rnof - rsur`，`wa = 4800`、`zwt = 0`。
+/// `rsur = max(0, gwat)`、`rnof = rsur`、`rsub = 0`，`wa = 4800`、`zwt = 0`。
 #[test]
 fn a_static_wetland_without_vsf_fills_thawed_layers() {
     let mut input = input();
@@ -129,8 +129,8 @@ fn a_static_wetland_without_vsf_fills_thawed_layers() {
     let water_input = input.fluxes.ground_rain_kg_m2_s + input.fluxes.snowmelt_kg_m2_s
         - input.fluxes.ground_evaporation_kg_m2_s;
     assert_eq!(output.surface_runoff_mm_s, water_input.max(0.0));
-    assert_eq!(output.total_runoff_mm_s, 0.0);
-    assert_eq!(output.subsurface_runoff_mm_s, -output.surface_runoff_mm_s);
+    assert_eq!(output.total_runoff_mm_s, output.surface_runoff_mm_s);
+    assert_eq!(output.subsurface_runoff_mm_s, 0.0);
     assert_eq!(state.aquifer_water_mm, 4800.0);
     assert_eq!(state.water_table_depth_m, 0.0);
     for layer in 0..3 {
@@ -514,4 +514,20 @@ fn vsf_topmodel_method_two_uses_the_gamma_saturated_fraction() {
     let exponential = vsf(TopmodelMethod::Exponential);
     assert_ne!(gamma.saturated_fraction, exponential.saturated_fraction);
     assert_ne!(gamma.total_runoff_mm_s, exponential.total_runoff_mm_s);
+}
+
+#[test]
+fn a_static_wetland_with_vsf_sets_zero_subsurface_runoff() {
+    let mut input = input();
+    input.patch_type = 2;
+    input.variably_saturated = true;
+    input.hydraulic_model = &[
+        SoilHydraulicModel::Campbell { bsw: 4.0 },
+        SoilHydraulicModel::Campbell { bsw: 4.0 },
+        SoilHydraulicModel::Campbell { bsw: 4.0 },
+    ];
+    let mut state = state();
+    let output = water_2014_soil_step(input, &mut state).unwrap();
+    assert_eq!(output.total_runoff_mm_s, output.surface_runoff_mm_s);
+    assert_eq!(output.subsurface_runoff_mm_s, 0.0);
 }
