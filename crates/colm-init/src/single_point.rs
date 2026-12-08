@@ -1842,6 +1842,7 @@ fn write_single_point_urban_cold_time_restarts(
         wet_snow_fraction: 0.0,
         vegetation_snow: run.vegetation_snow,
         cosine_zenith: cosine_zenith.max(0.01),
+        previous_albedo: None,
         previous_sunlit_wall_fraction: 0.5,
         lake_temperature_k: 285.0,
         roof_snow_fraction: 0.0,

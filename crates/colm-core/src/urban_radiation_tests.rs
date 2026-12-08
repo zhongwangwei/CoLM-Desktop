@@ -59,13 +59,38 @@ fn au_preston_cold_start_matches_fortran_urban_shortwave() {
 }
 
 #[test]
-fn night_keeps_the_fortran_initialized_shortwave_state() {
+fn night_retains_valid_previous_albedo_and_zeros_absorptions() {
+    let previous = [[0.13, 0.14], [0.18, 0.20]];
     let mut input = au_preston_input();
     input.cosine_zenith = -0.31;
+    input.previous_albedo = Some(previous);
     let state = cold_start_urban_radiation(input).unwrap();
-    assert_eq!(state.albedo, [[1.0; 2]; 2]);
+    assert_eq!(state.albedo, previous);
     assert_eq!(state.roof_absorption, [[0.0; 2]; 2]);
+    assert_eq!(state.sunlit_tree_absorption, [[0.0; 2]; 2]);
     assert_eq!(state.change_in_sunlit_wall_fraction, 0.0);
+    assert_eq!(state.diffuse_extinction, 0.718);
+}
+
+#[test]
+fn night_recomputes_missing_or_invalid_albedo_without_updating_dfwsun() {
+    let mut reference_input = au_preston_input();
+    reference_input.cosine_zenith = 0.01;
+    let reference = cold_start_urban_radiation(reference_input).unwrap();
+
+    for previous_albedo in [None, Some([[1.0; 2]; 2]), Some([[0.0; 2]; 2])] {
+        let mut input = au_preston_input();
+        input.cosine_zenith = -0.31;
+        input.previous_albedo = previous_albedo;
+        let state = cold_start_urban_radiation(input).unwrap();
+        close_matrix(state.albedo, reference.albedo);
+        assert!(state
+            .albedo
+            .into_iter()
+            .flatten()
+            .all(|v| v > 0.0 && v < 1.0 - 1.0e-6));
+        assert_eq!(state.change_in_sunlit_wall_fraction, 0.0);
+    }
 }
 
 fn au_preston_input() -> UrbanRadiationInput {
@@ -94,6 +119,7 @@ fn au_preston_input() -> UrbanRadiationInput {
         wet_snow_fraction: 0.0,
         vegetation_snow: true,
         cosine_zenith: 0.776103747929124,
+        previous_albedo: None,
         previous_sunlit_wall_fraction: 0.5,
         lake_temperature_k: 283.0,
         roof_snow_fraction: 0.0,

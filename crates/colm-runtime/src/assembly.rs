@@ -3032,12 +3032,13 @@ impl StandardLctRestartTemplate {
     }
 
     /// 被强迫缺测遮蔽的 patch（`forcmask_pch = .false.`）的续跑替换项：`CoLMDRIVER` 整步跳过它，
-    /// 只有 `LAI_readin` 照常改 `tlai`/`tsai`，其余变量都是起跑重启里的原值（不替换即保持）。
+    /// 只有 `LAI_readin` 照常改 `tlai`/`tsai`，其余变量都是起跑重启里的原值（不替换即保持）；
+    /// 若旧重启携带了超界或非有限的 `emis`，同时将其清洗回 `[0, 1]`（或 `MISSING`）。
     pub fn masked_overrides(
         &self,
         state: &StandardLctSnowSoilState,
     ) -> Result<Vec<RestartOverride>> {
-        let mut overrides = Vec::with_capacity(2);
+        let mut overrides = Vec::with_capacity(3);
         for (name, source, value) in [
             (
                 "tlai",
@@ -3054,6 +3055,19 @@ impl StandardLctRestartTemplate {
                 name,
                 replaced(source, OWN, name, value)?,
             ));
+        }
+        if let Some(raw_emis) = self.restart_diagnostic("emis") {
+            if raw_emis != colm_core::MISSING
+                && (!raw_emis.is_finite() || !(0.0..=1.0).contains(&raw_emis))
+            {
+                if let Some(override_) = self.surface_diagnostics.splice(
+                    "emis",
+                    OWN,
+                    sanitize_restart_emissivity(raw_emis),
+                )? {
+                    overrides.push(override_);
+                }
+            }
         }
         Ok(overrides)
     }
@@ -3166,6 +3180,16 @@ impl StandardLctRestartTemplate {
     /// 时间重启里雪段的槽位数（`soilsnow - soil`），与编译期的 `maxsnl` 一致。
     pub fn snow_slots(&self) -> usize {
         SNOW_SLOTS
+    }
+}
+
+/// Clamps finite non-missing legacy restart emissivity into `[0, 1]`,
+/// preserving `MISSING` (`spval`) and in-range `[0, 1]` values bit-for-bit.
+pub(crate) fn sanitize_restart_emissivity(value: f64) -> f64 {
+    if !value.is_finite() || value == colm_core::MISSING {
+        colm_core::MISSING
+    } else {
+        value.clamp(0.0, 1.0)
     }
 }
 

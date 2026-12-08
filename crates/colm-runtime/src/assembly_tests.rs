@@ -1366,3 +1366,89 @@ fn urban_local_soil_resistance_does_not_overwrite_the_host_restart_diagnostic() 
         Some(colm_core::MISSING)
     );
 }
+
+#[test]
+fn sanitize_restart_emissivity_clamps_dirty_values_and_preserves_missing() {
+    assert_eq!(sanitize_restart_emissivity(0.97), 0.97);
+    assert_eq!(sanitize_restart_emissivity(1.000_315), 1.0);
+    assert_eq!(sanitize_restart_emissivity(-0.05), 0.0);
+    assert_eq!(
+        sanitize_restart_emissivity(colm_core::MISSING),
+        colm_core::MISSING
+    );
+    assert_eq!(sanitize_restart_emissivity(f64::NAN), colm_core::MISSING);
+}
+
+#[test]
+fn masked_overrides_sanitize_dirty_emis_only_when_out_of_bounds() {
+    let root = temp_dir("masked-emis-overrides");
+    let fixture = SyntheticRestart::write(root.join("restart")).unwrap();
+    let patched_time_path = root.join("restart/patched_time.nc");
+    colm_init::RestartFile::open(&fixture.time.block)
+        .unwrap()
+        .write_with(
+            &patched_time_path,
+            &[colm_init::RestartOverride::new(
+                "emis",
+                vec![0.97, 1.000_315],
+            )],
+        )
+        .unwrap();
+
+    // Patch 0 has valid emis = 0.97 -> no emis override emitted.
+    let clean_template = assemble_standard_lct_template(
+        &RestartStateFiles {
+            constant: fixture.constant.block.clone(),
+            time: patched_time_path.clone(),
+        },
+        0,
+        physics(1800.0),
+    )
+    .unwrap();
+    let clean_state = clean_template.snow_state();
+    let clean_overrides = clean_template.masked_overrides(&clean_state).unwrap();
+    assert!(clean_overrides.iter().all(|entry| entry.name != "emis"));
+
+    // Patch 1 has dirty emis = 1.000315 -> sanitized to 1.0 in its own patch override.
+    let dirty_template = assemble_standard_lct_template(
+        &RestartStateFiles {
+            constant: fixture.constant.block.clone(),
+            time: patched_time_path.clone(),
+        },
+        1,
+        physics(1800.0),
+    )
+    .unwrap();
+    let dirty_state = dirty_template.snow_state();
+    let dirty_overrides = dirty_template.masked_overrides(&dirty_state).unwrap();
+    let emis_override = dirty_overrides
+        .iter()
+        .find(|entry| entry.name == "emis")
+        .expect("dirty emis should produce a sanitized override");
+    assert_eq!(emis_override.values, vec![1.0]);
+
+    // Merging patch 0 (clean) and patch 1 (dirty) preserves 0.97 for patch 0 and writes 1.0 for patch 1.
+    let source = colm_init::RestartFile::open(&patched_time_path).unwrap();
+    let slots = [
+        crate::multi_patch::PatchSlot {
+            patch: 0,
+            pfts: 0..0,
+        },
+        crate::multi_patch::PatchSlot {
+            patch: 1,
+            pfts: 0..0,
+        },
+    ];
+    let merged = crate::multi_patch::merge_overrides(
+        &source,
+        &slots,
+        vec![clean_overrides, dirty_overrides],
+    )
+    .unwrap();
+    let merged_emis = merged
+        .iter()
+        .find(|entry| entry.name == "emis")
+        .expect("merged overrides should include sanitized emis");
+    assert!((merged_emis.values[0] - 0.97).abs() < 1.0e-6);
+    assert_eq!(merged_emis.values[1], 1.0);
+}

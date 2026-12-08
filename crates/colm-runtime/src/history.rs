@@ -3327,7 +3327,7 @@ impl HistorySession {
             restart("tref")?,
             restart("qref")?,
             restart("z0m")?,
-            restart("emis")?,
+            crate::assembly::sanitize_restart_emissivity(restart("emis")?),
             restart("coszen")?,
         );
         let ground = state.surface_temperature_k();

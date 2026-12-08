@@ -906,6 +906,7 @@ pub fn urban_step(
         wet_snow_fraction: tree.fwet_snow,
         vegetation_snow: leaf.options.vegetation_snow,
         cosine_zenith: clock.surface_cosine_zenith,
+        previous_albedo: Some(urban.radiation.albedo),
         previous_sunlit_wall_fraction: urban.radiation.sunlit_wall_fraction,
         lake_temperature_k: tlake,
         roof_snow_fraction: urban.roof.snow.ground_snow_fraction,

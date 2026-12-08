@@ -1360,6 +1360,105 @@ fn a_masked_patch_accumulates_states_and_restart_diagnostics_only() {
 }
 
 #[test]
+fn a_masked_patch_sanitizes_out_of_bounds_restart_emissivity() {
+    let root = temp_dir("masked-emis");
+    let fixture = SyntheticRestart::write_with_snow(
+        root.join("restart"),
+        SyntheticSnow {
+            depth_m: 0.15,
+            water_equivalent_kg_m2: 45.0,
+            ground_snow_fraction: 1.0,
+            temperature_k: 268.0,
+        },
+    )
+    .unwrap();
+    let dirty_time_path = root.join("restart/dirty_time.nc");
+    colm_init::RestartFile::open(&fixture.time.block)
+        .unwrap()
+        .write_with(
+            &dirty_time_path,
+            &[colm_init::RestartOverride::new(
+                "emis",
+                vec![colm_core::MISSING, 1.000_315],
+            )],
+        )
+        .unwrap();
+    let end = colm_core::CalendarTime {
+        year: 2008,
+        julian_day: 1,
+        seconds: 1800,
+    };
+    let window = SimulationWindow {
+        start_year: 2008,
+        start_julian_day: 1,
+        start_seconds: 0,
+        end_year: 2008,
+        end_julian_day: 1,
+        end_seconds: 3_600,
+        timestep_seconds: 1800,
+    };
+
+    // Patch 1 holds dirty emis > 1 -> clamped to 1.0 in accumulator.
+    let template_dirty = assemble_standard_lct_snow_template(
+        &RestartStateFiles {
+            constant: fixture.constant.block.clone(),
+            time: dirty_time_path.clone(),
+        },
+        1,
+        physics(),
+    )
+    .unwrap();
+    let state_dirty = template_dirty.snow_state();
+    let mut session_dirty = HistorySession::new(
+        dimensions(),
+        site(),
+        window,
+        HistoryFrequency::Daily,
+        HistoryGrouping::Month,
+        root.join("out-dirty"),
+        "masked-dirty",
+    )
+    .unwrap();
+    session_dirty
+        .push_masked(end, &template_dirty, &state_dirty)
+        .unwrap();
+    let windows_dirty = session_dirty.window_handle();
+    let windows_dirty = windows_dirty.lock().unwrap();
+    assert_eq!(
+        windows_dirty[0].sums.get("emis"),
+        Some(&crate::history_sidecar::WindowValue::Scalar(1.0))
+    );
+
+    // Patch 0 holds MISSING -> preserved as MISSING and skipped from sums.
+    let template_missing = assemble_standard_lct_snow_template(
+        &RestartStateFiles {
+            constant: fixture.constant.block.clone(),
+            time: dirty_time_path,
+        },
+        0,
+        physics(),
+    )
+    .unwrap();
+    let state_missing = template_missing.snow_state();
+    let mut session_missing = HistorySession::new(
+        dimensions(),
+        site(),
+        window,
+        HistoryFrequency::Daily,
+        HistoryGrouping::Month,
+        root.join("out-missing"),
+        "masked-missing",
+    )
+    .unwrap();
+    session_missing
+        .push_masked(end, &template_missing, &state_missing)
+        .unwrap();
+    let windows_missing = session_missing.window_handle();
+    let windows_missing = windows_missing.lock().unwrap();
+    assert!(!windows_missing[0].sums.contains_key("emis"));
+}
+
+#[test]
 fn history_accumulators_round_trip_through_bytes() {
     let mut accumulator = HistoryAccumulator::default();
     // 标量、分层、只进旁车的过滤量都覆盖到；两次累加让 count = 2。
