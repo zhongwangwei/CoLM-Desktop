@@ -574,7 +574,11 @@ CONTAINS
              any(.not. ieee_is_finite(mt_forc_vapor_value))) &
             CALL CoLM_stop('non-finite material forcing cache at restart write')
       ENDIF
+#ifdef FLAT_SPMD
+      IF (p_iam_glb == p_root) THEN
+#else
       IF (p_is_io) THEN
+#endif
          DO iblkgrp = 1, landpatch%nblkgrp
             iblk = landpatch%xblkgrp(iblkgrp)
             jblk = landpatch%yblkgrp(iblkgrp)
@@ -585,7 +589,11 @@ CONTAINS
       ENDIF
       IF (n_mt_forc_vars <= 0) RETURN
       CALL material_forcing_identity(identity)
+#ifdef FLAT_SPMD
+      IF (p_iam_glb == p_root) THEN
+#else
       IF (p_is_io) THEN
+#endif
          DO iblkgrp = 1, landpatch%nblkgrp
             iblk = landpatch%xblkgrp(iblkgrp)
             jblk = landpatch%yblkgrp(iblkgrp)
@@ -610,7 +618,7 @@ CONTAINS
    ! A hydrology-only cold start has no previous cache and keeps the defaults.
    SUBROUTINE mt_forcing_read_restart (file_restart, loaded_restart)
 #ifdef USEMPI
-      USE MOD_SPMD_Task, only: p_comm_glb, p_err, MPI_IN_PLACE, MPI_INTEGER, MPI_SUM
+      USE MOD_SPMD_Task, only: p_iam_glb, p_root, p_comm_glb, p_err, MPI_IN_PLACE, MPI_INTEGER, MPI_SUM
 #endif
       character(len=*), intent(in) :: file_restart
       logical, intent(in) :: loaded_restart
@@ -623,7 +631,11 @@ CONTAINS
       IF (.not. loaded_restart .or. nmts <= 0) RETURN
       IF (n_mt_forc_vars > 0) CALL material_forcing_identity(expected)
       counts = 0
+#ifdef FLAT_SPMD
+      IF (p_iam_glb == p_root) THEN
+#else
       IF (p_is_io) THEN
+#endif
          DO iblkgrp = 1, landpatch%nblkgrp
             iblk = landpatch%xblkgrp(iblkgrp)
             jblk = landpatch%yblkgrp(iblkgrp)
@@ -674,8 +686,13 @@ CONTAINS
                   block_ok = allocated(varsize)
                   IF (block_ok) THEN
                      block_ok = size(varsize) == 2
+#ifdef FLAT_SPMD
+                     IF (block_ok) block_ok = varsize(1) == nmts .and. &
+                        varsize(2) == sum(landpatch%vecgs%vcnt(:,iblk,jblk))
+#else
                      IF (block_ok) block_ok = varsize(1) == nmts .and. &
                         varsize(2) == landpatch%vecgs%vlen(iblk,jblk)
+#endif
                      deallocate(varsize)
                   ENDIF
                ENDIF
@@ -703,8 +720,13 @@ CONTAINS
             block_ok = block_ok .and. allocated(varsize)
             IF (allocated(varsize)) THEN
                IF (size(varsize) == 2) THEN
+#ifdef FLAT_SPMD
+                  block_ok = block_ok .and. varsize(1) == nmts .and. &
+                     varsize(2) == sum(landpatch%vecgs%vcnt(:,iblk,jblk))
+#else
                   block_ok = block_ok .and. varsize(1) == nmts .and. &
                      varsize(2) == landpatch%vecgs%vlen(iblk,jblk)
+#endif
                ELSE
                   block_ok = .false.
                ENDIF
@@ -714,8 +736,13 @@ CONTAINS
             block_ok = block_ok .and. allocated(varsize)
             IF (allocated(varsize)) THEN
                IF (size(varsize) == 2) THEN
+#ifdef FLAT_SPMD
+                  block_ok = block_ok .and. varsize(1) == nmts .and. &
+                     varsize(2) == sum(landpatch%vecgs%vcnt(:,iblk,jblk))
+#else
                   block_ok = block_ok .and. varsize(1) == nmts .and. &
                      varsize(2) == landpatch%vecgs%vlen(iblk,jblk)
+#endif
                ELSE
                   block_ok = .false.
                ENDIF
