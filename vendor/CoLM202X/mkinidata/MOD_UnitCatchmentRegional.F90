@@ -113,6 +113,40 @@ CONTAINS
          CALL build_worker_remapdata (landpatch, gridro, remap)
 
 #ifdef USEMPI
+#ifdef FLAT_SPMD
+         IF (p_is_master) THEN
+            ng = remap%num_grid
+            DO i = 1, ng
+               ix = mod(remap%ids_me(i)-1, nlon) + 1
+               iy = (remap%ids_me(i)-1) / nlon + 1
+               touched(ix,iy) = .true.
+            ENDDO
+         ELSEIF (p_is_worker) THEN
+            ng = remap%num_grid
+            CALL mpi_send (ng, 1, MPI_INTEGER, p_address_master, mpi_tag_mesg, p_comm_glb, p_err)
+            IF (ng > 0) THEN
+               CALL mpi_send (remap%ids_me, ng, MPI_INTEGER, p_address_master, mpi_tag_data, &
+                  p_comm_glb, p_err)
+            ENDIF
+         ENDIF
+         IF (p_is_master) THEN
+            DO iworker = 1, p_np_glb-1
+               CALL mpi_recv (ng, 1, MPI_INTEGER, p_address_worker(iworker), mpi_tag_mesg, &
+                  p_comm_glb, p_stat, p_err)
+               IF (ng > 0) THEN
+                  allocate (ids (ng))
+                  CALL mpi_recv (ids, ng, MPI_INTEGER, p_address_worker(iworker), mpi_tag_data, &
+                     p_comm_glb, p_stat, p_err)
+                  DO i = 1, ng
+                     ix = mod(ids(i)-1, nlon) + 1
+                     iy = (ids(i)-1) / nlon + 1
+                     touched(ix,iy) = .true.
+                  ENDDO
+                  deallocate (ids)
+               ENDIF
+            ENDDO
+         ENDIF
+#else
          IF (p_is_master) THEN
             DO iworker = 0, p_np_worker-1
                CALL mpi_recv (ng, 1, MPI_INTEGER, p_address_worker(iworker), mpi_tag_mesg, &
@@ -137,6 +171,7 @@ CONTAINS
                   p_comm_glb, p_err)
             ENDIF
          ENDIF
+#endif
 #else
          ng = remap%num_grid
          DO i = 1, ng
