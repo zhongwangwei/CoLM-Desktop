@@ -60,7 +60,7 @@ CONTAINS
    !-------------------------------------------------------------------
    logical FUNCTION material_dim_matches (file_restart, varname, expect_soilsnow, patch_only)
 #ifdef USEMPI
-      USE MOD_SPMD_Task, only: p_is_io, p_comm_glb, p_err, &
+      USE MOD_SPMD_Task, only: p_is_io, p_iam_glb, p_root, p_comm_glb, p_err, &
          MPI_IN_PLACE, MPI_INTEGER, MPI_SUM
 #else
       USE MOD_SPMD_Task, only: p_is_io
@@ -91,7 +91,11 @@ CONTAINS
       ! Vector restart files are split by block via get_filename_block().
       ! Checking the unsuffixed base filename makes hot starts look like
       ! old/missing material restarts and silently reinitializes NSS state.
+#ifdef FLAT_SPMD
+      IF (p_iam_glb == p_root) THEN
+#else
       IF (p_is_io) THEN
+#endif
          counts(1) = landpatch%nblkgrp
          DO iblkgrp = 1, landpatch%nblkgrp
             iblk = landpatch%xblkgrp(iblkgrp)
@@ -107,7 +111,11 @@ CONTAINS
             block_shape_ok = .false.
             IF (allocated(varsize)) THEN
                IF (size(varsize) == expected_rank) THEN
+#ifdef FLAT_SPMD
+                  block_shape_ok = varsize(expected_rank) == sum(landpatch%vecgs%vcnt(:,iblk,jblk))
+#else
                   block_shape_ok = varsize(expected_rank) == landpatch%vecgs%vlen(iblk,jblk)
+#endif
                   IF (expected_rank > 1) block_shape_ok = block_shape_ok .and. varsize(1) == ntransport
                   IF (block_shape_ok .and. present(expect_soilsnow)) THEN
                      block_shape_ok = varsize(2) == expect_soilsnow
@@ -129,7 +137,7 @@ CONTAINS
 
    logical FUNCTION land_mt_descriptor_matches (file_restart, state_present, restart_schema)
 #ifdef USEMPI
-      USE MOD_SPMD_Task, only: p_is_io, p_iam_glb, p_comm_glb, p_err, &
+      USE MOD_SPMD_Task, only: p_is_io, p_iam_glb, p_root, p_comm_glb, p_err, &
          MPI_IN_PLACE, MPI_INTEGER, MPI_SUM, MPI_MIN
 #else
       USE MOD_SPMD_Task, only: p_is_io
@@ -166,7 +174,11 @@ CONTAINS
       ENDIF
       CALL material_build_descriptor_identity(expected, transport_only=.true.)
 
+#ifdef FLAT_SPMD
+      IF (p_iam_glb == p_root) THEN
+#else
       IF (p_is_io) THEN
+#endif
          DO iblkgrp = 1, landpatch%nblkgrp
             iblk = landpatch%xblkgrp(iblkgrp)
             jblk = landpatch%yblkgrp(iblkgrp)
@@ -440,14 +452,22 @@ CONTAINS
    END FUNCTION land_mt_descriptor_matches
 
    SUBROUTINE write_land_mt_transaction_marker (file_restart, complete)
+#ifdef FLAT_SPMD
+      USE MOD_SPMD_Task, only: p_iam_glb, p_root
+#else
       USE MOD_SPMD_Task, only: p_is_io
+#endif
       IMPLICIT NONE
       character(len=*), intent(in) :: file_restart
       integer, intent(in) :: complete
       integer :: iblkgrp, iblk, jblk
       character(len=256) :: fileblock
 
+#ifdef FLAT_SPMD
+      IF (p_iam_glb == p_root) THEN
+#else
       IF (p_is_io) THEN
+#endif
          DO iblkgrp = 1, landpatch%nblkgrp
             iblk = landpatch%xblkgrp(iblkgrp)
             jblk = landpatch%yblkgrp(iblkgrp)
@@ -458,7 +478,11 @@ CONTAINS
    END SUBROUTINE write_land_mt_transaction_marker
 
    SUBROUTINE write_land_mt_descriptor_metadata (file_restart)
+#ifdef FLAT_SPMD
+      USE MOD_SPMD_Task, only: p_iam_glb, p_root
+#else
       USE MOD_SPMD_Task, only: p_is_io
+#endif
       IMPLICIT NONE
       character(len=*), intent(in) :: file_restart
       integer :: iblkgrp, iblk, jblk
@@ -466,7 +490,11 @@ CONTAINS
       character(len=256) :: fileblock
 
       CALL material_build_descriptor_identity(identity, transport_only=.true.)
+#ifdef FLAT_SPMD
+      IF (p_iam_glb == p_root) THEN
+#else
       IF (p_is_io) THEN
+#endif
          DO iblkgrp = 1, landpatch%nblkgrp
             iblk = landpatch%xblkgrp(iblkgrp)
             jblk = landpatch%yblkgrp(iblkgrp)

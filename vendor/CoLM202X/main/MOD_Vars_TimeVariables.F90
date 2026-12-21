@@ -1356,6 +1356,10 @@ ENDIF
       CALL WRITE_DATimeVariables (idate, lc_year, site, dir_restart)
 #endif
 
+#ifdef USEMPI
+      CALL mpi_barrier (p_comm_glb, p_err)
+#endif
+
    END SUBROUTINE WRITE_TimeVariables
 
 

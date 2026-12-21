@@ -137,13 +137,10 @@ fn runtime_albland_reproduces_the_fortran_noon_restart() {
     assert!(radiation.transmission.is_some());
 }
 
-/// 夜间提前返回：上游在算任何物理量之前就把 module 变量置默认。
-///
-/// 参照是同一个对齐算例 2008-01-12 00:00（`coszen = -0.92245036`）的重启：
-/// `alb = 1`、`ssun`/`ssha`/`ssoi`/`ssno` 全 0、`extkb = 1`、`extkd = 0.718`；
-/// 而 `thermk = 0.547` 是**上一步白天**留下的值，`sag` 与 `fsno` 也照算不误。
+/// 夜间提前返回：仅当现有 `alb` 有效（`0 < alb < 1 - 1e-6`）时保留上一步 `alb` 并早退；
+/// 吸收率、`extkb`/`extkd` 仍置默认，有冠层时 `thermk` 保留，`sag` 保持不变、`fsno` 照算。
 #[test]
-fn runtime_albland_resets_the_optics_at_night_but_keeps_thermk_and_sag() {
+fn runtime_albland_retains_valid_albedo_at_night_and_keeps_thermk_and_sag() {
     // 夜间这一支的参照是**对齐**算例（`DEF_VEG_SNOW = .false.`）。
     let mut input = noon_input();
     input.vegetation_snow = false;
@@ -155,8 +152,9 @@ fn runtime_albland_resets_the_optics_at_night_but_keeps_thermk_and_sag() {
     input.snow_depth_m = 0.000_455_27;
     // 上一步白天算出的 `thermk` 与 `sag`。
     input.snow_age = 0.001_046_17;
+    let previous_albedo = [[0.18, 0.19], [0.41, 0.42]];
     let mut radiation = ColdStartRadiation {
-        albedo: [[0.3; 2]; 2],
+        albedo: previous_albedo,
         sunlit_absorption: [[0.3; 2]; 2],
         shaded_absorption: [[0.3; 2]; 2],
         soil_absorption: [[0.3; 2]; 2],
@@ -169,7 +167,7 @@ fn runtime_albland_resets_the_optics_at_night_but_keeps_thermk_and_sag() {
     };
     let optics = prepare_surface_optics(input, &mut radiation).unwrap();
 
-    assert_eq!(radiation.albedo, [[1.0; 2]; 2]);
+    assert_eq!(radiation.albedo, previous_albedo);
     assert_eq!(radiation.sunlit_absorption, [[0.0; 2]; 2]);
     assert_eq!(radiation.shaded_absorption, [[0.0; 2]; 2]);
     assert_eq!(radiation.soil_absorption, [[0.0; 2]; 2]);
@@ -184,6 +182,146 @@ fn runtime_albland_resets_the_optics_at_night_but_keeps_thermk_and_sag() {
     // 而 `snowfraction` 与 `coszen` 无关：`fsno` 照算。
     assert!((optics.ground_snow_fraction - 0.017_568_11).abs() < 1.0e-6);
     assert!((optics.vegetation_free_fraction - 0.999_622_51).abs() < 1.0e-6);
+}
+
+#[test]
+fn runtime_albland_recomputes_invalid_albedo_at_night_using_clamped_zenith() {
+    let mut reference_input = noon_input();
+    reference_input.cosine_zenith = 0.001;
+    let mut expected_radiation = ColdStartRadiation {
+        albedo: [[1.0; 2]; 2],
+        sunlit_absorption: [[0.0; 2]; 2],
+        shaded_absorption: [[0.0; 2]; 2],
+        soil_absorption: [[0.0; 2]; 2],
+        snow_absorption: [[0.0; 2]; 2],
+        transmission: None,
+        snow_age: 0.0,
+        thermal_gap_fraction: 0.546_975,
+        direct_extinction: 1.0,
+        diffuse_extinction: 0.718,
+    };
+    prepare_surface_optics(reference_input, &mut expected_radiation).unwrap();
+
+    for invalid in [[[1.0; 2]; 2], [[0.0; 2]; 2]] {
+        let mut night_input = noon_input();
+        night_input.cosine_zenith = -0.92;
+        let mut radiation = ColdStartRadiation {
+            albedo: invalid,
+            sunlit_absorption: [[0.0; 2]; 2],
+            shaded_absorption: [[0.0; 2]; 2],
+            soil_absorption: [[0.0; 2]; 2],
+            snow_absorption: [[0.0; 2]; 2],
+            transmission: None,
+            snow_age: 0.0,
+            thermal_gap_fraction: 0.546_975,
+            direct_extinction: 1.0,
+            diffuse_extinction: 0.718,
+        };
+        prepare_surface_optics(night_input, &mut radiation).unwrap();
+        assert_eq!(radiation.albedo, expected_radiation.albedo);
+        assert!(radiation
+            .albedo
+            .into_iter()
+            .flatten()
+            .all(|v| v > 0.0 && v < 1.0 - 1.0e-6));
+    }
+}
+
+#[test]
+fn runtime_pft_retains_valid_albedo_and_recomputes_invalid_albedo_at_night() {
+    let pft_param = |class: i32, fraction: f64| -> crate::PftParameters {
+        let class_const =
+            crate::ClassConstants::new(LandCoverScheme::Igbp, (class + 1) as usize).unwrap();
+        crate::PftParameters {
+            class,
+            fraction,
+            canopy_top_m: 1.0,
+            crown_aspect_ratio: 1.0,
+            canopy_bottom_m: 0.2,
+            optics: class_const.leaf_optics(),
+            biochemistry: class_const.biochemistry(),
+            inverse_sqrt_leaf_dimension_m_neg_half: 5.0,
+            wue_lambda: 1000.0,
+            root_fraction: vec![0.5, 0.5],
+            canopy_layer: 1,
+            evergreen: false,
+            leaf_longevity_years: 1.0,
+            crown_m: None,
+            plant_hydraulic_traits: class_const
+                .plant_hydraulic_traits(crate::PlantHydraulicOverrides::default()),
+        }
+    };
+    let pft_col = |lai: f64, sai: f64| crate::PftColumn {
+        leaf: crate::LeafTemperatureState {
+            leaf_temperature_k: 265.0,
+            canopy_water: crate::CanopyWater {
+                total_mm: 0.0,
+                rain_mm: 0.0,
+                snow_mm: 0.0,
+            },
+            plant_hydraulics: None,
+            ozone: None,
+        },
+        wet_snow_fraction: 0.0,
+        vegetation_free_fraction: 1.0,
+        temporal_leaf_area_index: lai,
+        temporal_stem_area_index: sai,
+        leaf_area_index: lai,
+        stem_area_index: sai,
+        sunlit_absorption: [[0.3; 2]; 2],
+        shaded_absorption: [[0.2; 2]; 2],
+        thermal_gap_fraction: 0.55,
+        shade_fraction: crate::MISSING,
+        direct_extinction: 1.3,
+        diffuse_extinction: 0.719,
+        reference_temperature_k: 265.0,
+        reference_humidity: 0.003,
+        stomatal_resistance_s_m: 100.0,
+        momentum_roughness_m: 0.1,
+        maximum_sunlit_leaf_conductance: 0.0,
+        maximum_shaded_leaf_conductance: 0.0,
+        sunlit_leaf_area_index: 0.0,
+        shaded_leaf_area_index: 0.0,
+        assimilation_mol_m2_s: 0.0,
+        respiration_mol_m2_s: 0.0,
+    };
+
+    let mut input = noon_input();
+    input.cosine_zenith = -0.5;
+    input.use_lct = false;
+
+    let mut patch_valid =
+        crate::PftPatch::new(vec![pft_param(10, 1.0)], vec![pft_col(0.2, 0.45)], 2).unwrap();
+    let previous_albedo = [[0.17, 0.18], [0.40, 0.41]];
+    let mut radiation_valid = ColdStartRadiation {
+        albedo: previous_albedo,
+        sunlit_absorption: [[0.3; 2]; 2],
+        shaded_absorption: [[0.2; 2]; 2],
+        soil_absorption: [[0.3; 2]; 2],
+        snow_absorption: [[0.0; 2]; 2],
+        transmission: None,
+        snow_age: 0.0,
+        thermal_gap_fraction: 0.55,
+        direct_extinction: 1.3,
+        diffuse_extinction: 0.719,
+    };
+    prepare_pft_surface_optics(input, &mut patch_valid, &mut radiation_valid).unwrap();
+    assert_eq!(radiation_valid.albedo, previous_albedo);
+    assert_eq!(patch_valid.columns[0].sunlit_absorption, [[0.0; 2]; 2]);
+    assert_eq!(patch_valid.columns[0].shaded_absorption, [[0.0; 2]; 2]);
+
+    let mut patch_invalid =
+        crate::PftPatch::new(vec![pft_param(10, 1.0)], vec![pft_col(0.2, 0.45)], 2).unwrap();
+    let mut radiation_invalid = ColdStartRadiation {
+        albedo: [[1.0; 2]; 2],
+        ..radiation_valid.clone()
+    };
+    prepare_pft_surface_optics(input, &mut patch_invalid, &mut radiation_invalid).unwrap();
+    assert!(radiation_invalid
+        .albedo
+        .into_iter()
+        .flatten()
+        .all(|v| v > 0.0 && v < 1.0 - 1.0e-6));
 }
 
 /// `albland` 的雪面反照率分支：独立 gfortran 程序逐字复制

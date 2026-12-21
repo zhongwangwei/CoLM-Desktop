@@ -1213,6 +1213,7 @@ SUBROUTINE CoLMMAIN ( &
                  imperv_evap_soil = imperv_evap_soil_mt,                                     &
                  imperv_subl_soil = imperv_subl_soil_mt,                                     &
                  snow_qout_layer = snow_qout_layer_mt(lbsn:0), qgtop_out = qgtop_mt,        &
+                 defer_surface_ice_overflow = (patchtype == 0),                              &
                  permeable_soil_out = permeable_soil_mt)
                  irrig_ground_mt = qflx_irrig_drip + qflx_irrig_flood + qflx_irrig_paddy
          ENDIF

@@ -79,9 +79,10 @@ pub struct SurfaceOptics {
 
 /// 执行 `CoLMMAIN.F90` 的「Preparation for the next time step」。
 ///
-/// `radiation` 就地更新为这一步算出的光学系数。夜间那一支同样要写回默认值 ——
-/// 上游的 `alb`/`ssun`/`ssha`/`ssoi`/`ssno`/`tran`/`thermk`/`extkb`/`extkd` 都是
-/// module 变量，`albland` 一进门就把它们置默认，然后才在 `coszen <= -0.3` 处返回。
+/// `radiation` 就地更新为这一步算出的光学系数。夜间（`coszen <= -0.3`）仅在现有
+/// `alb` 有效（`0 < alb < 1 - 1e-6`）时提前返回并保留上一步 `alb`（吸收率与消光系数
+/// 仍置默认）；若现有 `alb` 无效（例如冷启动或旧重启的 `1.0`），则按 `czen = max(coszen, 0.001)`
+/// 重算有效反照率。
 pub fn prepare_surface_optics(
     input: SurfaceOpticsInput,
     radiation: &mut ColdStartRadiation,
@@ -206,10 +207,19 @@ fn albland(
     Ok(ground.snow_age)
 }
 
+/// 判断宽带反照率是否处于有效的 `(0, 1 - 1e-6)` 区间内，对应 `MOD_Albedo.F90:288`。
+fn has_valid_albedo(albedo: [[f64; 2]; 2]) -> bool {
+    albedo
+        .into_iter()
+        .flatten()
+        .all(|value| value.is_finite() && value > 0.0 && value < 1.0 - 1.0e-6)
+}
+
 /// `albland` 的前三节：默认化、夜间返回与地面（土 + 雪）反照率。
 ///
-/// 夜间返回 `None`（`radiation` 已写成默认值）；白天返回地面反照率、
-/// 按冠层面积重置过的上一步 `thermk` 与截断后的 `czen`。
+/// 夜间且现有 `alb` 有效时返回 `None`（保留 `radiation.albedo`，其余夜间量写成默认值）；
+/// 否则继续落到 `czen = max(coszen, 0.001)` 重算地面反照率、按冠层面积重置过的上一步
+/// `thermk` 与截断后的 `czen`。
 fn albland_ground(
     input: &SurfaceOpticsInput,
     ground_snow_fraction: f64,
@@ -231,13 +241,11 @@ fn albland_ground(
     if let Some(hook) = snicar.as_deref_mut() {
         hook.before_night_return(ground_snow_fraction)?;
     }
-    // 夜间：上游在算任何物理量之前就返回，但 module 变量已经被写成默认值。
-    // 实测对齐算例 2008-01-12 00:00（`coszen = -0.922`）的重启里 `alb = 1`、
-    // `ssun`/`ssha`/`ssoi`/`ssno` 全 0、`extkb = 1`、`extkd = 0.718`，
-    // 而 `thermk = 0.547` 是上一步白天的值。
-    if input.cosine_zenith <= -0.3 {
+    // 夜间（`MOD_Albedo.F90:287-291`）：只有在现有 `alb` 有效时才保留上一步 `alb` 并早退
+    // （`ssun`/`ssha`/`ssoi`/`ssno` 清 0、`extkb = 1`、`extkd = 0.718`、`thermk` 保留）；
+    // 若 `alb` 为 `1.0` 等无效初值，则继续向下按 `czen = 0.001` 重算物理反照率。
+    if input.cosine_zenith <= -0.3 && has_valid_albedo(radiation.albedo) {
         radiation.thermal_gap_fraction = previous_thermal_gap_fraction;
-        radiation.albedo = [[1.0; 2]; 2];
         radiation.sunlit_absorption = [[0.0; 2]; 2];
         radiation.shaded_absorption = [[0.0; 2]; 2];
         radiation.soil_absorption = [[0.0; 2]; 2];

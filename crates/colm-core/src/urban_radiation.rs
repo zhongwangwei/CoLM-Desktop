@@ -34,6 +34,8 @@ pub struct UrbanRadiationInput {
     pub wet_snow_fraction: f64,
     pub vegetation_snow: bool,
     pub cosine_zenith: f64,
+    /// Previous time step's `alb` for nighttime retention (`None` on cold start).
+    pub previous_albedo: Option<[[f64; RADIATION_TYPES]; BANDS]>,
     /// Wall sunlit fraction from the previous time step.
     pub previous_sunlit_wall_fraction: f64,
     pub lake_temperature_k: f64,
@@ -68,6 +70,13 @@ pub struct UrbanRadiationState {
     pub lake_absorption: [[f64; RADIATION_TYPES]; BANDS],
 }
 
+fn has_valid_albedo(albedo: [[f64; RADIATION_TYPES]; BANDS]) -> bool {
+    albedo
+        .into_iter()
+        .flatten()
+        .all(|value| value.is_finite() && value > 0.0 && value < 1.0 - 1.0e-6)
+}
+
 /// Ports `MOD_Urban_Albedo::alburban` without I/O or mutable global state.
 pub fn cold_start_urban_radiation(input: UrbanRadiationInput) -> Result<UrbanRadiationState> {
     validate(input)?;
@@ -85,9 +94,13 @@ pub fn cold_start_urban_radiation(input: UrbanRadiationInput) -> Result<UrbanRad
         pervious_absorption: [[0.0; RADIATION_TYPES]; BANDS],
         lake_absorption: [[0.0; RADIATION_TYPES]; BANDS],
     };
-    // CoLM intentionally leaves these initialized values untouched at night.
+    // `MOD_Urban_Albedo.F90:185-190`: only skip nighttime recomputation when the
+    // existing albedo is valid in `(0, 1 - 1e-6)`; otherwise fall through to recompute.
     if input.cosine_zenith <= -0.3 {
-        return Ok(state);
+        if let Some(previous_albedo) = input.previous_albedo.filter(|&alb| has_valid_albedo(alb)) {
+            state.albedo = previous_albedo;
+            return Ok(state);
+        }
     }
 
     let czen = input.cosine_zenith.max(0.01);
@@ -150,10 +163,13 @@ pub fn cold_start_urban_radiation(input: UrbanRadiationInput) -> Result<UrbanRad
         state.sunlit_tree_absorption[band] = result.tree;
         state.albedo[band] = result.albedo;
     }
-    // `:364` `dfwsun = fwsun_ - fwsun`：`alburban` **不改** `fwsun`，
+    // `:364` / `:368` `IF (coszen > -0.3) dfwsun = fwsun_ - fwsun`：`alburban` **不改** `fwsun`，
     // 更新 `fwsun = fwsun + dfwsun` 在下一步的 `UrbanTHERMAL:621`。
-    state.change_in_sunlit_wall_fraction =
-        new_sunlit_wall_fraction - input.previous_sunlit_wall_fraction;
+    state.change_in_sunlit_wall_fraction = if input.cosine_zenith > -0.3 {
+        new_sunlit_wall_fraction - input.previous_sunlit_wall_fraction
+    } else {
+        0.0
+    };
     for (albedo, lake) in state.albedo.iter_mut().zip(lake) {
         for (albedo, lake) in albedo.iter_mut().zip(lake) {
             // `:366` `.FMA (flake, alblake, alb*(1-flake))`
