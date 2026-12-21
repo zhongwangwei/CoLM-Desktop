@@ -584,6 +584,9 @@ ENDIF
                   lastdimname = 'Itime', lastdimvalue = month, create_mode=first_call_LAI_pft)
                IF ( first_call_LAI_pft ) first_call_LAI_pft = .false.
                ENDIF
+#ifdef USEMPI
+               CALL mpi_barrier (p_comm_glb, p_err)
+#endif
             ! loop end of month
             ENDDO
 
@@ -729,6 +732,9 @@ ENDIF
                lastdimname = 'Itime', lastdimvalue = month, create_mode=first_call_SAI_pft)
                IF ( first_call_SAI_pft ) first_call_SAI_pft = .false.
             ENDIF
+#ifdef USEMPI
+            CALL mpi_barrier (p_comm_glb, p_err)
+#endif
          ! loop end of month
          ENDDO
 

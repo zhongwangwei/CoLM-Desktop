@@ -339,6 +339,10 @@ CONTAINS
 
    logical,  allocatable :: worker_done (:)
 
+#ifdef FLAT_SPMD
+      RETURN
+#endif
+
       IF (p_is_io) THEN
 
          allocate (worker_done (0:p_np_worker-1))
@@ -1796,6 +1800,10 @@ CONTAINS
    IMPLICIT NONE
 
    integer :: smesg(3), iproc, idest
+
+#ifdef FLAT_SPMD
+      RETURN
+#endif
 
       IF (p_is_worker) THEN
          DO iproc = 0, p_np_io-1
