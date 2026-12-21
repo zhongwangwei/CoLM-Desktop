@@ -106,8 +106,20 @@ pub fn init_template(kind: CaseKind) -> String {
   preset: CMFDv2
   dir: /shr03/CoLM_Forcing/CMFDv2/Data_forcing_03hr_010deg
   regional: true
-  # 或者直接引用已有 forcing.nml（与 preset 互斥）：
+  # 或者直接引用已有 forcing.nml（与 preset / custom 互斥）：
   # file: /path/to/forcing.nml
+  # 或者自定义新强迫数据集（与 preset / file 互斥）：
+  # custom:
+  #   dataset: MY_FORCING
+  #   dir: /path/to/my_forcing
+  #   startyr: 2010
+  #   endyr: 2020
+  #   dtime: [10800, 10800, 10800, 10800, 0, 10800, 10800, 10800]
+  #   offset: [0, 0, 0, 0, 0, 0, 5400, 0]
+  #   fprefix: ['Temp/t_', 'SHum/q_', 'Pres/p_', 'Prec/pr_', 'NULL', 'Wind/w_', 'SRad/sr_', 'LRad/lr_']
+  #   vname: ['temp', 'shum', 'pres', 'prec', 'NULL', 'wind', 'srad', 'lrad']
+  #   timelog: ['instant', 'instant', 'instant', 'backward', 'instant', 'instant', 'backward', 'instant']
+  #   tintalgo: ['linear', 'linear', 'linear', 'uniform', 'NULL', 'linear', 'coszen', 'linear']
   # overrides:
   #   DEF_forcing%startyr: 1979"#
     } else {

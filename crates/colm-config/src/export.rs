@@ -376,6 +376,7 @@ fn export_forcing(path: &Path) -> Result<ForcingConfig> {
             preset: None,
             dir: None,
             file: Some(path.to_string_lossy().to_string()),
+            custom: None,
             regional: None,
             overrides: BTreeMap::new(),
         });
@@ -403,6 +404,7 @@ fn export_forcing(path: &Path) -> Result<ForcingConfig> {
                     preset: Some((*preset_name).to_owned()),
                     dir: Some(d.to_owned()),
                     file: None,
+                    custom: None,
                     regional,
                     overrides: BTreeMap::new(),
                 });
@@ -413,6 +415,7 @@ fn export_forcing(path: &Path) -> Result<ForcingConfig> {
         preset: None,
         dir: None,
         file: Some(path.to_string_lossy().to_string()),
+        custom: None,
         regional: None,
         overrides: BTreeMap::new(),
     })

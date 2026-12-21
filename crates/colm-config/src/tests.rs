@@ -215,3 +215,78 @@ execution:
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn custom_forcing_renders_valid_namelist() {
+    let yaml = r#"
+api_version: colm/v1
+name: custom_forc_demo
+paths: { root: /tmp/custom_forc }
+case:
+  kind: latlon
+  latlon:
+    domain: { south: 20.0, north: 40.0, west: 100.0, east: 120.0 }
+    resolution: { dlon: 0.25, dlat: 0.25 }
+forcing:
+  custom:
+    dataset: MY_DATA
+    dir: /tmp/my_forcing
+    startyr: 2015
+    endyr: 2016
+    dtime: [10800, 10800]
+    offset: [0, 0]
+    fprefix: ['Temp/t_', 'Prec/p_']
+    vname: ['temp', 'prec']
+    timelog: ['instant', 'backward']
+    tintalgo: ['linear', 'uniform']
+time:
+  run: { start: 2015-01-01, end: 2016-12-31 }
+"#;
+    let loaded = parse_config_str(yaml).unwrap();
+    let report = validate_config(&loaded, false);
+    assert!(report.ok, "{:?}", report.errors);
+    let nml = crate::render_forcing_nml(&loaded.config).unwrap().unwrap();
+    let doc = colm_namelist::parse(&nml).unwrap();
+    assert!(doc.get("DEF_forcing%dataset").is_some());
+    assert!(nml.contains("DEF_forcing%fprefix(1) = 'Temp/t_'"), "{nml}");
+    assert!(nml.contains("DEF_forcing%fprefix(2) = 'Prec/p_'"), "{nml}");
+}
+
+#[test]
+fn pbs_and_lsf_submit_scripts_emit_scheduler_dependencies() {
+    for (target, expected_cmd, expected_ext) in [
+        ("pbs", "qsub -W depend=afterok:", "prep.pbs"),
+        ("lsf", "bsub -w \"done(", "prep.lsf"),
+    ] {
+        let root = temp_dir(&format!("sched-{target}"));
+        let yaml = format!(
+            r#"
+api_version: colm/v1
+name: sched_demo
+paths: {{ root: /tmp/sched_demo }}
+case:
+  kind: latlon
+  latlon:
+    domain: {{ south: 20.0, north: 40.0, west: 100.0, east: 120.0 }}
+    resolution: {{ dlon: 0.25, dlat: 0.25 }}
+forcing:
+  preset: CMFDv2
+  dir: /tmp/cmfd
+time:
+  spinup: {{ mode: shared_prefix, start: 2014-01-01, end: 2014-12-31 }}
+  run: {{ start: 2015-01-01, end: 2015-12-31 }}
+  segment: yearly
+execution:
+  target: {target}
+  resources: {{ partition: batch, nodes: 1, cpus_per_task: 32, time: 12:00:00 }}
+"#
+        );
+        let loaded = parse_config_str(&yaml).unwrap();
+        assert!(validate_config(&loaded, false).ok);
+        let res = render_project(&loaded, Some(&root)).unwrap();
+        let submit = std::fs::read_to_string(res.submit_script.unwrap()).unwrap();
+        assert!(submit.contains(expected_cmd), "{target}: {submit}");
+        assert!(submit.contains(expected_ext), "{target}: {submit}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

@@ -316,10 +316,72 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
         Some(f) => {
             let has_preset = f.preset.as_deref().is_some_and(|s| !s.trim().is_empty());
             let has_file = f.file.as_deref().is_some_and(|s| !s.trim().is_empty());
-            if has_preset && has_file {
-                errors.push("forcing.preset and forcing.file are mutually exclusive".to_owned());
-            } else if !has_preset && !has_file && cfg.case.kind.is_spatial() {
-                errors.push("forcing requires either preset or file for spatial cases".to_owned());
+            let has_custom = f.custom.is_some();
+            let count = usize::from(has_preset) + usize::from(has_file) + usize::from(has_custom);
+            if count > 1 {
+                errors.push(
+                    "forcing.preset, forcing.file, and forcing.custom are mutually exclusive"
+                        .to_owned(),
+                );
+            } else if count == 0 && cfg.case.kind.is_spatial() {
+                errors.push(
+                    "forcing requires one of preset, file, or custom for spatial cases".to_owned(),
+                );
+            }
+            if let Some(custom) = &f.custom {
+                if custom.dataset.trim().is_empty() {
+                    errors.push("forcing.custom.dataset must not be empty".to_owned());
+                }
+                if custom.dir.trim().is_empty() {
+                    errors.push("forcing.custom.dir must not be empty".to_owned());
+                }
+                if custom.startyr > custom.endyr {
+                    errors.push("forcing.custom.startyr must not exceed endyr".to_owned());
+                }
+                if !(1..=12).contains(&custom.startmo) || !(1..=12).contains(&custom.endmo) {
+                    errors.push("forcing.custom startmo/endmo must be within 1..=12".to_owned());
+                }
+                let expected = custom.nvar.unwrap_or(custom.vname.len());
+                if expected == 0 {
+                    errors.push("forcing.custom.vname must not be empty".to_owned());
+                } else {
+                    if custom.vname.len() != expected {
+                        errors.push(format!(
+                            "forcing.custom.vname length ({}) != expected nvar ({expected})",
+                            custom.vname.len()
+                        ));
+                    }
+                    if custom.fprefix.len() != expected {
+                        errors.push(format!(
+                            "forcing.custom.fprefix length ({}) != expected nvar ({expected})",
+                            custom.fprefix.len()
+                        ));
+                    }
+                    if custom.dtime.len() != expected {
+                        errors.push(format!(
+                            "forcing.custom.dtime length ({}) != expected nvar ({expected})",
+                            custom.dtime.len()
+                        ));
+                    }
+                    if !custom.offset.is_empty() && custom.offset.len() != expected {
+                        errors.push(format!(
+                            "forcing.custom.offset length ({}) != expected nvar ({expected})",
+                            custom.offset.len()
+                        ));
+                    }
+                    if custom.timelog.len() != expected {
+                        errors.push(format!(
+                            "forcing.custom.timelog length ({}) != expected nvar ({expected})",
+                            custom.timelog.len()
+                        ));
+                    }
+                    if custom.tintalgo.len() != expected {
+                        errors.push(format!(
+                            "forcing.custom.tintalgo length ({}) != expected nvar ({expected})",
+                            custom.tintalgo.len()
+                        ));
+                    }
+                }
             }
             if let Some(preset) = f.preset.as_deref().filter(|s| !s.trim().is_empty()) {
                 let known = FORCING_TEMPLATES
@@ -509,6 +571,9 @@ fn validate_paths(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Vec
         }
         if let Some(file) = f.file.as_deref().filter(|s| !s.trim().is_empty()) {
             check_file("forcing.file", file, errors);
+        }
+        if let Some(custom) = &f.custom {
+            check_file("forcing.custom.dir", &custom.dir, errors);
         }
     }
     if let Some(eval) = &cfg.evaluation {

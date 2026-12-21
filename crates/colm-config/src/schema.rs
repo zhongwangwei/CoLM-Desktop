@@ -326,9 +326,61 @@ pub struct ForcingConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<CustomForcingConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regional: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub overrides: BTreeMap<String, JsonValue>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomForcingConfig {
+    pub dataset: String,
+    pub dir: String,
+    pub startyr: i32,
+    #[serde(default = "default_one_u32")]
+    pub startmo: u32,
+    pub endyr: i32,
+    #[serde(default = "default_twelve_u32")]
+    pub endmo: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvar: Option<usize>,
+    pub dtime: Vec<i32>,
+    #[serde(default)]
+    pub offset: Vec<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groupby: Option<String>,
+    pub fprefix: Vec<String>,
+    pub vname: Vec<String>,
+    pub timelog: Vec<String>,
+    pub tintalgo: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_v: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_t: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_q: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regional: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regbnd: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leapyear: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solarin_all_band: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lonname: Option<String>,
+}
+
+fn default_one_u32() -> u32 {
+    1
+}
+
+fn default_twelve_u32() -> u32 {
+    12
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

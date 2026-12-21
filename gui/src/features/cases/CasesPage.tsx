@@ -53,7 +53,7 @@ import RemotePathBrowser from '../../components/RemotePathBrowser';
 import SpatialForcingFields, { type ForcingLayoutProbe } from './SpatialForcingFields';
 type ForcingInput = { directory: string; dataset: string };
 export default function CasesPage() {
-  const { state, update, navigate, notify } = useApp(),
+  const { state, update, navigate, notify, openCase } = useApp(),
     en = state.language === 'en',
     t = (zh: string, english: string) => (en ? english : zh),
     dir = state.selectedCase?.entry.dir;
@@ -93,11 +93,39 @@ export default function CasesPage() {
         root?: string | null;
         cases: string[];
         warnings: string[];
+        first_case_dir?: string | null;
       }>('import_yaml_config', { yamlPath: null, outDir: null });
       if (res.cancelled) return;
       const msg = t(
         `已导入并生成 ${res.cases.length} 个算例到：${res.root ?? ''}`,
         `Imported and rendered ${res.cases.length} case(s) to: ${res.root ?? ''}`,
+      );
+      setYamlNotice({ tone: 'info', text: msg });
+      notify(msg);
+      if (res.first_case_dir) {
+        try {
+          await openCase(res.first_case_dir, 'settings');
+        } catch {
+          // 远程或尚未初始化的算例无法直接打开时保留渲染提示。
+        }
+      }
+    } catch (e) {
+      const msg = String(e);
+      setYamlNotice({ tone: 'error', text: msg });
+      notify(msg, true);
+    }
+  }
+  async function handleInitYamlTemplate() {
+    setYamlNotice(null);
+    try {
+      const res = await invoke<{ cancelled: boolean; path?: string | null }>(
+        'init_yaml_template',
+        { kind: 'latlon', outPath: null },
+      );
+      if (res.cancelled) return;
+      const msg = t(
+        `已保存注释版 YAML 模板到：${res.path ?? ''}`,
+        `Saved commented YAML template to: ${res.path ?? ''}`,
       );
       setYamlNotice({ tone: 'info', text: msg });
       notify(msg);
@@ -1180,6 +1208,12 @@ export default function CasesPage() {
               action="case-import-yaml"
               label={t('导入 YAML', 'Import YAML')}
               run={handleImportYaml}
+            />
+            <ActionButton
+              action="case-init-yaml"
+              label={t('保存 YAML 模板', 'Save YAML template')}
+              variant="ghost"
+              run={handleInitYamlTemplate}
             />
           </div>
           {yamlNotice && <Notice tone={yamlNotice.tone}>{yamlNotice.text}</Notice>}

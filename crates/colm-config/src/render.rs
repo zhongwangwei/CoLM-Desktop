@@ -130,14 +130,15 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
             &exp_entries[0].1
         };
 
-        let prep_path = scripts_dir.join("prep.sbatch");
+        let ext = script_ext(cfg.execution.target);
+        let prep_path = scripts_dir.join(format!("prep.{ext}"));
         std::fs::write(
             &prep_path,
             render_prep_script(cfg, &root_str, primary_case, has_shared_spinup),
         )?;
         scripts.push(prep_path);
 
-        let seg_path = scripts_dir.join("run_segment.sbatch");
+        let seg_path = scripts_dir.join(format!("run_segment.{ext}"));
         std::fs::write(
             &seg_path,
             render_segment_script(cfg, &root_str),
@@ -146,7 +147,7 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
 
         if has_shared_spinup {
             let branch_year = run_s_date.year;
-            let branch_path = scripts_dir.join("branch_from_spinup.sbatch");
+            let branch_path = scripts_dir.join(format!("branch_from_spinup.{ext}"));
             let targets: Vec<PathBuf> = exp_entries.iter().map(|(_, d, _)| d.clone()).collect();
             std::fs::write(
                 &branch_path,
@@ -577,6 +578,8 @@ pub fn render_forcing_nml(cfg: &ColmConfig) -> Result<Option<String>> {
             .as_deref()
             .context("forcing.dir required with forcing.preset")?;
         render_forcing_namelist(canonical, dir)?
+    } else if let Some(custom) = &f.custom {
+        render_custom_forcing_nml(custom)
     } else if let Some(file) = f.file.as_deref().filter(|s| !s.trim().is_empty()) {
         std::fs::read_to_string(file)
             .with_context(|| format!("cannot read forcing.file {file}"))?
@@ -592,6 +595,112 @@ pub fn render_forcing_nml(cfg: &ColmConfig) -> Result<Option<String>> {
         text = replace_nml_key(&text, k, &rendered);
     }
     Ok(Some(text))
+}
+
+fn render_custom_forcing_nml(c: &crate::schema::CustomForcingConfig) -> String {
+    let nvar = c.nvar.unwrap_or(c.vname.len());
+    let offsets = if c.offset.is_empty() {
+        vec![0; nvar]
+    } else {
+        c.offset.clone()
+    };
+    let mut lines = vec![
+        "&nl_colm_forcing".to_owned(),
+        String::new(),
+        format!("   DEF_dir_forcing  = {}", nml_str(&ensure_trailing_slash(&c.dir))),
+        format!("   DEF_forcing%dataset = {}", nml_str(&c.dataset)),
+        format!(
+            "   DEF_forcing%solarin_all_band = {}",
+            nml_bool(c.solarin_all_band.unwrap_or(true))
+        ),
+        format!(
+            "   DEF_forcing%HEIGHT_V = {}",
+            nml_real(c.height_v.unwrap_or(50.0))
+        ),
+        format!(
+            "   DEF_forcing%HEIGHT_T = {}",
+            nml_real(c.height_t.unwrap_or(40.0))
+        ),
+        format!(
+            "   DEF_forcing%HEIGHT_Q = {}",
+            nml_real(c.height_q.unwrap_or(40.0))
+        ),
+        format!(
+            "   DEF_forcing%regional = {}",
+            nml_bool(c.regional.unwrap_or(false))
+        ),
+    ];
+    if let Some([s, n, w, e]) = c.regbnd {
+        lines.push(format!(
+            "   DEF_forcing%regbnd = {} {} {} {}",
+            nml_real(s),
+            nml_real(n),
+            nml_real(w),
+            nml_real(e)
+        ));
+    }
+    lines.push(format!("   DEF_forcing%NVAR = {nvar}"));
+    lines.push(format!("   DEF_forcing%startyr = {}", c.startyr));
+    lines.push(format!("   DEF_forcing%startmo = {}", c.startmo));
+    lines.push(format!("   DEF_forcing%endyr = {}", c.endyr));
+    lines.push(format!("   DEF_forcing%endmo = {}", c.endmo));
+    lines.push(format!(
+        "   DEF_forcing%dtime = {}",
+        c.dtime
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    ));
+    lines.push(format!(
+        "   DEF_forcing%offset = {}",
+        offsets
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    ));
+    lines.push("   DEF_forcing%nlands = 1".to_owned());
+    lines.push(format!(
+        "   DEF_forcing%leapyear = {}",
+        nml_bool(c.leapyear.unwrap_or(true))
+    ));
+    lines.push(format!(
+        "   DEF_forcing%latname = {}",
+        nml_str(c.latname.as_deref().unwrap_or("lat"))
+    ));
+    lines.push(format!(
+        "   DEF_forcing%lonname = {}",
+        nml_str(c.lonname.as_deref().unwrap_or("lon"))
+    ));
+    lines.push(format!(
+        "   DEF_forcing%groupby = {}",
+        nml_str(c.groupby.as_deref().unwrap_or("month"))
+    ));
+    for (i, pref) in c.fprefix.iter().enumerate() {
+        lines.push(format!("   DEF_forcing%fprefix({}) = {}", i + 1, nml_str(pref)));
+    }
+    let quote_list = |xs: &[String]| {
+        xs.iter()
+            .map(|s| nml_str(s))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    lines.push(format!("   DEF_forcing%vname = {}", quote_list(&c.vname)));
+    lines.push(format!("   DEF_forcing%timelog = {}", quote_list(&c.timelog)));
+    lines.push(format!("   DEF_forcing%tintalgo = {}", quote_list(&c.tintalgo)));
+    lines.push(String::new());
+    lines.push("/".to_owned());
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+fn script_ext(target: crate::schema::ExecutionTarget) -> &'static str {
+    match target {
+        crate::schema::ExecutionTarget::Pbs => "pbs",
+        crate::schema::ExecutionTarget::Lsf => "lsf",
+        _ => "sbatch",
+    }
 }
 
 fn replace_nml_key(text: &str, key: &str, value: &str) -> String {
@@ -963,7 +1072,7 @@ echo "[$(date)] Branch completed cleanly"
 }
 
 fn render_submit_script(
-    _cfg: &ColmConfig,
+    cfg: &ColmConfig,
     root: &str,
     spinup_case: &Path,
     has_shared_spinup: bool,
@@ -971,35 +1080,91 @@ fn render_submit_script(
     experiments: &[(String, PathBuf)],
     run_years: &[i32],
 ) -> String {
+    let target = cfg.execution.target;
+    let ext = script_ext(target);
+    let submit_simple = |script: &str, dep: Option<&str>, name: Option<&str>| -> String {
+        match target {
+            crate::schema::ExecutionTarget::Pbs => {
+                let d = dep
+                    .map(|p| format!(" -W depend=afterok:{p}"))
+                    .unwrap_or_default();
+                let n = name.map(|nm| format!(" -N {nm}")).unwrap_or_default();
+                format!("qsub{d}{n} {script}")
+            }
+            crate::schema::ExecutionTarget::Lsf => {
+                let d = dep
+                    .map(|p| format!(" -w \"done({p})\""))
+                    .unwrap_or_default();
+                let n = name.map(|nm| format!(" -J {nm}")).unwrap_or_default();
+                format!(
+                    "bsub{d}{n} < {script} | sed -n 's/.*<\\([0-9][0-9]*\\)>.*/\\1/p'"
+                )
+            }
+            _ => {
+                let d = dep
+                    .map(|p| format!(" --dependency=afterok:{p}"))
+                    .unwrap_or_default();
+                let n = name
+                    .map(|nm| {
+                        format!(
+                            " --job-name=\"{nm}\" --output=\"$ROOT/logs/{nm}_%j.out\" --error=\"$ROOT/logs/{nm}_%j.err\""
+                        )
+                    })
+                    .unwrap_or_default();
+                format!("sbatch --parsable{d}{n} {script}")
+            }
+        }
+    };
+    let submit_seg = |dep: &str, name: &str, case_dir: &Path, y: i32| -> String {
+        let dir_s = case_dir.display();
+        match target {
+            crate::schema::ExecutionTarget::Pbs => format!(
+                "qsub -W depend=afterok:{dep} -N \"{name}\" -v CASE_DIR=\"{dir_s}\",YEAR=\"{y}\" \"$ROOT/scripts/run_segment.{ext}\""
+            ),
+            crate::schema::ExecutionTarget::Lsf => format!(
+                "bsub -w \"done({dep})\" -J \"{name}\" -o \"$ROOT/logs/{name}_%J.out\" -e \"$ROOT/logs/{name}_%J.err\" bash \"$ROOT/scripts/run_segment.{ext}\" \"{dir_s}\" {y} | sed -n 's/.*<\\([0-9][0-9]*\\)>.*/\\1/p'"
+            ),
+            _ => format!(
+                "sbatch --parsable --dependency=afterok:{dep} --job-name=\"{name}\" --output=\"$ROOT/logs/{name}_%j.out\" --error=\"$ROOT/logs/{name}_%j.err\" \"$ROOT/scripts/run_segment.{ext}\" \"{dir_s}\" {y}"
+            ),
+        }
+    };
+
     let mut lines = vec![
         "#!/bin/bash".to_owned(),
         "set -euo pipefail".to_owned(),
         format!("ROOT=\"{root}\""),
-        "PREP_ID=$(sbatch --parsable \"$ROOT/scripts/prep.sbatch\")".to_owned(),
+        format!(
+            "PREP_ID=$({})",
+            submit_simple(&format!("\"$ROOT/scripts/prep.{ext}\""), None, None)
+        ),
         "echo \"PREP=$PREP_ID\"".to_owned(),
         "BRANCH_DEP=\"$PREP_ID\"".to_owned(),
     ];
     if has_shared_spinup {
         lines.push("PREV=\"$PREP_ID\"".to_owned());
         for y in spinup_years {
-            lines.push(format!(
-                "JID=$(sbatch --parsable --dependency=afterok:$PREV --job-name=\"spinup_y{y}\" --output=\"$ROOT/logs/spinup_y{y}_%j.out\" --error=\"$ROOT/logs/spinup_y{y}_%j.err\" \"$ROOT/scripts/run_segment.sbatch\" \"{}\" {y})",
-                spinup_case.display()
-            ));
+            let name = format!("spinup_y{y}");
+            lines.push(format!("JID=$({})", submit_seg("$PREV", &name, spinup_case, *y)));
             lines.push(format!("echo \"SPINUP_{y}=$JID\""));
             lines.push("PREV=\"$JID\"".to_owned());
         }
-        lines.push("BR_ID=$(sbatch --parsable --dependency=afterok:$PREV \"$ROOT/scripts/branch_from_spinup.sbatch\")".to_owned());
+        lines.push(format!(
+            "BR_ID=$({})",
+            submit_simple(
+                &format!("\"$ROOT/scripts/branch_from_spinup.{ext}\""),
+                Some("$PREV"),
+                None
+            )
+        ));
         lines.push("echo \"BRANCH=$BR_ID\"".to_owned());
         lines.push("BRANCH_DEP=\"$BR_ID\"".to_owned());
     }
     for (id, dir) in experiments {
         lines.push("PREV=\"$BRANCH_DEP\"".to_owned());
         for y in run_years {
-            lines.push(format!(
-                "JID=$(sbatch --parsable --dependency=afterok:$PREV --job-name=\"{id}_y{y}\" --output=\"$ROOT/logs/{id}_y{y}_%j.out\" --error=\"$ROOT/logs/{id}_y{y}_%j.err\" \"$ROOT/scripts/run_segment.sbatch\" \"{}\" {y})",
-                dir.display()
-            ));
+            let name = format!("{id}_y{y}");
+            lines.push(format!("JID=$({})", submit_seg("$PREV", &name, dir, *y)));
             lines.push(format!("echo \"{id}_{y}=$JID\""));
             lines.push("PREV=\"$JID\"".to_owned());
         }
