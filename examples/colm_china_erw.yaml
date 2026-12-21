@@ -1,0 +1,163 @@
+# ==============================================================================
+# CoLM-Desktop 中国 0.1° ERW 共同 spin-up + 对照分叉完整示例（api_version: colm/v1）
+# 校验：colm-cli config validate examples/colm_china_erw.yaml --no-path-check 1
+# 渲染：colm-cli config render examples/colm_china_erw.yaml --out /tmp/erw_preview
+# ==============================================================================
+api_version: colm/v1
+name: china_erw_0p1deg
+
+paths:
+  root: /tera11/zhwei/Lab_Materials/ERW/china_erw_0p1deg_run
+  rawdata: /shr03/CoLMrawdata
+  runtime: /shr03/CoLMruntime
+
+case:
+  # 算例模式四选一（下面附齐 4 种模式的注释范例）：
+  kind: latlon
+
+  # ----------------------------------------------------------------------------
+  # [范例 A] kind: latlon —— 规则经纬度网格（区域 / 全球） [当前启用]
+  # ----------------------------------------------------------------------------
+  latlon:
+    domain: { south: 15.0, north: 55.0, west: 70.0, east: 140.0 }
+    resolution: { dlon: 0.1, dlat: 0.1 }
+    blocks: { nx: 36, ny: 18 }
+
+  # ----------------------------------------------------------------------------
+  # [范例 B] kind: single_point —— 单点站点模拟
+  # ----------------------------------------------------------------------------
+  # single_point:
+  #   site_file: examples/Sitedata/AT-Neu_2002-2012_FLUXNET2015_Sitedata.nc
+  #   # 或仅填经纬度自动抽站：lon: 11.3175, lat: 47.1167, landtype: 10
+  #   # met_file: examples/Forcing/AT-Neu_2002-2012_FLUXNET2015_Met.nc
+
+  # ----------------------------------------------------------------------------
+  # [范例 C] kind: unstructured —— 非结构网格（如 MPAS / Voronoi / 多边形网格）
+  # ----------------------------------------------------------------------------
+  # unstructured:
+  #   mesh_file: /shr03/CoLMruntime/mesh/grid_unstructured_example.nc
+  #   domain: { south: -90.0, north: 90.0, west: -180.0, east: 180.0 }
+  #   blocks: { nx: 36, ny: 18 }
+  #   # hist_resolution: { dlon: 0.25, dlat: 0.25 }
+
+  # ----------------------------------------------------------------------------
+  # [范例 D] kind: catchment —— 流域单元网格（单元汇流 / 坡面侧向流）
+  # ----------------------------------------------------------------------------
+  # catchment:
+  #   mesh_file: /shr03/CoLMruntime/catchment/basin_catchment_mesh.nc
+  #   # neighbour_file: ""   # 可选；留空默认与 mesh_file 相同
+  #   domain: { south: 24.0, north: 36.0, west: 90.0, east: 122.0 }
+  #   blocks: { nx: 36, ny: 18 }
+
+  land_cover: igbp
+  subgrid: pft
+  land_cover_year: 2020
+  lai:
+    monthly: true
+    change_yearly: false
+    start_year: 2020
+    end_year: 2020
+
+  physics:
+    bgc:
+      enabled: true
+      nitrif: true
+      fert: false
+      cn_soy_fix_n: false
+      cn_init: /shr03/CoLMruntime/cnsteadystate.nc
+    soil_init: /shr03/CoLMruntime/soilstate.nc
+    riverlake:
+      enabled: true
+      regional: true
+      file: /shr03/CoLMruntime/unitcatchment/grid_routing_data_06min.nc
+    urban: false
+    crop: false
+
+  output:
+    hist_freq: monthly
+    hist_groupby: year
+    hist_mode: one
+    restart_freq: yearly
+    compress_level: 1
+    hist_write_back: false
+    hist_vars_out_default: true
+
+  namelist_overrides:
+    DEF_Aerosol_Readin: false
+    DEF_USE_LULCC: false
+
+forcing:
+  preset: CMFDv2
+  dir: /shr03/CoLM_Forcing/CMFDv2/Data_forcing_03hr_010deg
+  regional: true
+
+time:
+  greenwich: true
+  timestep_s: 1800
+  spinup:
+    mode: shared_prefix                 # 先跑 2 年共同无施岩 spin-up，再自动分叉
+    start: 2014-01-01
+    end: 2015-12-31
+  run:
+    start: 2016-01-01
+    end: 2020-12-31
+  segment: yearly
+
+modules:
+  cdr:
+    enabled: true
+    pathways: [erw]
+    erw:
+      feedstock:
+        preset: Blue_Ridge_2_CaCO3
+        p80_um: 100.0
+        n_bins: 8
+        fractal_dim: 0.33
+        field_factor: 1.0
+      application:
+        mode: annual
+        rate_t_ha: 0.0
+        tillage_depth_m: 0.15
+        apply_day_of_year: 120
+        cropland_only: true
+      soil:
+        buffer_mode: cec_appelo
+        wetting_mode: pore_scale
+        soil_ph_file: /shr04/Datasets/Ancillary/China_ERW_0p1deg/processed_0p1deg/china_soil_chem_gsdev2_0p1deg.nc
+        cec_file: /shr04/Datasets/Ancillary/China_ERW_0p1deg/processed_0p1deg/china_soil_chem_gsdev2_0p1deg.nc
+      bgc_coupling:
+        enable_n_ph_coupling: true
+        enable_soc_ph_scaling: true
+        enable_soc_ca_stabilization: true
+      river:
+        enabled: true
+        background_mode: full_solute
+        enable_degassing: true
+        enable_calcite_precip: true
+        background_file: /shr04/Datasets/Ancillary/China_ERW_0p1deg/processed_0p1deg/china_river_bg_glorich_swatch_0p1deg.nc
+      output:
+        write_layered_diagnostics: true
+
+experiments:
+  - id: erw
+    overrides:
+      modules.cdr.erw.application.rate_t_ha: 50.0
+      modules.cdr.erw.application.application_map_file: /shr04/Datasets/Ancillary/China_ERW_0p1deg/processed_0p1deg/china_erw_rate_50tha_0p1deg.nc
+  - id: ctrl
+    overrides: {}
+
+execution:
+  engine: rust
+  preprocessors: rust
+  model_version: official
+  target: slurm
+  host: land
+  resources:
+    partition: h3c
+    nodes: 2
+    ntasks_per_node: 1
+    cpus_per_task: 128
+    mem: 100G
+    time: 3-00:00:00
+    env:
+      HDF5_USE_FILE_LOCKING: "FALSE"

@@ -71,6 +71,7 @@
 
 mod case_runs;
 mod cdr_cmd;
+mod config_cmd;
 mod energy_summary;
 mod fingerprint;
 mod flux_diagnostics;
@@ -113,6 +114,12 @@ const SPATIAL_NOTE: &str =
 
 const USAGE: &str = "\
 usage:
+  colm-cli config init     [--kind latlon|single_point|unstructured|catchment] [--out colm.yaml]
+  colm-cli config validate <colm.yaml> [--json 1] [--no-path-check 1]
+  colm-cli config render   <colm.yaml> [--out <dir>] [--json 1]
+  colm-cli config run      <colm.yaml> [--dry-run 1] [--out <dir>] [--kernel <dir>] [--submit-remote 1]
+  colm-cli config export   <case-dir>  [--out colm.yaml]
+                   # OpenBench 风格单一 YAML 主控配置（也支持 config-init / config-validate 等别名）
   colm-cli scan    --dir <Sitedata 目录> [--forcing-dir <Forcing 目录>]
                    [--out sites.json] [--quick 1]
                    # 列出目录下的站点；--quick 跳过强迫场，只读站点文件
@@ -762,6 +769,19 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
         "history-repos" | "history-sync" | "history-track" | "history-commit" => {
             history::dispatch(cmd, opts)?;
         }
+        "config" => {
+            let sub = opts
+                .positional
+                .first()
+                .map(String::as_str)
+                .context("config needs a subcommand: init, validate, render, run, or export")?;
+            config_cmd::cmd_config(sub, opts, 1)?;
+        }
+        "config-init" => config_cmd::cmd_config("init", opts, 0)?,
+        "config-validate" => config_cmd::cmd_config("validate", opts, 0)?,
+        "config-render" => config_cmd::cmd_config("render", opts, 0)?,
+        "config-run" => config_cmd::cmd_config("run", opts, 0)?,
+        "config-export" => config_cmd::cmd_config("export", opts, 0)?,
         "cdr-config-get" | "cdr-config-set" | "cdr-psd-preview" | "cdr-clone-control"
         | "cdr-summary" => {
             cdr_cmd::dispatch(cmd, opts)?;

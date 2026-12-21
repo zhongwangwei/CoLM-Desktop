@@ -1,0 +1,433 @@
+//! Reverse-export an existing CoLM case directory (`case.nml` + optional `forcing.nml`,
+//! `cdr.toml`, `hybrid.toml`) into a clean `colm/v1` YAML configuration.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use colm_case::forcing_templates::FORCING_TEMPLATES;
+use colm_namelist::Value as NmlValue;
+use serde_json::Value as JsonValue;
+
+use crate::schema::{
+    BgcConfig, Blocks, CaseConfig, CaseKind, CatchmentConfig, ColmConfig, DomainBounds,
+    ExecutionConfig, ForcingConfig, LaiConfig, LandCoverKind, LatLonConfig, ModulesConfig,
+    OutputConfig, PathsConfig, PhysicsConfig, Resolution, RiverLakeConfig, SinglePointConfig,
+    SpinupConfig, SpinupMode, SubgridKind, TimeConfig, TimeRange, UnstructuredConfig, API_VERSION,
+};
+
+/// Export an existing CoLM case directory into valid `colm/v1` YAML text.
+pub fn export_case(case_dir: &Path) -> Result<String> {
+    let case_nml_path = case_dir.join("case.nml");
+    let text = std::fs::read_to_string(&case_nml_path)
+        .with_context(|| format!("cannot read {}", case_nml_path.display()))?;
+    let doc = colm_namelist::parse(&text)
+        .with_context(|| format!("cannot parse {}", case_nml_path.display()))?;
+
+    let mut consumed: Vec<String> = Vec::new();
+    let get_str = |k: &str, used: &mut Vec<String>| -> Option<String> {
+        let v = match doc.get(k)? {
+            NmlValue::Str(s) => s.clone(),
+            _ => return None,
+        };
+        used.push(k.to_ascii_lowercase());
+        Some(v)
+    };
+    let get_i64 = |k: &str, used: &mut Vec<String>| -> Option<i64> {
+        let v = match doc.get(k)? {
+            NmlValue::Int(i) => *i,
+            _ => return None,
+        };
+        used.push(k.to_ascii_lowercase());
+        Some(v)
+    };
+    let get_f64 = |k: &str, used: &mut Vec<String>| -> Option<f64> {
+        let v = doc.get(k)?.as_f64()?;
+        used.push(k.to_ascii_lowercase());
+        Some(v)
+    };
+    let get_bool = |k: &str, used: &mut Vec<String>| -> Option<bool> {
+        let v = match doc.get(k)? {
+            NmlValue::Bool(b) => *b,
+            _ => return None,
+        };
+        used.push(k.to_ascii_lowercase());
+        Some(v)
+    };
+
+    let name = get_str("DEF_CASE_NAME", &mut consumed)
+        .unwrap_or_else(|| {
+            case_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("exported_case")
+                .to_owned()
+        });
+
+    let rawdata = get_str("DEF_dir_rawdata", &mut consumed);
+    let runtime = get_str("DEF_dir_runtime", &mut consumed);
+    let root = get_str("DEF_dir_output", &mut consumed)
+        .map(|s| {
+            Path::new(&s)
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or(s)
+        })
+        .unwrap_or_else(|| case_dir.to_string_lossy().to_string());
+
+    // Infer CaseKind.
+    let has_site = doc.get("SITE_fsitedata").is_some() || doc.get("SITE_lon_location").is_some();
+    let has_catchment = doc.get("DEF_CatchmentMesh_data").is_some();
+    let has_mesh = doc.get("DEF_file_mesh").is_some();
+    let has_grid_res = doc.get("DEF_GRIDBASED_lon_res").is_some();
+
+    let kind = if has_site {
+        CaseKind::SinglePoint
+    } else if has_catchment {
+        CaseKind::Catchment
+    } else if has_mesh && !has_grid_res {
+        CaseKind::Unstructured
+    } else {
+        CaseKind::LatLon
+    };
+
+    let domain = match (
+        get_f64("DEF_domain%edges", &mut consumed),
+        get_f64("DEF_domain%edgen", &mut consumed),
+        get_f64("DEF_domain%edgew", &mut consumed),
+        get_f64("DEF_domain%edgee", &mut consumed),
+    ) {
+        (Some(south), Some(north), Some(west), Some(east)) => Some(DomainBounds {
+            south,
+            north,
+            west,
+            east,
+        }),
+        _ => None,
+    };
+    let blocks = match (
+        get_i64("DEF_nx_blocks", &mut consumed),
+        get_i64("DEF_ny_blocks", &mut consumed),
+    ) {
+        (Some(nx), Some(ny)) if nx > 0 && ny > 0 => Some(Blocks {
+            nx: nx as u32,
+            ny: ny as u32,
+        }),
+        _ => None,
+    };
+
+    let (mut latlon, mut single_point, mut unstructured, mut catchment) = (None, None, None, None);
+    match kind {
+        CaseKind::LatLon => {
+            let dlon = get_f64("DEF_GRIDBASED_lon_res", &mut consumed).unwrap_or(0.5);
+            let dlat = get_f64("DEF_GRIDBASED_lat_res", &mut consumed).unwrap_or(0.5);
+            let mesh_file = get_str("DEF_file_mesh", &mut consumed).filter(|s| !s.is_empty());
+            consumed.push("def_hist_lon_res".to_owned());
+            consumed.push("def_hist_lat_res".to_owned());
+            latlon = Some(LatLonConfig {
+                domain: domain.unwrap_or(DomainBounds {
+                    south: -90.0,
+                    north: 90.0,
+                    west: -180.0,
+                    east: 180.0,
+                }),
+                resolution: Resolution { dlon, dlat },
+                blocks,
+                mesh_file,
+            });
+        }
+        CaseKind::SinglePoint => {
+            single_point = Some(SinglePointConfig {
+                site_file: get_str("SITE_fsitedata", &mut consumed),
+                lon: get_f64("SITE_lon_location", &mut consumed),
+                lat: get_f64("SITE_lat_location", &mut consumed),
+                landtype: get_i64("SITE_landtype", &mut consumed).map(|v| v as i32),
+                met_file: None,
+            });
+        }
+        CaseKind::Unstructured => {
+            let mesh_file = get_str("DEF_file_mesh", &mut consumed).unwrap_or_default();
+            let hist_res = match (
+                get_f64("DEF_HIST_lon_res", &mut consumed),
+                get_f64("DEF_HIST_lat_res", &mut consumed),
+            ) {
+                (Some(dlon), Some(dlat)) => Some(Resolution { dlon, dlat }),
+                _ => None,
+            };
+            unstructured = Some(UnstructuredConfig {
+                mesh_file,
+                domain,
+                blocks,
+                hist_resolution: hist_res,
+            });
+        }
+        CaseKind::Catchment => {
+            let mesh_file = get_str("DEF_CatchmentMesh_data", &mut consumed).unwrap_or_default();
+            let neighbour_file = get_str("DEF_ElementNeighbour_file", &mut consumed);
+            catchment = Some(CatchmentConfig {
+                mesh_file,
+                neighbour_file,
+                domain,
+                blocks,
+            });
+        }
+    }
+
+    let subgrid = if get_bool("DEF_USE_PFT", &mut consumed) == Some(true) {
+        SubgridKind::Pft
+    } else if get_bool("DEF_USE_PC", &mut consumed) == Some(true) {
+        SubgridKind::Pc
+    } else {
+        SubgridKind::Lct
+    };
+    consumed.push("def_use_lct".to_owned());
+    consumed.push("def_subgrid_scheme".to_owned());
+
+    let sy = get_i64("DEF_simulation_time%start_year", &mut consumed).unwrap_or(2000) as i32;
+    let sm = get_i64("DEF_simulation_time%start_month", &mut consumed).unwrap_or(1) as u32;
+    let sd = get_i64("DEF_simulation_time%start_day", &mut consumed).unwrap_or(1) as u32;
+    let ss = get_i64("DEF_simulation_time%start_sec", &mut consumed).map(|v| v as u32);
+    let ey = get_i64("DEF_simulation_time%end_year", &mut consumed).unwrap_or(sy as i64) as i32;
+    let em = get_i64("DEF_simulation_time%end_month", &mut consumed).unwrap_or(12) as u32;
+    let ed = get_i64("DEF_simulation_time%end_day", &mut consumed).unwrap_or(31) as u32;
+    let es = get_i64("DEF_simulation_time%end_sec", &mut consumed).map(|v| v as u32);
+    let greenwich = get_bool("DEF_simulation_time%greenwich", &mut consumed);
+    let timestep_s = get_f64("DEF_simulation_time%timestep", &mut consumed);
+    let sp_year = get_i64("DEF_simulation_time%spinup_year", &mut consumed).unwrap_or(0) as i32;
+    let sp_repeat = get_i64("DEF_simulation_time%spinup_repeat", &mut consumed).unwrap_or(0) as u32;
+
+    let spinup = if sp_year > sy && sp_repeat > 0 {
+        Some(SpinupConfig {
+            mode: SpinupMode::Inline,
+            start: None,
+            end: None,
+            years: Some((sp_year - sy) as u32),
+            repeat: Some(sp_repeat),
+        })
+    } else {
+        Some(SpinupConfig {
+            mode: SpinupMode::Off,
+            start: None,
+            end: None,
+            years: None,
+            repeat: None,
+        })
+    };
+
+    let bgc = get_bool("DEF_USE_BGC", &mut consumed).map(|enabled| BgcConfig {
+        enabled,
+        nitrif: get_bool("DEF_USE_NITRIF", &mut consumed),
+        fert: get_bool("DEF_USE_FERT", &mut consumed),
+        cn_soy_fix_n: get_bool("DEF_USE_CNSOYFIXN", &mut consumed),
+        cn_init: get_str("DEF_file_cn_init", &mut consumed),
+    });
+    consumed.push("def_use_cn_init".to_owned());
+    let soil_init = get_str("DEF_file_SoilInit", &mut consumed);
+    consumed.push("def_use_soilinit".to_owned());
+
+    let riverlake = get_bool("DEF_USE_GridRiverLakeFlow", &mut consumed).map(|enabled| {
+        RiverLakeConfig {
+            enabled,
+            regional: get_bool("DEF_UnitCatchment_regional", &mut consumed),
+            file: get_str("DEF_UnitCatchment_file", &mut consumed),
+        }
+    });
+
+    let physics = PhysicsConfig {
+        bgc,
+        soil_init,
+        riverlake,
+        urban: get_bool("DEF_URBAN_RUN", &mut consumed).unwrap_or(false),
+        crop: get_bool("DEF_USE_CROP", &mut consumed).unwrap_or(false),
+        lateral_flow: get_bool("DEF_USE_CatchLateralFlow", &mut consumed).unwrap_or(false),
+    };
+
+    let land_cover_year = get_i64("DEF_LC_YEAR", &mut consumed).map(|v| v as i32);
+    let lai_monthly = get_bool("DEF_LAI_MONTHLY", &mut consumed);
+    let lai_yearly = get_bool("DEF_LAI_CHANGE_YEARLY", &mut consumed);
+    let lai_start = get_i64("DEF_LAI_START_YEAR", &mut consumed).map(|v| v as i32);
+    let lai_end = get_i64("DEF_LAI_END_YEAR", &mut consumed).map(|v| v as i32);
+    let lai = if lai_monthly.is_some()
+        || lai_yearly.is_some()
+        || lai_start.is_some()
+        || lai_end.is_some()
+    {
+        Some(LaiConfig {
+            monthly: lai_monthly,
+            change_yearly: lai_yearly,
+            start_year: lai_start,
+            end_year: lai_end,
+        })
+    } else {
+        None
+    };
+
+    let output = OutputConfig {
+        hist_freq: get_str("DEF_HIST_FREQ", &mut consumed).map(|s| s.to_ascii_lowercase()),
+        hist_groupby: get_str("DEF_HIST_groupby", &mut consumed).map(|s| s.to_ascii_lowercase()),
+        hist_mode: get_str("DEF_HIST_mode", &mut consumed).map(|s| s.to_ascii_lowercase()),
+        restart_freq: get_str("DEF_WRST_FREQ", &mut consumed).map(|s| s.to_ascii_lowercase()),
+        compress_level: get_i64("DEF_HIST_CompressLevel", &mut consumed).map(|v| v as u32),
+        hist_write_back: get_bool("DEF_HIST_WriteBack", &mut consumed),
+        hist_vars_out_default: get_bool("DEF_hist_vars_out_default", &mut consumed),
+    };
+    consumed.push("def_rest_compresslevel".to_owned());
+
+    let forcing_nml_path = get_str("DEF_forcing_namelist", &mut consumed)
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            let candidate = case_dir.join("forcing.nml");
+            candidate.is_file().then_some(candidate)
+        });
+    let forcing = forcing_nml_path
+        .as_deref()
+        .map(export_forcing)
+        .transpose()?;
+
+    // Preserve any unmapped namelist keys losslessly.
+    let mut namelist_overrides: BTreeMap<String, JsonValue> = BTreeMap::new();
+    for k in doc.paths() {
+        if consumed.iter().any(|c| c.eq_ignore_ascii_case(&k)) {
+            continue;
+        }
+        if let Some(v) = doc.get(&k) {
+            namelist_overrides.insert(k, nml_to_json(v));
+        }
+    }
+
+    // Optional CDR & Hybrid sidecars.
+    let cdr = {
+        let p = case_dir.join("cdr.toml");
+        if p.is_file() {
+            let s = std::fs::read_to_string(&p)?;
+            let tv: toml::Value = toml::from_str(&s)?;
+            Some(serde_json::to_value(tv)?)
+        } else {
+            None
+        }
+    };
+    let hybrid = {
+        let p = case_dir.join("hybrid.toml");
+        if p.is_file() {
+            let s = std::fs::read_to_string(&p)?;
+            let tv: toml::Value = toml::from_str(&s)?;
+            Some(serde_json::to_value(tv)?)
+        } else {
+            None
+        }
+    };
+
+    let cfg = ColmConfig {
+        api_version: API_VERSION.to_owned(),
+        name,
+        extends: None,
+        paths: PathsConfig {
+            root,
+            rawdata,
+            runtime,
+        },
+        case: CaseConfig {
+            kind,
+            latlon,
+            single_point,
+            unstructured,
+            catchment,
+            land_cover: LandCoverKind::Igbp,
+            subgrid,
+            land_cover_year,
+            lai,
+            physics,
+            output,
+            namelist_overrides,
+        },
+        forcing,
+        time: TimeConfig {
+            greenwich,
+            timestep_s,
+            spinup,
+            run: TimeRange {
+                start: format!("{sy:04}-{sm:02}-{sd:02}"),
+                end: format!("{ey:04}-{em:02}-{ed:02}"),
+                start_sec: ss,
+                end_sec: es,
+            },
+            segment: crate::schema::SegmentMode::None,
+        },
+        modules: ModulesConfig {
+            cdr,
+            hybrid,
+            tuning: BTreeMap::new(),
+        },
+        experiments: Vec::new(),
+        execution: ExecutionConfig::default(),
+        study: None,
+        evaluation: None,
+        postprocess: None,
+    };
+
+    serde_yaml_ng::to_string(&cfg).context("cannot serialize exported CoLM YAML")
+}
+
+fn export_forcing(path: &Path) -> Result<ForcingConfig> {
+    if !path.is_file() {
+        return Ok(ForcingConfig {
+            preset: None,
+            dir: None,
+            file: Some(path.to_string_lossy().to_string()),
+            regional: None,
+            overrides: BTreeMap::new(),
+        });
+    }
+    let text = std::fs::read_to_string(path)?;
+    if let Ok(fdoc) = colm_namelist::parse(&text) {
+        let dataset = match fdoc.get("DEF_forcing%dataset") {
+            Some(NmlValue::Str(s)) => Some(s.as_str()),
+            _ => None,
+        };
+        let dir = match fdoc.get("DEF_dir_forcing") {
+            Some(NmlValue::Str(s)) => Some(s.as_str()),
+            _ => None,
+        };
+        let regional = match fdoc.get("DEF_forcing%regional") {
+            Some(NmlValue::Bool(b)) => Some(*b),
+            _ => None,
+        };
+        if let (Some(ds), Some(d)) = (dataset, dir) {
+            if let Some((preset_name, _)) = FORCING_TEMPLATES
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(ds))
+            {
+                return Ok(ForcingConfig {
+                    preset: Some((*preset_name).to_owned()),
+                    dir: Some(d.to_owned()),
+                    file: None,
+                    regional,
+                    overrides: BTreeMap::new(),
+                });
+            }
+        }
+    }
+    Ok(ForcingConfig {
+        preset: None,
+        dir: None,
+        file: Some(path.to_string_lossy().to_string()),
+        regional: None,
+        overrides: BTreeMap::new(),
+    })
+}
+
+fn nml_to_json(v: &NmlValue) -> JsonValue {
+    match v {
+        NmlValue::Bool(b) => JsonValue::Bool(*b),
+        NmlValue::Int(i) => JsonValue::from(*i),
+        NmlValue::Real { text } => v
+            .as_f64()
+            .and_then(serde_json::Number::from_f64)
+            .map(JsonValue::Number)
+            .unwrap_or_else(|| JsonValue::String(text.clone())),
+        NmlValue::Str(s) => JsonValue::String(s.clone()),
+        NmlValue::List(items) => JsonValue::Array(items.iter().map(nml_to_json).collect()),
+    }
+}

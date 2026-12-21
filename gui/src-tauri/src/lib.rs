@@ -38,6 +38,7 @@ mod sites;
 mod ssh_credentials;
 mod workspace;
 mod xerj_manager;
+mod yaml_config;
 
 use assistant::*;
 use cdr::*;
@@ -57,6 +58,7 @@ use sidecar::*;
 use simulation_draft::*;
 use sitedata::*;
 use sites::*;
+use yaml_config::*;
 use tauri::{Emitter, Manager};
 
 #[tauri::command]
@@ -166,6 +168,10 @@ pub fn run() {
             parameter_type_defaults,
             standard_process_parameters,
             export_parameter_overrides,
+            export_case_yaml,
+            import_yaml_config,
+            validate_yaml_config,
+            init_yaml_template,
             preview_import_parameter_overrides,
             apply_import_parameter_overrides,
             list_cases,

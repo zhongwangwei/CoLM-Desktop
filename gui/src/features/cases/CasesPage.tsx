@@ -82,6 +82,49 @@ export default function CasesPage() {
   const [forcingInputError, setForcingInputError] = useState('');
   const [forcingProbe, setForcingProbe] = useState<ForcingLayoutProbe | null>(null);
   const [forcingPicker, setForcingPicker] = useState(false);
+  const [yamlNotice, setYamlNotice] = useState<{ tone: 'info' | 'error'; text: string } | null>(
+    null,
+  );
+  async function handleImportYaml() {
+    setYamlNotice(null);
+    try {
+      const res = await invoke<{
+        cancelled: boolean;
+        root?: string | null;
+        cases: string[];
+        warnings: string[];
+      }>('import_yaml_config', { yamlPath: null, outDir: null });
+      if (res.cancelled) return;
+      const msg = t(
+        `已导入并生成 ${res.cases.length} 个算例到：${res.root ?? ''}`,
+        `Imported and rendered ${res.cases.length} case(s) to: ${res.root ?? ''}`,
+      );
+      setYamlNotice({ tone: 'info', text: msg });
+      notify(msg);
+    } catch (e) {
+      const msg = String(e);
+      setYamlNotice({ tone: 'error', text: msg });
+      notify(msg, true);
+    }
+  }
+  async function handleExportYaml() {
+    if (!dir) return;
+    setYamlNotice(null);
+    try {
+      const res = await invoke<{ cancelled: boolean; path?: string | null }>('export_case_yaml', {
+        caseDir: dir,
+        outPath: null,
+      });
+      if (res.cancelled) return;
+      const msg = t(`已导出 YAML 到：${res.path ?? ''}`, `Exported YAML to: ${res.path ?? ''}`);
+      setYamlNotice({ tone: 'info', text: msg });
+      notify(msg);
+    } catch (e) {
+      const msg = String(e);
+      setYamlNotice({ tone: 'error', text: msg });
+      notify(msg, true);
+    }
+  }
   // 单点算例的站点文件带了哪几套分类（第 4 步的 IGBP/USGS 卡片用）；读不到就不限制。
   const [siteClasses, setSiteClasses] = useState<{
     dir: string;
@@ -1133,7 +1176,13 @@ export default function CasesPage() {
               label={t('打开项目', 'Open project')}
               run={() => navigate('history')}
             />
+            <ActionButton
+              action="case-import-yaml"
+              label={t('导入 YAML', 'Import YAML')}
+              run={handleImportYaml}
+            />
           </div>
+          {yamlNotice && <Notice tone={yamlNotice.tone}>{yamlNotice.text}</Notice>}
         </Card>
       </div>
     );
@@ -1260,6 +1309,18 @@ export default function CasesPage() {
             {state.caseTab === 'settings' ? (
               <>
                 <ActionButton
+                  action="case-import-yaml"
+                  label={t('导入 YAML', 'Import YAML')}
+                  variant="ghost"
+                  run={handleImportYaml}
+                />
+                <ActionButton
+                  action="case-export-yaml"
+                  label={t('导出 YAML', 'Export YAML')}
+                  variant="ghost"
+                  run={handleExportYaml}
+                />
+                <ActionButton
                   action="case-tab-runs"
                   label={t('运行记录', 'Run history')}
                   variant="ghost"
@@ -1292,6 +1353,7 @@ export default function CasesPage() {
             onChange={setStep}
           />
           {error && <Notice tone="error">{error}</Notice>}
+          {yamlNotice && <Notice tone={yamlNotice.tone}>{yamlNotice.text}</Notice>}
           {effectiveProfile?.crop_problem && (
             <Notice tone="warning">
               {t(

@@ -1,0 +1,47 @@
+# ==============================================================================
+# CoLM-Desktop 单点站点最小示例（api_version: colm/v1）
+# 校验：colm-cli config validate examples/colm_single_point.yaml --no-path-check 1
+# ==============================================================================
+api_version: colm/v1
+name: at_neu_demo
+
+paths:
+  root: ./runs/at_neu_demo
+
+case:
+  kind: single_point
+  # [范例 B] single_point —— 单点站点模拟 [当前启用]
+  single_point:
+    site_file: examples/Sitedata/AT-Neu_2002-2012_FLUXNET2015_Sitedata.nc
+    met_file: examples/Forcing/AT-Neu_2002-2012_FLUXNET2015_Met.nc
+    # 若无现成 site_file，可只填 lon/lat 由 site-new 从 rawdata 抽取：
+    # lon: 11.3175
+    # lat: 47.1167
+    # landtype: 10
+  # 其他三种网格模式范例（latlon / unstructured / catchment）可通过
+  # `colm-cli config init` 生成完整注释模板。
+  land_cover: igbp
+  subgrid: lct
+  output:
+    hist_freq: hourly
+
+time:
+  greenwich: false
+  timestep_s: 1800
+  spinup:
+    mode: inline
+    years: 1
+    repeat: 1
+  run:
+    start: 2002-01-01
+    end: 2003-12-31
+
+execution:
+  engine: rust
+  preprocessors: rust
+  target: local
+
+evaluation:
+  obs: examples/Observation/AT-Neu_2002-2012_FLUXNET2015_Flux.nc
+  corrected: true
+  vars: [Rnet, Qle, Qh, NEE]

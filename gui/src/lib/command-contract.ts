@@ -3306,6 +3306,46 @@ export const commandContract = {
       "required": false,
       "rust_type": "Option<Value>"
     }
+  },
+  "export_case_yaml": {
+    "caseDir": {
+      "required": true,
+      "rust_type": "String"
+    },
+    "outPath": {
+      "required": false,
+      "rust_type": "Option<String>"
+    }
+  },
+  "import_yaml_config": {
+    "yamlPath": {
+      "required": false,
+      "rust_type": "Option<String>"
+    },
+    "outDir": {
+      "required": false,
+      "rust_type": "Option<String>"
+    }
+  },
+  "validate_yaml_config": {
+    "yamlPath": {
+      "required": true,
+      "rust_type": "String"
+    },
+    "checkPaths": {
+      "required": true,
+      "rust_type": "bool"
+    }
+  },
+  "init_yaml_template": {
+    "kind": {
+      "required": true,
+      "rust_type": "String"
+    },
+    "outPath": {
+      "required": false,
+      "rust_type": "Option<String>"
+    }
   }
 } as const;
 export type Command = keyof typeof commandContract;
