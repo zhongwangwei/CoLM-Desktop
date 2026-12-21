@@ -60,8 +60,8 @@ mod wetland;
 use anyhow::{bail, ensure, Result};
 
 use super::{
-    soisno_slot, EvapKind, MaterialPhysics, MaterialSet, PatchMaterialState, MAX_SNOW_LAYERS,
-    SOIL_LAYERS, SOISNO_LAYERS, TRC_TINY, TRC_WATER_MIN_FOR_RATIO,
+    soisno_slot, EvapKind, MaterialPhysics, MaterialPools, MaterialSet, PatchMaterialState,
+    MAX_SNOW_LAYERS, SOIL_LAYERS, SOISNO_LAYERS, TRC_TINY, TRC_WATER_MIN_FOR_RATIO,
 };
 pub use common::{
     aquifer_actual_mass, aquifer_actual_water, aquifer_isotope_ratio, aquifer_isotope_state_valid,
@@ -245,6 +245,61 @@ fn current_liq_ratio(
         0.0
     } else {
         ratio_layer[k]
+    }
+}
+
+/// `move_matched_layer_residual`（`MOD_MT_SoilWater.F90:2473-2505`）：
+/// 当 `reconcile_internal_soil_flow` 跳过（例如冻层隔断或 `water_shadow` 舍入略负）时，
+/// 柱内正负抵消的水量失配从失水层按其当前浓度搬到得水层，精确守恒且不记入数值残差；
+/// 只有不能抵消的净余量才留给后面的残差账。
+fn move_matched_layer_residual(
+    p: &mut MaterialPools,
+    water_shadow: &mut [f64; SOIL_LAYERS],
+    wliq_soisno: &[f64; SOISNO_LAYERS],
+    ratio_layer: &[f64; SOIL_LAYERS],
+    nonvolatile: bool,
+) {
+    let nl = SOIL_LAYERS as i32;
+    let mut resid = [0.0; SOIL_LAYERS];
+    let mut lost = 0.0;
+    let mut gained = 0.0;
+    for j in 1..=nl {
+        let k = soil_slot(j);
+        let r = wliq_soisno[soisno_slot(j)] - water_shadow[k];
+        resid[k] = r;
+        if r < -TRC_TINY {
+            lost += -r;
+        } else if r > TRC_TINY {
+            gained += r;
+        }
+    }
+    let matched = lost.min(gained);
+    if matched <= TRC_TINY {
+        return;
+    }
+    let mut pooled = 0.0;
+    for j in 1..=nl {
+        let k = soil_slot(j);
+        if resid[k] >= -TRC_TINY {
+            continue;
+        }
+        let slot = soisno_slot(j);
+        let w = -resid[k] * (matched / lost);
+        let ratio = current_liq_ratio(water_shadow, &p.wliq_soisno, ratio_layer, nonvolatile, j);
+        let moved = (w * ratio.max(0.0)).min(p.wliq_soisno[slot].max(0.0));
+        p.wliq_soisno[slot] -= moved;
+        water_shadow[k] -= w;
+        pooled += moved;
+    }
+    for j in 1..=nl {
+        let k = soil_slot(j);
+        if resid[k] <= TRC_TINY {
+            continue;
+        }
+        let slot = soisno_slot(j);
+        let w = resid[k] * (matched / gained);
+        p.wliq_soisno[slot] += pooled * (w / matched);
+        water_shadow[k] += w;
     }
 }
 
@@ -1432,6 +1487,13 @@ pub fn material_soil_water(
                 permeable,
             );
         }
+        move_matched_layer_residual(
+            &mut p,
+            &mut water_shadow,
+            input.wliq_soisno,
+            &ratio_layer,
+            nonvolatile,
+        );
 
         // 余下的数值失配按层当前浓度搬运，并显式记为数值源汇。
         for j in 1..=nl {
@@ -1489,10 +1551,24 @@ pub fn material_soil_water(
         }
 
         for j in lb..=nl {
+            let slot = s(j);
+            // N04：宿主冰耗尽（<= TRC_WATER_MIN_FOR_RATIO）时把滞留冰相的非挥发溶质并入
+            // 液相（有液态载体时）或固相，避免冰相库存脱离平衡。
+            if nonvolatile
+                && p.wice_soisno[slot] > TRC_TINY
+                && input.wice_soisno[slot].max(0.0) <= TRC_WATER_MIN_FOR_RATIO
+            {
+                if input.wliq_soisno[slot].max(0.0) > TRC_WATER_MIN_FOR_RATIO {
+                    p.wliq_soisno[slot] += p.wice_soisno[slot];
+                } else {
+                    p.solid_soisno[slot] += p.wice_soisno[slot];
+                }
+                p.wice_soisno[slot] = 0.0;
+            }
             material.equilibrate_dissolved(
-                input.wliq_soisno[s(j)].max(0.0),
-                &mut p.wliq_soisno[s(j)],
-                &mut p.solid_soisno[s(j)],
+                input.wliq_soisno[slot].max(0.0),
+                &mut p.wliq_soisno[slot],
+                &mut p.solid_soisno[slot],
             );
         }
         material.equilibrate_dissolved(input.wa, &mut p.wa, &mut p.subsurface_solid);

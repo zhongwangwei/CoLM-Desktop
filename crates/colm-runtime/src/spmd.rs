@@ -108,6 +108,13 @@ impl SpmdPlan {
         self.local().patch_count()
     }
 
+    /// Global contiguous patch range `[start..end)` owned by `rank`.
+    pub fn rank_patch_range(&self, rank: usize) -> Option<std::ops::Range<usize>> {
+        let blocks = self.assignment.rank(rank).ok()?;
+        let start = *blocks.global_offsets().first()?;
+        Some(start..start + blocks.patch_count())
+    }
+
     /// 本 rank 计划表的 u64 序列；root 用同一函数算每个 rank 的期望值。
     fn plan_values(&self, rank: usize) -> Vec<u64> {
         let blocks = self

@@ -260,6 +260,7 @@ impl SpatialRuntime {
             Option<&crate::river::RiverModel>,
             Option<&crate::material::ForcingCache<'_>>,
             Option<&crate::catchment::runtime::CatchmentRuntime>,
+            Option<&mut super::exchange::PatchExchange>,
         ) -> Result<()>,
     {
         ensure!(
@@ -410,6 +411,7 @@ impl SpatialRuntime {
                 let river = self.river.as_ref().map(|(river, _)| river);
                 let material_forcing = self.material_forcing.as_ref();
                 let scales = optimizer.as_ref();
+                let patch_timing = timer.last.is_some();
                 // 被遮蔽的 patch 没有输出（`None`）。
                 let (mut outputs, carries): (Vec<Option<PatchOutput>>, Vec<crate::PatchOutputCarry>) =
                     templates
@@ -417,8 +419,9 @@ impl SpatialRuntime {
                         .zip(next_states.par_iter_mut())
                         .zip(steps.par_iter())
                         .enumerate()
-                        .map(
-                            |(index, ((template, state), step))| -> Result<(
+                        .map_init(
+                            || LocalPatchSubTimers(patch_timing.then_some([0; 5])),
+                            |local_timers, (index, ((template, state), step))| -> Result<(
                                 Option<PatchOutput>,
                                 crate::PatchOutputCarry,
                             )> {
@@ -478,12 +481,13 @@ impl SpatialRuntime {
                                         }),
                                 };
                                 let scale = scales.map(|optimizer| optimizer.scale(index));
-                                let output = crate::advance_patch(
+                                let output = crate::advance_patch_timed(
                                     *step,
                                     template,
                                     &binding,
                                     state,
                                     scale,
+                                    local_timers.0.as_mut(),
                                 )
                                 .with_context(|| format!("patch {index}"))?;
                                 let carry =
@@ -497,7 +501,11 @@ impl SpatialRuntime {
                         .unzip();
                 // （`CNFireArea` 原来对 `tsoi17` 整列赋值、需在此广播；upstream-bugs 第 61 条已修，各 patch 只写自己的。）
                 // `material_report`：一步里所有 patch 推进完之后（`CoLMDRIVER.F90:392-393`）。
-                crate::material::report_after_patches(templates)?;
+                if let Some(exchange) = exchange.as_deref_mut() {
+                    crate::material::report_after_patches_spmd(templates, exchange)?;
+                } else {
+                    crate::material::report_after_patches(templates)?;
+                }
                 timer.mark("patches");
                 // `CoLM.F90:544-546`：`lateral_flow (idate(1), deltim)`，预热期也做。
                 if let Some(catchment) = self.catchment.as_mut() {
@@ -519,16 +527,68 @@ impl SpatialRuntime {
                         if let Some(exchange) = exchange.as_deref_mut() {
                             // 复制河网方案：各 rank 拿同一份全局输入、同一份全局河网状态，
                             // 跑同一个 `RiverModel::step`，所以结果与单进程逐位相同。
-                            //
-                            // 只有漫滩回馈开着才需要 `fevpg_fld`/`qinfl_fld`；默认 flood 关，
-                            // 原来仍每步 all-gather 两份 45.7 MB 数组，白付 2/3 通信。
-                            let runoff = exchange.all_gather_f64(&local_runoff)?;
+                            ensure!(
+                                river.flood.as_ref().is_none_or(|f| f.material.is_none()),
+                                "multi-process river flood material exchange is not supported yet"
+                            );
+                            ensure!(
+                                river.sediment.is_none(),
+                                "multi-process river sediment is not supported yet"
+                            );
+                            ensure!(
+                                river.methane_flood.is_none(),
+                                "multi-process river methane flood is not supported yet"
+                            );
+                            let transport_indices: Vec<usize> = river
+                                .materials
+                                .as_ref()
+                                .map(|m| m.set.transport_indices().collect())
+                                .unwrap_or_default();
+                            let local_mat_arrays: Vec<Vec<f64>> = transport_indices
+                                .iter()
+                                .map(|&itrc| {
+                                    next_states
+                                        .iter()
+                                        .map(|state| {
+                                            state.material.as_deref().map_or(0.0, |track| {
+                                                track.state.step[itrc].rnof_step
+                                            })
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                                .collect();
+                            let local_air_temp: Option<Vec<f64>> = river.cdr.as_ref().map(|_| {
+                                patch_forcing.iter().map(|forcing| forcing.t).collect()
+                            });
+                            let mut batch: Vec<&[f64]> =
+                                Vec::with_capacity(1 + local_mat_arrays.len() + 1);
+                            batch.push(&local_runoff);
+                            for arr in &local_mat_arrays {
+                                batch.push(arr);
+                            }
+                            if let Some(air) = local_air_temp.as_deref() {
+                                batch.push(air);
+                            }
+                            let mut gathered_batch = exchange.all_gather_f64_multi(&batch)?;
+                            let mut drained = gathered_batch.drain(..);
+                            let runoff = drained.next().expect("runoff slot");
                             ensure!(
                                 runoff.len() == included.len(),
                                 "the gathered runoff has {} patches but the river filter has {}",
                                 runoff.len(),
                                 included.len()
                             );
+                            let material_runoff = river.materials.as_ref().map(|materials| {
+                                let mut slots = vec![Vec::new(); materials.set.len()];
+                                for &itrc in &transport_indices {
+                                    slots[itrc] = drained.next().expect("material runoff slot");
+                                }
+                                slots
+                            });
+                            let global_air_temp = river
+                                .cdr
+                                .as_ref()
+                                .map(|_| drained.next().expect("cdr air temp slot"));
                             if let Some(flood) = river.flood.as_mut() {
                                 // `CoLMDRIVER` 把 `fevpg_fld`/`qinfl_fld` 写进
                                 // `flood_evap/infil_patch`。先保留上一步的值（被遮蔽的 patch
@@ -559,23 +619,18 @@ impl SpatialRuntime {
                                 flood.infil_mm_s = infiltration;
                             }
                             timer.mark("river gather");
-                            ensure!(
-                                river.cdr.is_none(),
-                                "multi-process river CDR chemistry is not supported yet"
-                            );
+                            if let Some(air_temp_k) = global_air_temp.as_deref() {
+                                river.update_cdr_forcing(air_temp_k, included, co2);
+                            }
                             river.step(
                                 &runoff,
-                                None,
+                                material_runoff.as_deref(),
                                 None,
                                 included,
                                 time_step_seconds,
                                 clock.end_time.year,
                             )?;
                             timer.mark("river step");
-                            ensure!(
-                                river.methane_flood.is_none(),
-                                "multi-process river methane flood is not supported yet"
-                            );
                         } else {
                             // 单进程：局部数组就是全局数组，保持原来的顺序写法。
                             if let Some(flood) = river.flood.as_mut() {
@@ -751,6 +806,9 @@ impl SpatialRuntime {
                         let export = history
                             .as_deref_mut()
                             .and_then(|history| history.session.take_export());
+                        let schema_bits = history
+                            .as_deref()
+                            .map_or(0u8, |h| h.session.encode_schema_flags());
                         let due = export.is_some();
                         let raw_at_end = export
                             .as_ref()
@@ -760,10 +818,15 @@ impl SpatialRuntime {
                                 .as_ref()
                                 .map(|(_, accumulators)| accumulators.as_slice()),
                         )?;
+                        // Gather 1-byte schema flags alongside history exports so root sees
+                        // union of urban/dynamic_lake/etc across all ranks.
+                        let gathered_flags = exchange.gather_bytes(&[schema_bits])?;
                         // 只 gather 给 root：全球 31 GB 的原始累加器不能再 broadcast 给每个 rank
                         // （会超过 16 GiB 单帧上限，也浪费 8 倍网络/内存）。
                         let gathered = exchange.gather_bytes(&payload)?;
                         if exchange.is_root() {
+                            let gathered_flags = gathered_flags
+                                .context("the root did not receive history schema flags")?;
                             let gathered =
                                 gathered.context("the root did not receive the history gather")?;
                             let mut exports = parse_history_exports(&gathered, exchange.size())?;
@@ -784,11 +847,51 @@ impl SpatialRuntime {
                                 if let Some(local) = history.as_deref() {
                                     writer.session.copy_schema_flags_from(&local.session);
                                 }
+                                for &bits in &gathered_flags {
+                                    writer.session.merge_schema_flag_bits(bits);
+                                }
                                 writer.session.install_accumulators(accumulators)?;
                                 if let Some(path) =
                                     writer.session.write_due_record(clock.end_time)?
                                 {
                                     writer.files.push(path);
+                                }
+                            }
+                        }
+                        if history
+                            .as_deref()
+                            .is_some_and(|h| h.session.has_material_variables())
+                        {
+                            let mat_export = history
+                                .as_deref_mut()
+                                .and_then(|h| h.session.take_material_export());
+                            let mat_payload = crate::history::encode_material_export(
+                                mat_export
+                                    .as_ref()
+                                    .map(|(_, nac, patches)| (*nac, patches.as_slice())),
+                            );
+                            let gathered_mat = exchange.gather_bytes(&mat_payload)?;
+                            if exchange.is_root() {
+                                let gathered_mat = gathered_mat
+                                    .context("the root did not receive material history gather")?;
+                                if let Some((nac, global_mat_patches)) =
+                                    crate::history::parse_material_exports(
+                                        &gathered_mat,
+                                        exchange.size(),
+                                    )?
+                                {
+                                    let writer = writer
+                                        .as_deref_mut()
+                                        .context("the root has no global history writer")?;
+                                    if let Some(path) =
+                                        writer.session.write_due_material_record(
+                                            clock.end_time,
+                                            nac,
+                                            &global_mat_patches,
+                                        )?
+                                    {
+                                        writer.files.push(path);
+                                    }
                                 }
                             }
                         }
@@ -799,8 +902,14 @@ impl SpatialRuntime {
                             if let Some((river, _)) = self.river.as_mut() {
                                 if !exchange.is_root() && raw_at_end {
                                     river.raw_history_at_end = Some(river.history.clone());
+                                    if let Some(materials) = river.materials.as_mut() {
+                                        materials.snapshot_hist_at_end();
+                                    }
                                 }
                                 river.history.reset();
+                                if let Some(materials) = river.materials.as_mut() {
+                                    materials.history.reset();
+                                }
                             }
                         }
                     }
@@ -843,6 +952,7 @@ impl SpatialRuntime {
                     self.river.as_ref().map(|(river, _)| river),
                     cache.as_ref(),
                     self.catchment.as_ref(),
+                    exchange.as_deref_mut(),
                 )?;
                 // 715k 个 PatchOutput 的 Box 若等 Vec 在步末析构，会串行 free 上秒级；
                 // 回调之后已经没人引用，直接并行释放（0.1° 全球实测 “other” 占 32%）。
@@ -864,6 +974,16 @@ impl SpatialRuntime {
     }
 }
 
+struct LocalPatchSubTimers(Option<[u64; 5]>);
+
+impl Drop for LocalPatchSubTimers {
+    fn drop(&mut self) {
+        if let Some(acc) = self.0.take() {
+            crate::PATCH_SUB_TIMERS.flush_local(&acc);
+        }
+    }
+}
+
 /// `COLM_RS_TIMING=1`：主循环各段的墙钟累计，运行结束时打到标准错误（只为性能剖析，不影响结果）。
 struct PhaseTimer {
     last: Option<std::time::Instant>,
@@ -872,7 +992,10 @@ struct PhaseTimer {
 
 impl PhaseTimer {
     fn from_env() -> Self {
-        let on = std::env::var_os("COLM_RS_TIMING").is_some_and(|v| v != "0");
+        let on = std::env::var_os("COLM_RS_TIMING").is_some_and(|v| v != "0" && !v.is_empty());
+        if on {
+            crate::PATCH_SUB_TIMERS.reset();
+        }
         Self {
             last: on.then(std::time::Instant::now),
             totals: Vec::new(),
@@ -901,6 +1024,20 @@ impl PhaseTimer {
             eprintln!(
                 "  {name:<26} {secs:8.2} s  {:5.1}%",
                 100.0 * secs / all.max(1e-9)
+            );
+        }
+        let [lct_s, mat_s, opt_s, bgc_s, cdr_s] = crate::PATCH_SUB_TIMERS.totals_secs();
+        let cpu_sum = lct_s + mat_s + opt_s + bgc_s + cdr_s;
+        if cpu_sum > 0.0 {
+            eprintln!(
+                "  patches soil CPU breakdown (sum={cpu_sum:.2} s across threads): \
+                 lct_soil={lct_s:.2}s ({:.1}%) mat_end={mat_s:.2}s ({:.1}%) \
+                 optics={opt_s:.2}s ({:.1}%) bgc={bgc_s:.2}s ({:.1}%) cdr={cdr_s:.2}s ({:.1}%)",
+                100.0 * lct_s / cpu_sum,
+                100.0 * mat_s / cpu_sum,
+                100.0 * opt_s / cpu_sum,
+                100.0 * bgc_s / cpu_sum,
+                100.0 * cdr_s / cpu_sum,
             );
         }
     }
@@ -983,7 +1120,7 @@ fn read_u64(bytes: &[u8], offset: &mut usize) -> Result<u64> {
     Ok(u64::from_le_bytes(slice.try_into().expect("8 bytes")))
 }
 
-/// `hist_out` 的累加：每个网格元先聚合一次近地面诊断，再逐 patch 交给会话。
+/// `hist_out` 的累加：每个网格元先聚合一次近地面诊断，再逐 patch 并行交给会话。
 #[allow(clippy::too_many_arguments)]
 fn push_history(
     history: &mut super::history::SpatialHistory,
@@ -1006,73 +1143,71 @@ fn push_history(
         reference.catch_lateral = catchment.is_some();
         reference
     };
-    let mut jobs: Vec<
-        Option<(
-            crate::history::HistoryJob<'_>,
-            Option<crate::history::HistoryOverrides>,
-        )>,
-    > = (0..templates.len()).map(|_| None).collect();
-    for range in history.elements.ranges.clone() {
-        // 网格元诊断只用未遮蔽的 patch（`filter = patchmask .and. forcmask_pch`）；
-        // 全元都被遮蔽时上游 `CYCLE`，诊断留 `spval`。
-        let inputs = range
-            .clone()
-            .filter_map(|index| {
-                outputs[index].as_ref().map(|output| {
-                    (
-                        crate::history::patch_surface_input(
-                            &templates[index],
-                            output,
-                            reference(index),
-                        ),
-                        history.elements.fractions[index],
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-        let element = if inputs.is_empty() {
-            None
-        } else {
-            Some(
-                colm_core::history_diagnostics(crate::history::element_surface_input(&inputs)?)
-                    .context("cannot recompute the element near-surface diagnostics")?,
-            )
-        };
-        history.session.set_element_surface(element);
-        for index in range {
-            // `lateral_flow` 改写过的 patch 量（`rsur`/`rsub`/`rnof`/`wat`/`h2osoi` 与流域独有的三项）。
-            let overrides = catchment.and_then(|c| c.history_overrides(index));
-            let job = match &outputs[index] {
-                Some(output) => crate::patch_history_job(
-                    &mut history.session,
-                    &templates[index],
-                    &states[index],
-                    output,
-                    reference(index),
-                )?,
-                None => history
-                    .session
-                    .push_masked_job(&templates[index], &states[index])?,
-            };
+    let mut element_of_patch = vec![usize::MAX; templates.len()];
+    for (element_index, range) in history.elements.ranges.iter().enumerate() {
+        for index in range.clone() {
             ensure!(
-                jobs[index].is_none(),
+                element_of_patch[index] == usize::MAX,
                 "patch {index} belongs to two history elements"
             );
-            jobs[index] = Some((job, overrides));
+            element_of_patch[index] = element_index;
         }
     }
-    // 生成任务（设会话标志、取网格元诊断）按 patch 串行；累加按 patch 并行（`push_jobs`）。
-    let jobs = jobs
-        .into_iter()
-        .enumerate()
-        .map(|(index, job)| job.with_context(|| format!("patch {index} has no history element")))
+    for (index, &element_index) in element_of_patch.iter().enumerate() {
+        ensure!(
+            element_index != usize::MAX,
+            "patch {index} has no history element"
+        );
+    }
+    // 网格元近地面诊断按网格元并行计算，不再串行构造闭包。
+    let element_surfaces = history
+        .elements
+        .ranges
+        .par_iter()
+        .map(|range| -> Result<Option<colm_core::HistoryDiagnostics>> {
+            // 网格元诊断只用未遮蔽的 patch（`filter = patchmask .and. forcmask_pch`）；
+            // 全元都被遮蔽时上游 `CYCLE`，诊断留 `spval`。
+            let inputs = range
+                .clone()
+                .filter_map(|index| {
+                    outputs[index].as_ref().map(|output| {
+                        (
+                            crate::history::patch_surface_input(
+                                &templates[index],
+                                output,
+                                reference(index),
+                            ),
+                            history.elements.fractions[index],
+                        )
+                    })
+                })
+                .collect::<Vec<_>>();
+            if inputs.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(
+                    colm_core::history_diagnostics(crate::history::element_surface_input(&inputs)?)
+                        .context("cannot recompute the element near-surface diagnostics")?,
+                ))
+            }
+        })
         .collect::<Result<Vec<_>>>()?;
     let end = steps
         .first()
         .context("a history step needs at least one patch")?
         .clock
         .end_time;
-    if let Some(path) = history.session.push_jobs(end, jobs)? {
+    let overrides_of = |index: usize| catchment.and_then(|c| c.history_overrides(index));
+    if let Some(path) = history.session.push_spatial_step(
+        end,
+        templates,
+        states,
+        outputs,
+        &element_of_patch,
+        &element_surfaces,
+        &reference,
+        &overrides_of,
+    )? {
         history.files.push(path);
     }
     history.session.set_element_surface(None);

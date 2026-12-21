@@ -899,18 +899,14 @@ pub fn build_soil_column_forcing(
 
     let npp_gc_m2_yr = bgc
         .and_then(|b| {
-            let valid: Vec<f64> = b
+            let (sum, count) = b
                 .pft
                 .annsum_npp_p
                 .iter()
                 .copied()
                 .filter(|v| v.is_finite() && *v > 0.0 && *v > -1.0e20)
-                .collect();
-            if valid.is_empty() {
-                None
-            } else {
-                Some(valid.iter().sum::<f64>() / valid.len() as f64)
-            }
+                .fold((0.0_f64, 0usize), |(s, c), v| (s + v, c + 1));
+            (count > 0).then(|| sum / count as f64)
         })
         .unwrap_or(600.0);
 

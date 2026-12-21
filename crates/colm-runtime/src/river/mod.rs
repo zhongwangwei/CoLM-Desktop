@@ -593,16 +593,70 @@ impl RiverModel {
         {
             return;
         }
-        let valid: Vec<bool> = included
+        let routing = &self.routing;
+        let ngrid = routing.grids.len();
+        let mut temp_grid = vec![0.0; ngrid];
+        let mut area_grid = vec![0.0; ngrid];
+        for ((parts, &t), &keep) in routing
+            .patch_parts
             .iter()
             .zip(patch_air_temp_k)
-            .map(|(&keep, &t)| keep && t.is_finite() && t > 150.0 && t < 360.0)
-            .collect();
-        let temp_sum = remap_to_catchments(&self.routing, patch_air_temp_k, &valid, n);
-        let area_sum = remap_to_catchments(&self.routing, &vec![1.0; valid.len()], &valid, n);
-        for i in 0..n {
-            if area_sum[i] > 0.0 {
-                cdr.air_temp_k[i] = temp_sum[i] / area_sum[i];
+            .zip(included)
+        {
+            if !(keep && t.is_finite() && t > 150.0 && t < 360.0) {
+                continue;
+            }
+            for &(k, area) in parts {
+                let t_term = t * area;
+                temp_grid[k] = if temp_grid[k] == 0.0 {
+                    t_term
+                } else {
+                    temp_grid[k] + t_term
+                };
+                area_grid[k] = if area_grid[k] == 0.0 {
+                    area
+                } else {
+                    area_grid[k] + area
+                };
+            }
+        }
+        for ((tv, av), &area) in temp_grid
+            .iter_mut()
+            .zip(area_grid.iter_mut())
+            .zip(&routing.grid_area)
+        {
+            if area > 0.0 {
+                *tv /= area;
+                *av /= area;
+            }
+        }
+        for (i, entries) in &routing.catchments {
+            if *i >= n {
+                continue;
+            }
+            let mut t_sum = 0.0;
+            let mut a_sum = 0.0;
+            for &(k, area) in entries {
+                let Some(k) = k else { continue };
+                let tv = temp_grid[k];
+                if tv != 0.0 {
+                    t_sum = if t_sum == 0.0 {
+                        tv * area
+                    } else {
+                        t_sum + tv * area
+                    };
+                }
+                let av = area_grid[k];
+                if av != 0.0 {
+                    a_sum = if a_sum == 0.0 {
+                        av * area
+                    } else {
+                        a_sum + av * area
+                    };
+                }
+            }
+            if a_sum > 0.0 {
+                cdr.air_temp_k[*i] = t_sum / a_sum;
             }
         }
     }
@@ -687,23 +741,20 @@ impl RiverModel {
         if let Some(materials) = self.materials.as_mut() {
             let material_runoff = material_runoff
                 .context("river materials need the patch runoff material (trc_rnof_step)")?;
-            let mut trc = vec![vec![0.0; self.network.len()]; materials.set.len()];
-            for itrc in materials.set.transport_indices().collect::<Vec<_>>() {
-                let uc = remap_to_catchments(
-                    routing,
-                    &material_runoff[itrc],
-                    included,
-                    self.network.len(),
-                );
+            let n_uc = self.network.len();
+            let transport_indices: Vec<usize> = materials.set.transport_indices().collect();
+            let mapped_uc: Vec<(usize, Vec<f64>)> = transport_indices
+                .par_iter()
+                .map(|&itrc| (itrc, remap_to_catchments(routing, &material_runoff[itrc], included, n_uc)))
+                .collect();
+            for (i, _) in &routing.catchments {
+                materials.acc_rnof_ref[*i] += (rnof_uc[*i] * 1.0e-3) * deltime;
+            }
+            for (itrc, uc) in mapped_uc {
                 for (i, _) in &routing.catchments {
-                    trc[itrc][*i] = uc[*i] * 1.0e-3;
+                    materials.acc_inp[itrc][*i] += uc[*i] * 1.0e-3;
                 }
             }
-            let mut depth = vec![0.0; self.network.len()];
-            for (i, _) in &routing.catchments {
-                depth[*i] = (rnof_uc[*i] * 1.0e-3) * deltime;
-            }
-            materials.input_from_runoff(&depth, &trc);
         }
         // `material_lifecycle_route_forcing_put`：泥沙的降水 `forc_prc + forc_prl`（mm/s），只取
         // 有效、非负的 patch；单元流域上的值是有效面积上的平均，另给有效面积占单元流域的份额。
@@ -841,6 +892,8 @@ impl RiverModel {
             bif: sediment.bif_acc.as_ref(),
             levee: levee.filter(|_| sediment.levee.is_some()),
         });
+        let timing_on = river_timing_enabled();
+        let t0 = timing_on.then(std::time::Instant::now);
         let (systems, results): (Vec<&network::RiverSystem>, Vec<SystemResult<'_>>) =
             match (bif_run, self.bifurcation.as_ref()) {
                 (Some(run), Some((_, global))) => (
@@ -861,30 +914,43 @@ impl RiverModel {
                         sed_acc,
                     )],
                 ),
-                _ => (
-                    net.systems.iter().collect(),
-                    net.systems
+                _ => {
+                    let mut order: Vec<usize> = (0..net.systems.len()).collect();
+                    order.sort_by(|&a, &b| net.systems[b].cells.len().cmp(&net.systems[a].cells.len()));
+                    let mut ordered_results: Vec<(usize, SystemResult<'_>)> = order
                         .par_iter()
-                        .map(|system| {
-                            route_system(
-                                net,
-                                system,
-                                state,
-                                history,
-                                levee,
-                                resv,
-                                None,
-                                momentum_limit,
-                                storage_limit,
-                                acctime,
-                                &guard,
-                                record,
-                                sed_acc,
+                        .with_max_len(1)
+                        .map(|&idx| {
+                            (
+                                idx,
+                                route_system(
+                                    net,
+                                    &net.systems[idx],
+                                    state,
+                                    history,
+                                    levee,
+                                    resv,
+                                    None,
+                                    momentum_limit,
+                                    storage_limit,
+                                    acctime,
+                                    &guard,
+                                    record,
+                                    sed_acc,
+                                ),
                             )
                         })
-                        .collect(),
-                ),
+                        .collect();
+                    ordered_results.sort_by_key(|(idx, _)| *idx);
+                    (
+                        net.systems.iter().collect(),
+                        ordered_results.into_iter().map(|(_, r)| r).collect(),
+                    )
+                }
             };
+        let water_s = t0.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let max_substeps = results.iter().map(|r| r.substeps).max().unwrap_or(0);
+        let t_scatter = timing_on.then(std::time::Instant::now);
         let mut bif_back = None;
         let mut tapes = Vec::new();
         ensure!(
@@ -955,18 +1021,24 @@ impl RiverModel {
             self.history.bifflw_lev = Some(bifflw_lev);
             self.history.bifflw_acctime = Some(bifflw_acctime);
         }
+        let scatter_s = t_scatter.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let mut replay_s = 0.0;
+        let mut cdr_s = 0.0;
         // 材料按全局子步重放这次汇流（见 [`material`]）。
         if let Some(materials) = self.materials.as_mut() {
             let cdr_terminal_before = self
                 .cdr
                 .as_ref()
                 .map(|cdr| materials.snapshot_terminal_out(&self.network, cdr.solute_indices));
+            let t_replay = timing_on.then(std::time::Instant::now);
             materials.replay(
                 &self.network,
                 self.levee.as_ref(),
                 self.bifurcation.as_ref().map(|(bif, _)| bif),
                 &tapes,
             )?;
+            replay_s = t_replay.map_or(0.0, |t| t.elapsed().as_secs_f64());
+            let t_cdr = timing_on.then(std::time::Instant::now);
             if let (Some(cdr), Some(before)) = (self.cdr.as_mut(), cdr_terminal_before.as_ref()) {
                 materials.apply_cdr_after_replay(
                     &self.network,
@@ -979,6 +1051,13 @@ impl RiverModel {
                     cdr,
                 )?;
             }
+            cdr_s = t_cdr.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        }
+        if timing_on {
+            eprintln!(
+                "colm-rs river route timing: water={water_s:.3}s (max_substeps={max_substeps}) \
+                 scatter={scatter_s:.3}s replay={replay_s:.3}s cdr={cdr_s:.3}s"
+            );
         }
         // `material_lifecycle_route_calc(acctime_rnof)`：一次汇流之后的泥沙形态步。
         if let Some(sediment) = self.sediment.as_mut() {
@@ -1131,6 +1210,14 @@ struct SystemResult<'a> {
     /// 每个单元流域最后一个子步的 `(total_floodarea, total_flooddepth)` 与汇流末的
     /// `levee_floodarea`（`publish_fldfrc_to_patches` 与 `publish_levee_fldfrc_to_patches` 的输入）。
     flood: Vec<[f64; 3]>,
+    substeps: usize,
+}
+
+fn river_timing_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("COLM_RS_TIMING").is_some_and(|v| v != "0" && !v.is_empty())
+    })
 }
 
 /// 汇流开始时交给一个河系的泥沙累加。
@@ -1389,6 +1476,7 @@ fn route_system<'a>(
     let mut collapsed = None;
     // 河系内部串行，不再按单元嵌套并行（第 696 轮）：子步内每段只有几十微秒的活，嵌套 `par_iter`
     // 在 240 线程的机器上让 128 个线程空转抢活，全球河网一天的汇流从 4 s 拖到 41 s。
+    let mut dt_group_buf = vec![0.0; n_groups];
     let any_active = |dt_res: f64, groups: Option<&Vec<f64>>| {
         groups.map_or(dt_res > 0.0, |v| v.iter().any(|x| *x > 0.0))
     };
@@ -1434,13 +1522,17 @@ fn route_system<'a>(
             ));
             break;
         }
-        let mut dt_group: Vec<f64> = match dt_res_groups.as_ref() {
-            Some(res) => res.iter().map(|r| r.min(60.0)).collect(),
-            None => vec![dt_res.min(60.0)],
-        };
+        match dt_res_groups.as_ref() {
+            Some(res) => {
+                for (dst, &r) in dt_group_buf.iter_mut().zip(res.iter()) {
+                    *dst = r.min(60.0);
+                }
+            }
+            None => dt_group_buf.fill(dt_res.min(60.0)),
+        }
         let mut dt_sys: Option<Vec<f64>> = bif.is_some().then(|| {
             (0..net.river_systems)
-                .map(|s| dt_group[groups[s]])
+                .map(|s| dt_group_buf[groups[s]])
                 .collect()
         });
         for k in 0..n {
@@ -1548,7 +1640,7 @@ fn route_system<'a>(
             let g = groups[net.river_system[i]];
             let mut dt_this = match dt_sys.as_ref() {
                 Some(dt_sys) => dt_sys[net.river_system[i]],
-                None => dt_group[g],
+                None => dt_group_buf[g],
             };
             let (w, v) = (wdsrf[k], veloc[k]);
             if built[k].is_none() && (v != 0.0 || w > 0.0) {
@@ -1579,54 +1671,52 @@ fn route_system<'a>(
                     dt_this = dt_this.min(((momen[k] * net.rivare[i]) / gradient).abs());
                 }
             }
-            dt_group[g] = dt_this.min(dt_group[g]);
+            dt_group_buf[g] = dt_this.min(dt_group_buf[g]);
             if let Some(dt_sys) = dt_sys.as_mut() {
                 let s = net.river_system[i];
                 dt_sys[s] = dt_this.min(dt_sys[s]);
             }
             binding.note(dt_this, k);
         }
-        let dt_group = match (bif.as_mut(), dt_sys.as_mut()) {
-            (Some(run), Some(dt_sys)) => {
-                let dt_group = bifurcation_substep(
-                    net,
-                    system,
-                    run,
-                    dt_sys,
-                    &groups,
-                    n_groups,
-                    dt_res_groups
-                        .as_deref()
-                        .unwrap_or(std::slice::from_ref(&dt_res)),
-                    &wdsrf,
-                    &volwater_ucat,
-                    &mut faces,
-                    &mut sums,
-                    &mut bif_sum,
-                    ReservoirView {
-                        built: &built,
-                        reservoirs: &reservoirs,
-                        q: &mut qresv,
-                    },
-                    MomentumLimit {
-                        on: momentum_limit,
-                        momen: &momen,
-                        veloc: &veloc,
-                        binding: &mut binding,
-                    },
-                    lev.as_ref().map(|lev| {
-                        (
-                            levee.expect("levee"),
-                            lev.iter().map(|l| l.0).collect::<Vec<_>>(),
-                            lev.iter().map(|l| l.1).collect::<Vec<_>>(),
-                        )
-                    }),
-                    &mut bif_lev_sum,
-                );
-                dt_group
-            }
-            _ => dt_group,
-        };
+        if let (Some(run), Some(dt_sys)) = (bif.as_mut(), dt_sys.as_mut()) {
+            let new_dt = bifurcation_substep(
+                net,
+                system,
+                run,
+                dt_sys,
+                &groups,
+                n_groups,
+                dt_res_groups
+                    .as_deref()
+                    .unwrap_or(std::slice::from_ref(&dt_res)),
+                &wdsrf,
+                &volwater_ucat,
+                &mut faces,
+                &mut sums,
+                &mut bif_sum,
+                ReservoirView {
+                    built: &built,
+                    reservoirs: &reservoirs,
+                    q: &mut qresv,
+                },
+                MomentumLimit {
+                    on: momentum_limit,
+                    momen: &momen,
+                    veloc: &veloc,
+                    binding: &mut binding,
+                },
+                lev.as_ref().map(|lev| {
+                    (
+                        levee.expect("levee"),
+                        lev.iter().map(|l| l.0).collect::<Vec<_>>(),
+                        lev.iter().map(|l| l.1).collect::<Vec<_>>(),
+                    )
+                }),
+                &mut bif_lev_sum,
+            );
+            dt_group_buf.copy_from_slice(&new_dt);
+        }
+        let dt_group = dt_group_buf.as_slice();
         let dt_global = dt_group.iter().fold(f64::INFINITY, |a, &b| a.min(b));
         let dt_for = |k: usize| dt_group[groups[net.river_system[cells[k]]]];
         last_dt = dt_global;
@@ -1887,6 +1977,7 @@ fn route_system<'a>(
             .zip(&levee_floodarea)
             .map(|([area, depth], &levee)| [area, depth, levee])
             .collect(),
+        substeps: ntimestep,
     }
 }
 

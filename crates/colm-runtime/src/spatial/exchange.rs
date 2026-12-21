@@ -78,6 +78,77 @@ impl PatchExchange {
         Ok(values)
     }
 
+    /// Batch multiple local-patch-sized `f64` arrays into a single TCP gather + broadcast round-trip.
+    pub fn all_gather_f64_multi(&mut self, arrays: &[&[f64]]) -> Result<Vec<Vec<f64>>> {
+        if arrays.is_empty() {
+            return Ok(Vec::new());
+        }
+        for (idx, slice) in arrays.iter().enumerate() {
+            ensure!(
+                slice.len() == self.local_patches,
+                "all_gather_f64_multi array {idx} has {} values for {} local patches",
+                slice.len(),
+                self.local_patches
+            );
+        }
+        let n_arr = arrays.len();
+        let mut local_buf = Vec::with_capacity(8 + n_arr * self.local_patches * 8);
+        let local_u64 = u64::try_from(self.local_patches).context("local_patches fits u64")?;
+        local_buf.extend_from_slice(&local_u64.to_le_bytes());
+        for slice in arrays {
+            for &val in *slice {
+                local_buf.extend_from_slice(&val.to_le_bytes());
+            }
+        }
+        let gathered = self.comms.gather(&local_buf)?;
+        let global = self.comms.broadcast(gathered.as_deref())?;
+
+        let mut out: Vec<Vec<f64>> = (0..n_arr)
+            .map(|_| Vec::with_capacity(self.global_patches))
+            .collect();
+        let mut pos = 0usize;
+        for _rank in 0..self.comms.size() {
+            ensure!(
+                pos + 8 <= global.len(),
+                "all_gather_f64_multi truncated at rank header"
+            );
+            let count = usize::try_from(u64::from_le_bytes(
+                global[pos..pos + 8].try_into().expect("8 bytes"),
+            ))
+            .context("rank patch count fits usize")?;
+            pos += 8;
+            let bytes_needed = count
+                .checked_mul(n_arr)
+                .and_then(|v| v.checked_mul(8))
+                .context("byte count overflow")?;
+            ensure!(
+                pos + bytes_needed <= global.len(),
+                "all_gather_f64_multi truncated in rank body"
+            );
+            for slot in &mut out {
+                for _ in 0..count {
+                    let arr: [u8; 8] = global[pos..pos + 8].try_into().expect("8 bytes");
+                    slot.push(f64::from_le_bytes(arr));
+                    pos += 8;
+                }
+            }
+        }
+        ensure!(
+            pos == global.len(),
+            "all_gather_f64_multi has {} trailing bytes",
+            global.len() - pos
+        );
+        for (idx, slot) in out.iter().enumerate() {
+            ensure!(
+                slot.len() == self.global_patches,
+                "all_gather_f64_multi array {idx} gathered {} values, expected {}",
+                slot.len(),
+                self.global_patches
+            );
+        }
+        Ok(out)
+    }
+
     /// 同 [`PatchExchange::all_gather_f64`]，用于 `included`/掩膜这类布尔数组。
     pub fn all_gather_bools(&mut self, local: &[bool]) -> Result<Vec<bool>> {
         ensure!(

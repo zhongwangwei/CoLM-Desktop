@@ -84,12 +84,13 @@ impl BgcTemplate {
         let mut state = BgcState::new(npft, BgcDims::default());
         let (global, patch_constant) = bgc_constant_paths(constant)?;
         let open = |path: &Path| -> Result<RestartFile> {
-            RestartFile::open(path)?
+            RestartFile::open_cached(path)?
                 .select_patch(patch, range.clone())
                 .with_context(|| format!("cannot select patch {patch} of {}", path.display()))
         };
-        load_constants(&RestartFile::open(&global)?, &mut state)?;
-        load_arrays(&RestartFile::open(&global)?, &mut state, false)?;
+        let global_file = RestartFile::open_cached(&global)?;
+        load_constants(&global_file, &mut state)?;
+        load_arrays(&global_file, &mut state, false)?;
         load_arrays(&open(&patch_constant)?, &mut state, false)?;
         load_arrays(&open(&bgc_time_path(time)?)?, &mut state, false)?;
         // PFT 文件里还有物理 PFT 变量（`tleaf_p` 等），由 `crate::pft` 管，这里跳过。

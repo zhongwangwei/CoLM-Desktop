@@ -37,11 +37,15 @@ fn three_processes_all_gather_patch_arrays_in_rank_order() {
                     .map(|i| (rank * 100 + i) as f64)
                     .collect::<Vec<_>>();
                 let gathered = exchange.all_gather_f64(&local).unwrap();
+                let local_b = (0..local_lengths[rank])
+                    .map(|i| -((rank * 100 + i) as f64))
+                    .collect::<Vec<_>>();
+                let multi = exchange.all_gather_f64_multi(&[&local, &local_b]).unwrap();
                 let local_bools = vec![rank % 2 == 1; local_lengths[rank]];
                 let gathered_bools = exchange.all_gather_bools(&local_bools).unwrap();
                 assert_eq!(exchange.patch_offset(), offsets[rank]);
                 assert_eq!(exchange.global_patches(), global);
-                (gathered, gathered_bools)
+                (gathered, multi, gathered_bools)
             })
         })
         .collect::<Vec<_>>();
@@ -58,6 +62,12 @@ fn three_processes_all_gather_patch_arrays_in_rank_order() {
     let local = (0..local_lengths[0]).map(|i| i as f64).collect::<Vec<_>>();
     let expected_f64 = vec![0.0, 1.0, 100.0, 101.0, 102.0, 200.0];
     assert_eq!(exchange.all_gather_f64(&local).unwrap(), expected_f64);
+    let local_b = (0..local_lengths[0])
+        .map(|i| -(i as f64))
+        .collect::<Vec<_>>();
+    let expected_b = vec![-0.0, -1.0, -100.0, -101.0, -102.0, -200.0];
+    let multi = exchange.all_gather_f64_multi(&[&local, &local_b]).unwrap();
+    assert_eq!(multi, vec![expected_f64.clone(), expected_b.clone()]);
     let local_bools = vec![false, false];
     let expected_bools = vec![false, false, true, true, true, false];
     assert_eq!(
@@ -65,8 +75,9 @@ fn three_processes_all_gather_patch_arrays_in_rank_order() {
         expected_bools
     );
     for worker in workers {
-        let (f64s, bools) = worker.join().unwrap();
+        let (f64s, worker_multi, bools) = worker.join().unwrap();
         assert_eq!(f64s, expected_f64);
+        assert_eq!(worker_multi, multi);
         assert_eq!(bools, expected_bools);
     }
     let _ = std::fs::remove_dir_all(rendezvous.parent().unwrap());

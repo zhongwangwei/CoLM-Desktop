@@ -23,6 +23,7 @@ use colm_core::{is_leap_year, CalendarTime, StandardLctSnowSoilState};
 use colm_hist::schedule::{
     schedule_records, tick_seconds, HistoryFrequency, ScheduledRecord, SimulationWindow,
 };
+use rayon::prelude::*;
 
 use crate::assembly::StandardLctRestartTemplate;
 use crate::{HistoryWindowSpec, PointRuntimeConfig};
@@ -276,6 +277,281 @@ pub struct CdrHistoryWindowSnapshot {
     pub cur_ocean_cdr_cum: f64,
     pub provisional_record: Option<(String, i32)>,
     pub checkpoint_id: Option<String>,
+}
+
+/// Patch-side slice of an open [`CdrHistoryAccumulator`] window for SPMD gather/scatter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CdrPatchWindowPayload {
+    pub steps: usize,
+    pub elapsed_s: f64,
+    pub n_patches: usize,
+    pub active_patch_mask: Vec<bool>,
+    pub soil_ph_pw: Vec<f64>,
+    pub soil_ph_lab: Vec<f64>,
+    pub soil_pco2: Vec<f64>,
+    pub rock_mass: Vec<f64>,
+    pub applied_rock_cum: Vec<f64>,
+    pub soil_sic: Vec<f64>,
+    pub soil_amsi: Vec<f64>,
+    pub nox_flux_layer: Vec<f64>,
+    pub nox_flux_col: Vec<f64>,
+    pub nh3_frac: Vec<f64>,
+    pub diss_rate: Vec<f64>,
+    pub net_soil_co2: Vec<f64>,
+    pub leach_ta: Vec<f64>,
+    pub leach_dic: Vec<f64>,
+}
+
+impl CdrPatchWindowPayload {
+    /// Extract patch arrays from a full [`CdrHistoryWindowSnapshot`].
+    pub fn from_snapshot(snap: &CdrHistoryWindowSnapshot) -> Self {
+        Self {
+            steps: snap.steps,
+            elapsed_s: snap.elapsed_s,
+            n_patches: snap.n_patches,
+            active_patch_mask: snap.active_patch_mask.clone(),
+            soil_ph_pw: snap.soil_ph_pw.clone(),
+            soil_ph_lab: snap.soil_ph_lab.clone(),
+            soil_pco2: snap.soil_pco2.clone(),
+            rock_mass: snap.rock_mass.clone(),
+            applied_rock_cum: snap.applied_rock_cum.clone(),
+            soil_sic: snap.soil_sic.clone(),
+            soil_amsi: snap.soil_amsi.clone(),
+            nox_flux_layer: snap.nox_flux_layer.clone(),
+            nox_flux_col: snap.nox_flux_col.clone(),
+            nh3_frac: snap.nh3_frac.clone(),
+            diss_rate: snap.diss_rate.clone(),
+            net_soil_co2: snap.net_soil_co2.clone(),
+            leach_ta: snap.leach_ta.clone(),
+            leach_dic: snap.leach_dic.clone(),
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        let np = self.n_patches;
+        let pl = np * SOIL_LAYERS;
+        ensure!(
+            self.active_patch_mask.len() == np
+                && self.applied_rock_cum.len() == np
+                && self.nox_flux_col.len() == np
+                && self.diss_rate.len() == np
+                && self.net_soil_co2.len() == np
+                && self.leach_ta.len() == np
+                && self.leach_dic.len() == np
+                && self.soil_ph_pw.len() == pl
+                && self.soil_ph_lab.len() == pl
+                && self.soil_pco2.len() == pl
+                && self.rock_mass.len() == pl
+                && self.soil_sic.len() == pl
+                && self.soil_amsi.len() == pl
+                && self.nox_flux_layer.len() == pl
+                && self.nh3_frac.len() == pl,
+            "CDR patch window payload dimensions are inconsistent for n_patches={np}"
+        );
+        Ok(())
+    }
+
+    /// Encode into a compact binary buffer for SPMD transfer.
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        self.validate()?;
+        let n_f64 = self.n_patches * (6 + 8 * SOIL_LAYERS);
+        let mut out = Vec::with_capacity(24 + self.n_patches + n_f64 * 8);
+        out.extend_from_slice(&(self.steps as u64).to_le_bytes());
+        out.extend_from_slice(&self.elapsed_s.to_le_bytes());
+        out.extend_from_slice(&(self.n_patches as u64).to_le_bytes());
+        for &flag in &self.active_patch_mask {
+            out.push(u8::from(flag));
+        }
+        for slice in [
+            &self.applied_rock_cum,
+            &self.nox_flux_col,
+            &self.diss_rate,
+            &self.net_soil_co2,
+            &self.leach_ta,
+            &self.leach_dic,
+            &self.soil_ph_pw,
+            &self.soil_ph_lab,
+            &self.soil_pco2,
+            &self.rock_mass,
+            &self.soil_sic,
+            &self.soil_amsi,
+            &self.nox_flux_layer,
+            &self.nh3_frac,
+        ] {
+            for &v in slice {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Decode a buffer previously produced by [`Self::encode`].
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.len() >= 24, "CDR patch window payload too short");
+        let mut pos = 0usize;
+        let read_u64 = |pos: &mut usize| -> usize {
+            let v = u64::from_le_bytes(bytes[*pos..*pos + 8].try_into().expect("8 bytes"));
+            *pos += 8;
+            v as usize
+        };
+        let steps = read_u64(&mut pos);
+        let elapsed_s = f64::from_le_bytes(bytes[pos..pos + 8].try_into().expect("8 bytes"));
+        pos += 8;
+        let n_patches = read_u64(&mut pos);
+        let pl = n_patches
+            .checked_mul(SOIL_LAYERS)
+            .context("CDR patch payload pl overflow")?;
+        let expected_body = n_patches
+            .checked_add((6 * n_patches + 8 * pl) * 8)
+            .context("CDR patch payload byte overflow")?;
+        ensure!(
+            bytes.len() == pos + expected_body,
+            "CDR patch payload length {} != expected {}",
+            bytes.len(),
+            pos + expected_body
+        );
+        let active_patch_mask = bytes[pos..pos + n_patches]
+            .iter()
+            .map(|&b| b != 0)
+            .collect();
+        pos += n_patches;
+        let mut read_vec = |len: usize| -> Vec<f64> {
+            let mut v = Vec::with_capacity(len);
+            for _ in 0..len {
+                v.push(f64::from_le_bytes(
+                    bytes[pos..pos + 8].try_into().expect("8 bytes"),
+                ));
+                pos += 8;
+            }
+            v
+        };
+        let applied_rock_cum = read_vec(n_patches);
+        let nox_flux_col = read_vec(n_patches);
+        let diss_rate = read_vec(n_patches);
+        let net_soil_co2 = read_vec(n_patches);
+        let leach_ta = read_vec(n_patches);
+        let leach_dic = read_vec(n_patches);
+        let soil_ph_pw = read_vec(pl);
+        let soil_ph_lab = read_vec(pl);
+        let soil_pco2 = read_vec(pl);
+        let rock_mass = read_vec(pl);
+        let soil_sic = read_vec(pl);
+        let soil_amsi = read_vec(pl);
+        let nox_flux_layer = read_vec(pl);
+        let nh3_frac = read_vec(pl);
+        debug_assert_eq!(pos, bytes.len());
+        Ok(Self {
+            steps,
+            elapsed_s,
+            n_patches,
+            active_patch_mask,
+            soil_ph_pw,
+            soil_ph_lab,
+            soil_pco2,
+            rock_mass,
+            applied_rock_cum,
+            soil_sic,
+            soil_amsi,
+            nox_flux_layer,
+            nox_flux_col,
+            nh3_frac,
+            diss_rate,
+            net_soil_co2,
+            leach_ta,
+            leach_dic,
+        })
+    }
+
+    /// Concatenate rank-ordered patch slices back into a global payload.
+    pub fn concat(parts: Vec<Self>) -> Result<Self> {
+        let first = parts
+            .first()
+            .context("cannot concatenate empty CDR patch payload list")?;
+        let steps = first.steps;
+        let elapsed_s = first.elapsed_s;
+        let mut total_patches = 0usize;
+        for part in &parts {
+            part.validate()?;
+            ensure!(
+                part.steps == steps && part.elapsed_s == elapsed_s,
+                "CDR patch window steps/elapsed_s mismatch across ranks: ({}, {}) vs ({steps}, {elapsed_s})",
+                part.steps,
+                part.elapsed_s
+            );
+            total_patches += part.n_patches;
+        }
+        let pl = total_patches * SOIL_LAYERS;
+        let mut out = Self {
+            steps,
+            elapsed_s,
+            n_patches: total_patches,
+            active_patch_mask: Vec::with_capacity(total_patches),
+            soil_ph_pw: Vec::with_capacity(pl),
+            soil_ph_lab: Vec::with_capacity(pl),
+            soil_pco2: Vec::with_capacity(pl),
+            rock_mass: Vec::with_capacity(pl),
+            applied_rock_cum: Vec::with_capacity(total_patches),
+            soil_sic: Vec::with_capacity(pl),
+            soil_amsi: Vec::with_capacity(pl),
+            nox_flux_layer: Vec::with_capacity(pl),
+            nox_flux_col: Vec::with_capacity(total_patches),
+            nh3_frac: Vec::with_capacity(pl),
+            diss_rate: Vec::with_capacity(total_patches),
+            net_soil_co2: Vec::with_capacity(total_patches),
+            leach_ta: Vec::with_capacity(total_patches),
+            leach_dic: Vec::with_capacity(total_patches),
+        };
+        for mut part in parts {
+            out.active_patch_mask.append(&mut part.active_patch_mask);
+            out.soil_ph_pw.append(&mut part.soil_ph_pw);
+            out.soil_ph_lab.append(&mut part.soil_ph_lab);
+            out.soil_pco2.append(&mut part.soil_pco2);
+            out.rock_mass.append(&mut part.rock_mass);
+            out.applied_rock_cum.append(&mut part.applied_rock_cum);
+            out.soil_sic.append(&mut part.soil_sic);
+            out.soil_amsi.append(&mut part.soil_amsi);
+            out.nox_flux_layer.append(&mut part.nox_flux_layer);
+            out.nox_flux_col.append(&mut part.nox_flux_col);
+            out.nh3_frac.append(&mut part.nh3_frac);
+            out.diss_rate.append(&mut part.diss_rate);
+            out.net_soil_co2.append(&mut part.net_soil_co2);
+            out.leach_ta.append(&mut part.leach_ta);
+            out.leach_dic.append(&mut part.leach_dic);
+        }
+        Ok(out)
+    }
+
+    /// Slice a global patch payload to a contiguous `[start..end)` rank range.
+    pub fn slice(&self, range: std::ops::Range<usize>) -> Result<Self> {
+        self.validate()?;
+        ensure!(
+            range.end <= self.n_patches,
+            "CDR patch slice {:?} exceeds n_patches={}",
+            range,
+            self.n_patches
+        );
+        let lr = range.start * SOIL_LAYERS..range.end * SOIL_LAYERS;
+        Ok(Self {
+            steps: self.steps,
+            elapsed_s: self.elapsed_s,
+            n_patches: range.end - range.start,
+            active_patch_mask: self.active_patch_mask[range.clone()].to_vec(),
+            soil_ph_pw: self.soil_ph_pw[lr.clone()].to_vec(),
+            soil_ph_lab: self.soil_ph_lab[lr.clone()].to_vec(),
+            soil_pco2: self.soil_pco2[lr.clone()].to_vec(),
+            rock_mass: self.rock_mass[lr.clone()].to_vec(),
+            applied_rock_cum: self.applied_rock_cum[range.clone()].to_vec(),
+            soil_sic: self.soil_sic[lr.clone()].to_vec(),
+            soil_amsi: self.soil_amsi[lr.clone()].to_vec(),
+            nox_flux_layer: self.nox_flux_layer[lr.clone()].to_vec(),
+            nox_flux_col: self.nox_flux_col[range.clone()].to_vec(),
+            nh3_frac: self.nh3_frac[lr].to_vec(),
+            diss_rate: self.diss_rate[range.clone()].to_vec(),
+            net_soil_co2: self.net_soil_co2[range.clone()].to_vec(),
+            leach_ta: self.leach_ta[range.clone()].to_vec(),
+            leach_dic: self.leach_dic[range].to_vec(),
+        })
+    }
 }
 
 /// Borrowed per-patch snapshot consumed by [`CdrHistoryAccumulator::push_snapshots`].
@@ -1243,12 +1519,11 @@ impl CdrHistoryAccumulator {
         self.riv_baseline_set = true;
     }
 
-    fn ensure_patch_capacity(&mut self, patches: &[CdrPatchHistorySnapshot<'_>]) {
-        let n_patches = patches.len();
+    fn ensure_patch_capacity_with(&mut self, n_patches: usize, active_at: impl Fn(usize) -> bool + Sync) {
         if self.n_patches != n_patches {
             self.n_patches = n_patches;
             let pl = n_patches * SOIL_LAYERS;
-            self.active_patch_mask = patches.iter().map(|p| p.erw.is_some()).collect();
+            self.active_patch_mask = (0..n_patches).map(active_at).collect();
             self.soil_ph_pw.resize(pl, 0.0);
             self.soil_ph_lab.resize(pl, 0.0);
             self.soil_pco2.resize(pl, 0.0);
@@ -1264,127 +1539,91 @@ impl CdrHistoryAccumulator {
             self.leach_ta.resize(n_patches, 0.0);
             self.leach_dic.resize(n_patches, 0.0);
         } else {
-            for (i, patch) in patches.iter().enumerate() {
-                if patch.erw.is_some() {
-                    self.active_patch_mask[i] = true;
+            for (i, flag) in self.active_patch_mask.iter_mut().enumerate() {
+                if active_at(i) {
+                    *flag = true;
                 }
             }
         }
     }
 
-    /// Accumulate one simulation step from CoLM runtime templates/states and flush a companion
-    /// NetCDF record when a scheduled boundary is reached. Returns `Some(path)` on write.
-    pub fn push_step(
-        &mut self,
-        end_time: CalendarTime,
-        dt_s: f64,
-        is_spinup: bool,
-        templates: &[StandardLctRestartTemplate],
-        states: &[StandardLctSnowSoilState],
-        river: Option<&RiverCdrState>,
-    ) -> Result<Option<PathBuf>> {
-        if self.cursor >= self.records.len() {
-            return Ok(None);
+    #[allow(clippy::too_many_arguments)]
+    fn accumulate_one_patch(
+        erw: Option<&ErwPatchState>,
+        material_step: Option<&[colm_core::material::MaterialStep]>,
+        dz_at: impl Fn(usize) -> f64,
+        dt_inv: f64,
+        solute_indices: [usize; 6],
+        diss_rate: &mut f64,
+        net_soil_co2: &mut f64,
+        applied_rock_cum: &mut f64,
+        leach_ta: &mut f64,
+        leach_dic: &mut f64,
+        nox_flux_col: &mut f64,
+        soil_ph_pw: &mut [f64],
+        soil_ph_lab: &mut [f64],
+        soil_pco2: &mut [f64],
+        rock_mass: &mut [f64],
+        soil_sic: &mut [f64],
+        soil_amsi: &mut [f64],
+        nox_flux_layer: &mut [f64],
+        nh3_frac: &mut [f64],
+    ) {
+        let Some(erw) = erw else {
+            return;
+        };
+        let [idx_ca, idx_mg, idx_nak, idx_acid, idx_dic, _] = solute_indices;
+        *diss_rate += erw.last_fluxes.dissolution_kg_m2_s;
+        *net_soil_co2 += erw.last_fluxes.cdr_soil_mol_m2_s;
+        *applied_rock_cum = erw.applied_rock_cum_kg_m2;
+
+        if let Some(step_slots) = material_step {
+            let r_ca = step_slots[idx_ca].rnof_step;
+            let r_mg = step_slots[idx_mg].rnof_step;
+            let r_nak = step_slots[idx_nak].rnof_step;
+            let r_acid = step_slots[idx_acid].rnof_step;
+            let r_dic = step_slots[idx_dic].rnof_step;
+            let ta_step = 2.0 * r_ca + 2.0 * r_mg + r_nak - r_acid;
+            *leach_ta += ta_step * dt_inv;
+            *leach_dic += r_dic * dt_inv;
         }
-        ensure!(
-            templates.len() == states.len(),
-            "CDR history template count {} != state count {}",
-            templates.len(),
-            states.len()
-        );
-        let patches: Vec<CdrPatchHistorySnapshot<'_>> = templates
-            .iter()
-            .zip(states)
-            .map(|(template, state)| {
-                let geom = template.cdr_soil_geometry();
-                CdrPatchHistorySnapshot {
-                    soil_dz_m: std::array::from_fn(|j| {
-                        geom.layer_thickness_m.get(j).copied().unwrap_or(0.0)
-                    }),
-                    erw: state.cdr.as_deref(),
-                    material_step: state
-                        .material
-                        .as_deref()
-                        .map(|track| track.state.step.as_slice()),
-                }
-            })
-            .collect();
-        self.push_snapshots(end_time, dt_s, is_spinup, &patches, river)
+
+        let mut nox_col = 0.0_f64;
+        for j in 0..SOIL_LAYERS {
+            let layer = &erw.layers[j];
+            let dz = dz_at(j);
+            let f_nox = erw.last_bgc_diag.f_nox_vr.get(j).copied().unwrap_or(0.0);
+            let nh3 = erw
+                .last_bgc_diag
+                .nh3_volat_frac_vr
+                .get(j)
+                .copied()
+                .unwrap_or(0.0);
+
+            soil_ph_pw[j] += layer.soil_ph_pw;
+            soil_ph_lab[j] += layer.soil_ph_lab;
+            soil_pco2[j] += layer.pco2_atm;
+            rock_mass[j] = layer.total_rock_mass_kg_m2();
+            soil_sic[j] += layer.soil_sic_mol_m2;
+            soil_amsi[j] += layer.soil_amsi_mol_m2;
+            nox_flux_layer[j] += f_nox;
+            nh3_frac[j] += nh3;
+            nox_col += f_nox * dz;
+        }
+        *nox_flux_col += nox_col;
     }
 
-    /// Accumulate one simulation step from borrowed per-patch snapshots and flush a companion
-    /// NetCDF record when a scheduled boundary is reached. Returns `Some(path)` on write.
-    pub fn push_snapshots(
-        &mut self,
-        end_time: CalendarTime,
-        dt_s: f64,
-        is_spinup: bool,
-        patches: &[CdrPatchHistorySnapshot<'_>],
-        river: Option<&RiverCdrState>,
-    ) -> Result<Option<PathBuf>> {
+    /// Accumulate river-side CDR state for one step without flushing NetCDF files.
+    pub fn accumulate_river_only(&mut self, is_spinup: bool, river: Option<&RiverCdrState>) {
         if self.cursor >= self.records.len() {
-            return Ok(None);
+            return;
         }
         if is_spinup {
             if let Some(riv) = river {
                 self.init_river_baseline(riv);
             }
-            return Ok(None);
+            return;
         }
-
-        self.ensure_patch_capacity(patches);
-        self.steps += 1;
-        self.elapsed_s += dt_s.max(1.0e-12);
-
-        let dt_inv = 1.0 / dt_s.max(1.0e-12);
-        let [idx_ca, idx_mg, idx_nak, idx_acid, idx_dic, _] = self.solute_indices;
-
-        for (p_idx, patch) in patches.iter().enumerate() {
-            let Some(erw) = patch.erw else {
-                continue;
-            };
-            self.diss_rate[p_idx] += erw.last_fluxes.dissolution_kg_m2_s;
-            self.net_soil_co2[p_idx] += erw.last_fluxes.cdr_soil_mol_m2_s;
-            self.applied_rock_cum[p_idx] = erw.applied_rock_cum_kg_m2;
-
-            if let Some(step_slots) = patch.material_step {
-                let r_ca = step_slots[idx_ca].rnof_step;
-                let r_mg = step_slots[idx_mg].rnof_step;
-                let r_nak = step_slots[idx_nak].rnof_step;
-                let r_acid = step_slots[idx_acid].rnof_step;
-                let r_dic = step_slots[idx_dic].rnof_step;
-                let ta_step = 2.0 * r_ca + 2.0 * r_mg + r_nak - r_acid;
-                self.leach_ta[p_idx] += ta_step * dt_inv;
-                self.leach_dic[p_idx] += r_dic * dt_inv;
-            }
-
-            let mut nox_col = 0.0_f64;
-            for j in 0..SOIL_LAYERS {
-                let slot = p_idx * SOIL_LAYERS + j;
-                let layer = &erw.layers[j];
-                let dz = patch.soil_dz_m[j];
-                let f_nox = erw.last_bgc_diag.f_nox_vr.get(j).copied().unwrap_or(0.0);
-                let nh3 = erw
-                    .last_bgc_diag
-                    .nh3_volat_frac_vr
-                    .get(j)
-                    .copied()
-                    .unwrap_or(0.0);
-
-                self.soil_ph_pw[slot] += layer.soil_ph_pw;
-                self.soil_ph_lab[slot] += layer.soil_ph_lab;
-                self.soil_pco2[slot] += layer.pco2_atm;
-                // Record end-of-window instantaneous undissolved feedstock stock (not window mean).
-                self.rock_mass[slot] = layer.total_rock_mass_kg_m2();
-                self.soil_sic[slot] += layer.soil_sic_mol_m2;
-                self.soil_amsi[slot] += layer.soil_amsi_mol_m2;
-                self.nox_flux_layer[slot] += f_nox;
-                self.nh3_frac[slot] += nh3;
-                nox_col += f_nox * dz;
-            }
-            self.nox_flux_col[p_idx] += nox_col;
-        }
-
         if let Some(riv) = river {
             self.river_enabled = true;
             if !self.riv_baseline_set {
@@ -1397,16 +1636,35 @@ impl CdrHistoryAccumulator {
                 self.riv_omega_cal.resize(nc, 0.0);
             }
             self.riv_steps += 1;
-            for i in 0..nc {
-                self.riv_ph[i] += riv.last_ph[i];
-                self.riv_omega_cal[i] += riv.last_omega_calcite[i];
-            }
+            (&mut self.riv_ph, &mut self.riv_omega_cal)
+                .into_par_iter()
+                .zip((&riv.last_ph, &riv.last_omega_calcite).into_par_iter())
+                .for_each(|((dst_ph, dst_om), (&src_ph, &src_om))| {
+                    *dst_ph += src_ph;
+                    *dst_om += src_om;
+                });
             self.cur_degas_cum = riv.degas_cum_mol_c;
             self.cur_precip_cum = riv.precip_cum_mol_c;
             self.cur_ocean_ta_cum = riv.ocean_export_ta_cum_molc;
             self.cur_ocean_cdr_cum = riv.ocean_cdr_cum_mol_c;
         }
+    }
 
+    /// Return true if a scheduled CDR history record is due at `end_time`.
+    pub fn is_record_due(&self, end_time: CalendarTime) -> Result<bool> {
+        let Some(rec) = self.records.get(self.cursor) else {
+            return Ok(false);
+        };
+        let current_tick = tick_seconds(
+            end_time.year,
+            i32::from(end_time.julian_day),
+            i32::try_from(end_time.seconds).context("end_time seconds overflow")?,
+        )?;
+        Ok(current_tick >= rec.write_at_tick)
+    }
+
+    /// Flush all scheduled CDR history records due up to `end_time`.
+    pub fn flush_due_records(&mut self, end_time: CalendarTime) -> Result<Option<PathBuf>> {
         let current_tick = tick_seconds(
             end_time.year,
             i32::from(end_time.julian_day),
@@ -1443,6 +1701,416 @@ impl CdrHistoryAccumulator {
             self.cursor += 1;
         }
         Ok(written_path)
+    }
+
+    /// Mirror cursor/reset progression on SPMD worker/local accumulators after root writes a record.
+    pub fn advance_after_external_flush(&mut self, end_time: CalendarTime) -> Result<()> {
+        let current_tick = tick_seconds(
+            end_time.year,
+            i32::from(end_time.julian_day),
+            i32::try_from(end_time.seconds).context("end_time seconds overflow")?,
+        )?;
+        while self.cursor < self.records.len()
+            && current_tick >= self.records[self.cursor].write_at_tick
+        {
+            let record = self.records[self.cursor].clone();
+            if record.natural_boundary {
+                self.provisional_record = None;
+                self.reset_window();
+            } else {
+                let prov_label =
+                    i32::try_from(record.label_minutes).context("label_minutes overflow")?;
+                self.provisional_record = Some((record.suffix.clone(), prov_label));
+            }
+            self.cursor += 1;
+        }
+        Ok(())
+    }
+
+    /// Return whether this accumulator has buffered non-zero patch or river steps in an open window.
+    pub fn has_open_steps(&self) -> bool {
+        self.steps > 0 || self.riv_steps > 0
+    }
+
+    /// Export the patch-side accumulator state for SPMD gather to root.
+    pub fn export_patch_window(&self) -> CdrPatchWindowPayload {
+        CdrPatchWindowPayload {
+            steps: self.steps,
+            elapsed_s: self.elapsed_s,
+            n_patches: self.n_patches,
+            active_patch_mask: self.active_patch_mask.clone(),
+            soil_ph_pw: self.soil_ph_pw.clone(),
+            soil_ph_lab: self.soil_ph_lab.clone(),
+            soil_pco2: self.soil_pco2.clone(),
+            rock_mass: self.rock_mass.clone(),
+            applied_rock_cum: self.applied_rock_cum.clone(),
+            soil_sic: self.soil_sic.clone(),
+            soil_amsi: self.soil_amsi.clone(),
+            nox_flux_layer: self.nox_flux_layer.clone(),
+            nox_flux_col: self.nox_flux_col.clone(),
+            nh3_frac: self.nh3_frac.clone(),
+            diss_rate: self.diss_rate.clone(),
+            net_soil_co2: self.net_soil_co2.clone(),
+            leach_ta: self.leach_ta.clone(),
+            leach_dic: self.leach_dic.clone(),
+        }
+    }
+
+    /// Install a gathered global [`CdrPatchWindowPayload`] on SPMD root before flushing.
+    pub fn install_patch_window(&mut self, payload: CdrPatchWindowPayload) -> Result<()> {
+        payload.validate()?;
+        self.steps = payload.steps;
+        self.elapsed_s = payload.elapsed_s;
+        self.n_patches = payload.n_patches;
+        self.active_patch_mask = payload.active_patch_mask;
+        self.soil_ph_pw = payload.soil_ph_pw;
+        self.soil_ph_lab = payload.soil_ph_lab;
+        self.soil_pco2 = payload.soil_pco2;
+        self.rock_mass = payload.rock_mass;
+        self.applied_rock_cum = payload.applied_rock_cum;
+        self.soil_sic = payload.soil_sic;
+        self.soil_amsi = payload.soil_amsi;
+        self.nox_flux_layer = payload.nox_flux_layer;
+        self.nox_flux_col = payload.nox_flux_col;
+        self.nh3_frac = payload.nh3_frac;
+        self.diss_rate = payload.diss_rate;
+        self.net_soil_co2 = payload.net_soil_co2;
+        self.leach_ta = payload.leach_ta;
+        self.leach_dic = payload.leach_dic;
+        Ok(())
+    }
+
+    /// Combine root's river accumulator state with a gathered global patch payload into a
+    /// [`CdrHistoryWindowSnapshot`] for checkpoint serialization.
+    pub fn snapshot_window_with_patches(
+        &self,
+        global_patches: CdrPatchWindowPayload,
+    ) -> Result<Option<CdrHistoryWindowSnapshot>> {
+        global_patches.validate()?;
+        if global_patches.steps == 0 && self.riv_steps == 0 {
+            return Ok(None);
+        }
+        Ok(Some(CdrHistoryWindowSnapshot {
+            steps: global_patches.steps,
+            elapsed_s: global_patches.elapsed_s,
+            n_patches: global_patches.n_patches,
+            active_patch_mask: global_patches.active_patch_mask,
+            soil_ph_pw: global_patches.soil_ph_pw,
+            soil_ph_lab: global_patches.soil_ph_lab,
+            soil_pco2: global_patches.soil_pco2,
+            rock_mass: global_patches.rock_mass,
+            applied_rock_cum: global_patches.applied_rock_cum,
+            soil_sic: global_patches.soil_sic,
+            soil_amsi: global_patches.soil_amsi,
+            nox_flux_layer: global_patches.nox_flux_layer,
+            nox_flux_col: global_patches.nox_flux_col,
+            nh3_frac: global_patches.nh3_frac,
+            diss_rate: global_patches.diss_rate,
+            net_soil_co2: global_patches.net_soil_co2,
+            leach_ta: global_patches.leach_ta,
+            leach_dic: global_patches.leach_dic,
+            n_river_cells: self.n_river_cells,
+            riv_steps: self.riv_steps,
+            riv_ph: self.riv_ph.clone(),
+            riv_omega_cal: self.riv_omega_cal.clone(),
+            riv_baseline_set: self.riv_baseline_set,
+            base_degas_cum: self.base_degas_cum,
+            base_precip_cum: self.base_precip_cum,
+            base_ocean_ta_cum: self.base_ocean_ta_cum,
+            base_ocean_cdr_cum: self.base_ocean_cdr_cum,
+            cur_degas_cum: self.cur_degas_cum,
+            cur_precip_cum: self.cur_precip_cum,
+            cur_ocean_ta_cum: self.cur_ocean_ta_cum,
+            cur_ocean_cdr_cum: self.cur_ocean_cdr_cum,
+            provisional_record: self.provisional_record.clone(),
+            checkpoint_id: None,
+        }))
+    }
+
+    /// Restore a local rank's patch slice from a scattered [`CdrPatchWindowPayload`].
+    pub fn restore_patch_slice(
+        &mut self,
+        slice: CdrPatchWindowPayload,
+        provisional: Option<(String, i32)>,
+    ) -> Result<()> {
+        self.install_patch_window(slice)?;
+        self.provisional_record = provisional;
+        Ok(())
+    }
+
+    /// Restore river fields and provisional metadata on SPMD root without keeping global patch arrays
+    /// in the local accumulator (patches live on each rank via [`Self::restore_patch_slice`]).
+    pub fn restore_river_only_from_snapshot(
+        &mut self,
+        snap: &CdrHistoryWindowSnapshot,
+    ) -> Result<()> {
+        ensure!(
+            snap.riv_ph.len() == snap.n_river_cells
+                && snap.riv_omega_cal.len() == snap.n_river_cells,
+            "CDR history window snapshot river dimensions are inconsistent"
+        );
+        self.steps = snap.steps;
+        self.elapsed_s = snap.elapsed_s;
+        if self.river_enabled {
+            self.n_river_cells = snap.n_river_cells;
+            self.riv_steps = snap.riv_steps;
+            self.riv_ph = snap.riv_ph.clone();
+            self.riv_omega_cal = snap.riv_omega_cal.clone();
+            self.riv_baseline_set = snap.riv_baseline_set;
+            self.base_degas_cum = snap.base_degas_cum;
+            self.base_precip_cum = snap.base_precip_cum;
+            self.base_ocean_ta_cum = snap.base_ocean_ta_cum;
+            self.base_ocean_cdr_cum = snap.base_ocean_cdr_cum;
+            self.cur_degas_cum = snap.cur_degas_cum;
+            self.cur_precip_cum = snap.cur_precip_cum;
+            self.cur_ocean_ta_cum = snap.cur_ocean_ta_cum;
+            self.cur_ocean_cdr_cum = snap.cur_ocean_cdr_cum;
+        } else {
+            ensure!(
+                snap.riv_steps == 0,
+                "cannot disable river CDR mid-history-window while checkpoint carries {} accumulated river step(s); resume to a history window boundary before disabling erw.river.enabled so recorded river fluxes are not lost",
+                snap.riv_steps
+            );
+            self.n_river_cells = 0;
+            self.riv_steps = 0;
+            self.riv_ph.clear();
+            self.riv_omega_cal.clear();
+            self.riv_baseline_set = false;
+            self.base_degas_cum = 0.0;
+            self.base_precip_cum = 0.0;
+            self.base_ocean_ta_cum = 0.0;
+            self.base_ocean_cdr_cum = 0.0;
+            self.cur_degas_cum = 0.0;
+            self.cur_precip_cum = 0.0;
+            self.cur_ocean_ta_cum = 0.0;
+            self.cur_ocean_cdr_cum = 0.0;
+        }
+        self.provisional_record = snap.provisional_record.clone();
+        Ok(())
+    }
+
+    fn finish_river_and_flush(
+        &mut self,
+        end_time: CalendarTime,
+        river: Option<&RiverCdrState>,
+    ) -> Result<Option<PathBuf>> {
+        self.accumulate_river_only(false, river);
+        self.flush_due_records(end_time)
+    }
+
+    /// Accumulate only patch-side ERW diagnostics for one step (no river accumulation or file flush).
+    pub fn accumulate_patches_only(
+        &mut self,
+        dt_s: f64,
+        is_spinup: bool,
+        templates: &[StandardLctRestartTemplate],
+        states: &[StandardLctSnowSoilState],
+    ) -> Result<()> {
+        if self.cursor >= self.records.len() {
+            return Ok(());
+        }
+        ensure!(
+            templates.len() == states.len(),
+            "CDR history template count {} != state count {}",
+            templates.len(),
+            states.len()
+        );
+        if is_spinup {
+            return Ok(());
+        }
+        self.ensure_patch_capacity_with(states.len(), |i| states[i].cdr.is_some());
+        self.steps += 1;
+        self.elapsed_s += dt_s.max(1.0e-12);
+        let dt_inv = 1.0 / dt_s.max(1.0e-12);
+        let solute_indices = self.solute_indices;
+
+        (
+            &mut self.diss_rate,
+            &mut self.net_soil_co2,
+            &mut self.applied_rock_cum,
+            &mut self.leach_ta,
+            &mut self.leach_dic,
+            &mut self.nox_flux_col,
+        )
+            .into_par_iter()
+            .zip((
+                self.soil_ph_pw.par_chunks_mut(SOIL_LAYERS),
+                self.soil_ph_lab.par_chunks_mut(SOIL_LAYERS),
+                self.soil_pco2.par_chunks_mut(SOIL_LAYERS),
+                self.rock_mass.par_chunks_mut(SOIL_LAYERS),
+                self.soil_sic.par_chunks_mut(SOIL_LAYERS),
+                self.soil_amsi.par_chunks_mut(SOIL_LAYERS),
+                self.nox_flux_layer.par_chunks_mut(SOIL_LAYERS),
+                self.nh3_frac.par_chunks_mut(SOIL_LAYERS),
+            ))
+            .zip((templates, states).into_par_iter())
+            .for_each(
+                |(
+                    (
+                        (diss_rate, net_soil_co2, applied_rock_cum, leach_ta, leach_dic, nox_flux_col),
+                        (
+                            soil_ph_pw,
+                            soil_ph_lab,
+                            soil_pco2,
+                            rock_mass,
+                            soil_sic,
+                            soil_amsi,
+                            nox_flux_layer,
+                            nh3_frac,
+                        ),
+                    ),
+                    (template, state),
+                )| {
+                    if let Some(erw) = state.cdr.as_deref() {
+                        let geom = template.cdr_soil_geometry();
+                        let material_step = state
+                            .material
+                            .as_deref()
+                            .map(|track| track.state.step.as_slice());
+                        Self::accumulate_one_patch(
+                            Some(erw),
+                            material_step,
+                            |j| geom.layer_thickness_m.get(j).copied().unwrap_or(0.0),
+                            dt_inv,
+                            solute_indices,
+                            diss_rate,
+                            net_soil_co2,
+                            applied_rock_cum,
+                            leach_ta,
+                            leach_dic,
+                            nox_flux_col,
+                            soil_ph_pw,
+                            soil_ph_lab,
+                            soil_pco2,
+                            rock_mass,
+                            soil_sic,
+                            soil_amsi,
+                            nox_flux_layer,
+                            nh3_frac,
+                        );
+                    }
+                },
+            );
+        Ok(())
+    }
+
+    /// Accumulate one simulation step from CoLM runtime templates/states and flush a companion
+    /// NetCDF record when a scheduled boundary is reached. Returns `Some(path)` on write.
+    pub fn push_step(
+        &mut self,
+        end_time: CalendarTime,
+        dt_s: f64,
+        is_spinup: bool,
+        templates: &[StandardLctRestartTemplate],
+        states: &[StandardLctSnowSoilState],
+        river: Option<&RiverCdrState>,
+    ) -> Result<Option<PathBuf>> {
+        if self.cursor >= self.records.len() {
+            return Ok(None);
+        }
+        ensure!(
+            templates.len() == states.len(),
+            "CDR history template count {} != state count {}",
+            templates.len(),
+            states.len()
+        );
+        if is_spinup {
+            self.accumulate_river_only(true, river);
+            return Ok(None);
+        }
+        self.accumulate_patches_only(dt_s, false, templates, states)?;
+        self.finish_river_and_flush(end_time, river)
+    }
+
+    /// Accumulate one simulation step from borrowed per-patch snapshots and flush a companion
+    /// NetCDF record when a scheduled boundary is reached. Returns `Some(path)` on write.
+    pub fn push_snapshots(
+        &mut self,
+        end_time: CalendarTime,
+        dt_s: f64,
+        is_spinup: bool,
+        patches: &[CdrPatchHistorySnapshot<'_>],
+        river: Option<&RiverCdrState>,
+    ) -> Result<Option<PathBuf>> {
+        if self.cursor >= self.records.len() {
+            return Ok(None);
+        }
+        if is_spinup {
+            if let Some(riv) = river {
+                self.init_river_baseline(riv);
+            }
+            return Ok(None);
+        }
+
+        self.ensure_patch_capacity_with(patches.len(), |i| patches[i].erw.is_some());
+        self.steps += 1;
+        self.elapsed_s += dt_s.max(1.0e-12);
+
+        let dt_inv = 1.0 / dt_s.max(1.0e-12);
+        let solute_indices = self.solute_indices;
+
+        (
+            &mut self.diss_rate,
+            &mut self.net_soil_co2,
+            &mut self.applied_rock_cum,
+            &mut self.leach_ta,
+            &mut self.leach_dic,
+            &mut self.nox_flux_col,
+        )
+            .into_par_iter()
+            .zip((
+                self.soil_ph_pw.par_chunks_mut(SOIL_LAYERS),
+                self.soil_ph_lab.par_chunks_mut(SOIL_LAYERS),
+                self.soil_pco2.par_chunks_mut(SOIL_LAYERS),
+                self.rock_mass.par_chunks_mut(SOIL_LAYERS),
+                self.soil_sic.par_chunks_mut(SOIL_LAYERS),
+                self.soil_amsi.par_chunks_mut(SOIL_LAYERS),
+                self.nox_flux_layer.par_chunks_mut(SOIL_LAYERS),
+                self.nh3_frac.par_chunks_mut(SOIL_LAYERS),
+            ))
+            .zip(patches.par_iter())
+            .for_each(
+                |(
+                    (
+                        (diss_rate, net_soil_co2, applied_rock_cum, leach_ta, leach_dic, nox_flux_col),
+                        (
+                            soil_ph_pw,
+                            soil_ph_lab,
+                            soil_pco2,
+                            rock_mass,
+                            soil_sic,
+                            soil_amsi,
+                            nox_flux_layer,
+                            nh3_frac,
+                        ),
+                    ),
+                    patch,
+                )| {
+                    Self::accumulate_one_patch(
+                        patch.erw,
+                        patch.material_step,
+                        |j| patch.soil_dz_m[j],
+                        dt_inv,
+                        solute_indices,
+                        diss_rate,
+                        net_soil_co2,
+                        applied_rock_cum,
+                        leach_ta,
+                        leach_dic,
+                        nox_flux_col,
+                        soil_ph_pw,
+                        soil_ph_lab,
+                        soil_pco2,
+                        rock_mass,
+                        soil_sic,
+                        soil_amsi,
+                        nox_flux_layer,
+                        nh3_frac,
+                    );
+                },
+            );
+
+        self.finish_river_and_flush(end_time, river)
     }
 
     /// Read-only scan across `<stem>_cdr_hist_*.nc` files to identify existing slices whose TRUE
@@ -2757,5 +3425,40 @@ fn begin_style_time(time: CalendarTime) -> CalendarTime {
             julian_day: 1,
             seconds: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_window_payload_encode_decode_concat_slice_roundtrip() {
+        let global = CdrPatchWindowPayload {
+            steps: 12,
+            elapsed_s: 21_600.0,
+            n_patches: 5,
+            active_patch_mask: vec![true, false, true, true, false],
+            soil_ph_pw: (0..5 * SOIL_LAYERS).map(|i| 6.0 + i as f64 * 0.01).collect(),
+            soil_ph_lab: (0..5 * SOIL_LAYERS).map(|i| 5.8 + i as f64 * 0.01).collect(),
+            soil_pco2: (0..5 * SOIL_LAYERS).map(|i| 0.004 + i as f64 * 1e-4).collect(),
+            rock_mass: (0..5 * SOIL_LAYERS).map(|i| 0.5 + i as f64 * 0.1).collect(),
+            applied_rock_cum: vec![1.0, 0.0, 2.0, 3.0, 0.0],
+            soil_sic: (0..5 * SOIL_LAYERS).map(|i| i as f64 * 0.02).collect(),
+            soil_amsi: (0..5 * SOIL_LAYERS).map(|i| i as f64 * 0.03).collect(),
+            nox_flux_layer: (0..5 * SOIL_LAYERS).map(|i| i as f64 * 1e-6).collect(),
+            nox_flux_col: vec![1e-5, 0.0, 2e-5, 3e-5, 0.0],
+            nh3_frac: (0..5 * SOIL_LAYERS).map(|i| i as f64 * 0.005).collect(),
+            diss_rate: vec![1e-7, 0.0, 2e-7, 3e-7, 0.0],
+            net_soil_co2: vec![4e-7, 0.0, 5e-7, 6e-7, 0.0],
+            leach_ta: vec![7e-7, 0.0, 8e-7, 9e-7, 0.0],
+            leach_dic: vec![2e-7, 0.0, 3e-7, 4e-7, 0.0],
+        };
+        let p0 = global.slice(0..2).unwrap();
+        let p1 = global.slice(2..5).unwrap();
+        let d0 = CdrPatchWindowPayload::decode(&p0.encode().unwrap()).unwrap();
+        let d1 = CdrPatchWindowPayload::decode(&p1.encode().unwrap()).unwrap();
+        let merged = CdrPatchWindowPayload::concat(vec![d0, d1]).unwrap();
+        assert_eq!(merged, global);
     }
 }

@@ -48,6 +48,52 @@ pub struct AlSpeciation {
     pub al_charge_eq_l: f64,
 }
 
+/// Precomputed temperature-dependent thermodynamic constants for a river or soil cell step.
+#[derive(Debug, Clone, Copy)]
+pub struct CarbonateThermo {
+    pub k1: f64,
+    pub k2: f64,
+    pub kw: f64,
+    pub kh: f64,
+    pub ksp_cal: f64,
+}
+
+impl CarbonateThermo {
+    #[inline]
+    pub fn from_temp(temp_k: f64) -> Self {
+        let tk = temp_k.clamp(250.0, 350.0);
+        let ln_t = tk.ln();
+        let ln10 = std::f64::consts::LN_10;
+        let pk1 = 6320.813 / tk + 19.568224 * ln_t - 126.34048;
+        let pk2 = 5143.692 / tk + 14.613358 * ln_t - 90.18333;
+        let k1 = (-pk1 * ln10).exp();
+        let k2 = (-pk2 * ln10).exp();
+        let kw = (148.96502 - 13847.26 / tk - 23.6521 * ln_t).exp();
+        let t100 = tk / 100.0;
+        let kh = (-58.0931 + 90.5069 * (100.0 / tk) + 22.2940 * t100.ln()).exp();
+        let log10_ksp = -171.9065 - 0.077993 * tk + 2839.319 / tk + 71.595 * (ln_t / ln10);
+        let ksp_cal = (log10_ksp * ln10).exp();
+        Self {
+            k1,
+            k2,
+            kw,
+            kh,
+            ksp_cal,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn mixed_constants(
+        &self,
+        temp_k: f64,
+        ionic_strength: f64,
+    ) -> (f64, f64, f64, f64, f64) {
+        let g1 = davies_gamma(1, ionic_strength, temp_k);
+        let g2 = davies_gamma(2, ionic_strength, temp_k);
+        (self.k1 / g1, self.k2 * g1 / g2, self.kw / g1, g1, g2)
+    }
+}
+
 /// Ion product of water `K_w(T)` in freshwater (Millero, 1995).
 #[inline]
 pub fn kw_water(temp_k: f64) -> f64 {
@@ -122,30 +168,30 @@ pub fn davies_gamma(charge: i32, ionic_strength: f64, temp_k: f64) -> f64 {
     10.0_f64.powf(log10_gamma)
 }
 
-/// Aluminum hydrolysis speciation (`Al3+`, `AlOH2+`, `Al(OH)2+`, `Al(OH)3`, `Al(OH)4-`)
-/// using gibbsite solubility upper bound and SMEW hydrolysis pKs (`5.0, 5.1, 6.7, 6.2`).
-pub fn al_hydrolysis_speciation(
+/// Fast inner aluminum hydrolysis speciation with precomputed `ksp_gibbsite / gamma3`
+/// and compile-time SMEW hydrolysis constants (`pKs = 5.0, 5.1, 6.7, 6.2`).
+#[inline]
+pub fn al_hydrolysis_speciation_fast(
     h_act: f64,
-    temp_k: f64,
-    ionic_strength: f64,
+    ksp_gb_over_gamma3: f64,
     al_cap_mol_l: f64,
 ) -> AlSpeciation {
+    const K1: f64 = 1.0e-5; // 10^-5.0
+    const K2: f64 = 7.943_282_347_242_814e-6; // 10^-5.1
+    const K3: f64 = 1.995_262_314_968_879_5e-7; // 10^-6.7
+    const K4: f64 = 6.309_573_444_801_93e-7; // 10^-6.2
+
     let h = h_act.max(1.0e-14);
-    let gamma3 = davies_gamma(3, ionic_strength, temp_k).max(1.0e-6);
-    let ksp_gb = ksp_gibbsite(temp_k);
+    let inv_h = 1.0 / h;
+    let al_cap = al_cap_mol_l.max(0.0);
     // Avoid overflow at very low pH by capping strictly at al_cap_mol_l.
-    let al3_raw = (ksp_gb * h * h * h) / gamma3;
-    let al3 = al3_raw.clamp(0.0, al_cap_mol_l.max(0.0));
+    let al3_raw = ksp_gb_over_gamma3 * h * h * h;
+    let al3 = al3_raw.clamp(0.0, al_cap);
 
-    let k1 = 10.0_f64.powf(-5.0);
-    let k2 = 10.0_f64.powf(-5.1);
-    let k3 = 10.0_f64.powf(-6.7);
-    let k4 = 10.0_f64.powf(-6.2);
-
-    let r1 = k1 / h;
-    let r2 = r1 * (k2 / h);
-    let r3 = r2 * (k3 / h);
-    let r4 = r3 * (k4 / h);
+    let r1 = K1 * inv_h;
+    let r2 = r1 * (K2 * inv_h);
+    let r3 = r2 * (K3 * inv_h);
+    let r4 = r3 * (K4 * inv_h);
 
     let al_oh = (al3 * r1).min(al_cap_mol_l);
     let al_oh2 = (al3 * r2).min(al_cap_mol_l);
@@ -164,6 +210,19 @@ pub fn al_hydrolysis_speciation(
         al_total_mol_l: al_total,
         al_charge_eq_l,
     }
+}
+
+/// Aluminum hydrolysis speciation (`Al3+`, `AlOH2+`, `Al(OH)2+`, `Al(OH)3`, `Al(OH)4-`)
+/// using gibbsite solubility upper bound and SMEW hydrolysis pKs (`5.0, 5.1, 6.7, 6.2`).
+pub fn al_hydrolysis_speciation(
+    h_act: f64,
+    temp_k: f64,
+    ionic_strength: f64,
+    al_cap_mol_l: f64,
+) -> AlSpeciation {
+    let gamma3 = davies_gamma(3, ionic_strength, temp_k).max(1.0e-6);
+    let ksp_gb = ksp_gibbsite(temp_k);
+    al_hydrolysis_speciation_fast(h_act, ksp_gb / gamma3, al_cap_mol_l)
 }
 
 /// Apparent mixed dissociation constants `(k1p, k2p, kwp, gamma1, gamma2)`.
@@ -197,14 +256,28 @@ pub(crate) fn open_system_ta(
 ///
 /// Uses monotone safeguarded Newton–Raphson + bisection over `pH in [2.0, 12.0]`.
 pub fn solve_closed(input: CarbonateInput, dic_mol_l: f64) -> CarbonateState {
+    solve_closed_with_hint(input, dic_mol_l, 7.0)
+}
+
+/// Warm-started version of [`solve_closed`].
+pub fn solve_closed_with_hint(input: CarbonateInput, dic_mol_l: f64, ph_hint: f64) -> CarbonateState {
+    let thermo = CarbonateThermo::from_temp(input.temp_k);
+    solve_closed_thermo(&thermo, input, dic_mol_l, ph_hint)
+}
+
+/// Fast path reusing precomputed temperature-dependent constants in [`CarbonateThermo`].
+pub fn solve_closed_thermo(
+    thermo: &CarbonateThermo,
+    input: CarbonateInput,
+    dic_mol_l: f64,
+    ph_hint: f64,
+) -> CarbonateState {
     let dic = dic_mol_l.max(0.0);
-    let (k1p, k2p, kwp, g1, g2) = mixed_carbonate_constants(input.temp_k, input.ionic_strength);
-    let kh = kh_co2(input.temp_k);
-    let ksp_cal = ksp_calcite(input.temp_k);
+    let (k1p, k2p, kwp, g1, g2) = thermo.mixed_constants(input.temp_k, input.ionic_strength);
     let ln10 = std::f64::consts::LN_10;
 
     let eval = |ph: f64| -> (f64, f64) {
-        let h = 10.0_f64.powf(-ph);
+        let h = (-ph * ln10).exp();
         let d = h * h + k1p * h + k1p * k2p;
         let alpha1 = k1p * h / d;
         let alpha2 = k1p * k2p / d;
@@ -214,14 +287,14 @@ pub fn solve_closed(input: CarbonateInput, dic_mol_l: f64) -> CarbonateState {
         (f, df_dph)
     };
 
-    let ph = solve_monotone_ph(eval);
-    let h = 10.0_f64.powf(-ph);
+    let ph = solve_monotone_ph_hinted(eval, ph_hint);
+    let h = (-ph * ln10).exp();
     let d = h * h + k1p * h + k1p * k2p;
     let co2_aq = dic * (h * h / d);
     let hco3 = dic * (k1p * h / d);
     let co3 = dic * (k1p * k2p / d);
-    let pco2_atm = co2_aq / kh;
-    let omega_calcite = (g2 * input.ca_mol_l.max(0.0)) * (g2 * co3) / ksp_cal;
+    let pco2_atm = co2_aq / thermo.kh;
+    let omega_calcite = (g2 * input.ca_mol_l.max(0.0)) * (g2 * co3) / thermo.ksp_cal;
 
     CarbonateState {
         ph,
@@ -239,26 +312,40 @@ pub fn solve_closed(input: CarbonateInput, dic_mol_l: f64) -> CarbonateState {
 ///
 /// Uses monotone safeguarded Newton–Raphson + bisection over `pH in [2.0, 12.0]`.
 pub fn solve_open(input: CarbonateInput, pco2_atm: f64) -> CarbonateState {
+    solve_open_with_hint(input, pco2_atm, 7.0)
+}
+
+/// Warm-started version of [`solve_open`].
+pub fn solve_open_with_hint(input: CarbonateInput, pco2_atm: f64, ph_hint: f64) -> CarbonateState {
+    let thermo = CarbonateThermo::from_temp(input.temp_k);
+    solve_open_thermo(&thermo, input, pco2_atm, ph_hint)
+}
+
+/// Fast path reusing precomputed temperature-dependent constants in [`CarbonateThermo`].
+pub fn solve_open_thermo(
+    thermo: &CarbonateThermo,
+    input: CarbonateInput,
+    pco2_atm: f64,
+    ph_hint: f64,
+) -> CarbonateState {
     let pco2 = pco2_atm.max(1.0e-12);
-    let (k1p, k2p, kwp, g1, g2) = mixed_carbonate_constants(input.temp_k, input.ionic_strength);
-    let kh = kh_co2(input.temp_k);
-    let ksp_cal = ksp_calcite(input.temp_k);
-    let co2_aq = kh * pco2;
+    let (k1p, k2p, kwp, g1, g2) = thermo.mixed_constants(input.temp_k, input.ionic_strength);
+    let co2_aq = thermo.kh * pco2;
     let ln10 = std::f64::consts::LN_10;
 
     let eval = |ph: f64| -> (f64, f64) {
-        let h = 10.0_f64.powf(-ph);
+        let h = (-ph * ln10).exp();
         let f = open_system_ta(h, co2_aq, k1p, k2p, kwp, g1) - input.ta_mol_l;
         let df_dph = ln10 * (co2_aq * (k1p / h + 4.0 * k1p * k2p / (h * h)) + kwp / h + h / g1);
         (f, df_dph)
     };
 
-    let ph = solve_monotone_ph(eval);
-    let h = 10.0_f64.powf(-ph);
+    let ph = solve_monotone_ph_hinted(eval, ph_hint);
+    let h = (-ph * ln10).exp();
     let hco3 = co2_aq * (k1p / h);
     let co3 = co2_aq * (k1p * k2p / (h * h));
     let dic = co2_aq + hco3 + co3;
-    let omega_calcite = (g2 * input.ca_mol_l.max(0.0)) * (g2 * co3) / ksp_cal;
+    let omega_calcite = (g2 * input.ca_mol_l.max(0.0)) * (g2 * co3) / thermo.ksp_cal;
 
     CarbonateState {
         ph,
@@ -272,42 +359,53 @@ pub fn solve_open(input: CarbonateInput, pco2_atm: f64) -> CarbonateState {
     }
 }
 
-fn solve_monotone_ph<F>(eval: F) -> f64
+fn solve_monotone_ph_hinted<F>(eval: F, ph_hint: f64) -> f64
 where
     F: Fn(f64) -> (f64, f64),
 {
     let mut lo = PH_MIN;
     let mut hi = PH_MAX;
-    let (f_lo, _) = eval(lo);
-    if f_lo >= 0.0 {
-        return lo;
-    }
-    let (f_hi, _) = eval(hi);
-    if f_hi <= 0.0 {
-        return hi;
-    }
+    let mut checked_lo = false;
+    let mut checked_hi = false;
 
-    let mut ph = 7.0;
+    let mut ph = if ph_hint.is_finite() {
+        ph_hint.clamp(PH_MIN, PH_MAX)
+    } else {
+        7.0
+    };
+
     for _ in 0..MAX_ITER {
         let (f, df) = eval(ph);
         if f.abs() < 1.0e-15 || (hi - lo) < 1.0e-11 {
             return ph;
         }
         if f < 0.0 {
-            lo = ph;
+            lo = lo.max(ph);
         } else {
-            hi = ph;
+            hi = hi.min(ph);
         }
-        let next = if df.is_finite() && df > 0.0 {
-            let cand = ph - f / df;
-            if cand > lo && cand < hi {
-                cand
-            } else {
-                0.5 * (lo + hi)
-            }
+        let mut next = if df.is_finite() && df > 0.0 {
+            ph - f / df
         } else {
             0.5 * (lo + hi)
         };
+        if next <= lo {
+            if lo == PH_MIN && !checked_lo {
+                checked_lo = true;
+                if eval(PH_MIN).0 >= 0.0 {
+                    return PH_MIN;
+                }
+            }
+            next = 0.5 * (lo + hi);
+        } else if next >= hi {
+            if hi == PH_MAX && !checked_hi {
+                checked_hi = true;
+                if eval(PH_MAX).0 <= 0.0 {
+                    return PH_MAX;
+                }
+            }
+            next = 0.5 * (lo + hi);
+        }
         if (next - ph).abs() < 1.0e-11 {
             return next;
         }
@@ -428,5 +526,44 @@ mod tests {
 
         let eta = ocean_capture_efficiency(415.0, 35.0, 17.0);
         assert!(eta > 0.80 && eta < 0.90, "eta={eta}");
+    }
+
+    #[test]
+    fn hinted_and_thermo_solvers_match_reference_across_ph_regimes() {
+        for &temp_k in &[274.0, 298.15] {
+            let thermo = CarbonateThermo::from_temp(temp_k);
+            for &ta in &[-5.0e-3, -1.0e-4, 2.0e-4, 3.0e-3, 1.5e-2] {
+                for &pco2 in &[400.0e-6, 10000.0e-6] {
+                    let inp = CarbonateInput {
+                        temp_k,
+                        ta_mol_l: ta,
+                        ca_mol_l: 1.5e-3,
+                        ionic_strength: 1.0e-2,
+                    };
+                    let ref_open = solve_open(inp, pco2);
+                    for hint in [2.5, 7.0, 11.5] {
+                        let o = solve_open_thermo(&thermo, inp, pco2, hint);
+                        assert!(
+                            (o.ph - ref_open.ph).abs() < 1.0e-10,
+                            "open ph mismatch: {} vs {}",
+                            o.ph,
+                            ref_open.ph
+                        );
+                        assert!((o.dic_mol_l - ref_open.dic_mol_l).abs() < 1.0e-12);
+                    }
+                    let ref_closed = solve_closed(inp, ref_open.dic_mol_l);
+                    for hint in [2.5, 7.0, 11.5] {
+                        let c = solve_closed_thermo(&thermo, inp, ref_open.dic_mol_l, hint);
+                        assert!(
+                            (c.ph - ref_closed.ph).abs() < 1.0e-10,
+                            "closed ph mismatch: {} vs {}",
+                            c.ph,
+                            ref_closed.ph
+                        );
+                        assert!((c.co3_mol_l - ref_closed.co3_mol_l).abs() < 1.0e-12);
+                    }
+                }
+            }
+        }
     }
 }

@@ -2542,6 +2542,80 @@ impl StandardLctRestartTemplate {
         }
     }
 
+    /// Move large patch-owned initial state buffers (`bgc.initial`, `material.1`, `cdr.1`) into
+    /// the working state once at runtime startup instead of duplicating ~50 GB across templates and
+    /// states. Keeps `pft.initial` (referenced by `PftRuntime::vegetation`), `bgc.initial.dims`,
+    /// and all `Option` presence flags intact.
+    pub fn take_snow_state(&mut self) -> StandardLctSnowSoilState {
+        let pft = self.pft.as_ref().map(|pft| Box::new(pft.initial.clone()));
+        let lake = self.lake.as_ref().map(|lake| lake.initial.clone());
+        let urban = self
+            .urban
+            .as_ref()
+            .map(|urban| Box::new(urban.initial.clone()));
+        let bgc = self.bgc.as_mut().map(|bgc| {
+            let empty = colm_core::bgc_state::BgcState::new(0, bgc.initial.dims);
+            Box::new(std::mem::replace(&mut bgc.initial, empty))
+        });
+        let irrigation = self.irrigation.clone().map(Box::new);
+        let snicar = self
+            .snicar
+            .as_ref()
+            .map(|snicar| Box::new(snicar.initial.clone()));
+        let material = self.material.as_mut().map(|(_, initial)| {
+            let empty = colm_core::material::PatchMaterialState {
+                pools: Vec::new(),
+                aquifer_ref_water: 0.0,
+                step: Vec::new(),
+                acc: Vec::new(),
+                water_acc: colm_core::material::WaterAccumulators::default(),
+            };
+            let moved = std::mem::replace(initial, empty);
+            Box::new(colm_core::material::step::PatchMaterialTrack::new(moved))
+        });
+        let cdr = self.cdr.as_mut().map(|(_, s)| {
+            let empty = colm_core::cdr::ErwPatchState {
+                layers: Vec::new(),
+                applied_rock_cum_kg_m2: s.applied_rock_cum_kg_m2,
+                dissolved_rock_cum_kg_m2: s.dissolved_rock_cum_kg_m2,
+                cdr_soil_cum_mol_m2: s.cdr_soil_cum_mol_m2,
+                baseline_soil_ph_pw: s.baseline_soil_ph_pw,
+                baseline_divalent_mol_l: s.baseline_divalent_mol_l,
+                baseline_aq_conc_mol_l: s.baseline_aq_conc_mol_l,
+                last_bgc_diag: s.last_bgc_diag.clone(),
+                last_fluxes: s.last_fluxes.clone(),
+            };
+            Box::new(std::mem::replace(s, empty))
+        });
+        StandardLctSnowSoilState {
+            energy: colm_core::StandardLctEnergyState {
+                radiation: self.radiation.clone(),
+                leaf: self.leaf,
+                canopy: colm_core::CanopyGeometry {
+                    leaf_area_index: self.leaf_area_index,
+                    stem_area_index: self.stem_area_index,
+                    vegetation_free_fraction: self.snow_free_vegetation_fraction,
+                },
+                temporal_canopy: colm_core::TemporalCanopy {
+                    leaf_area_index: self.temporal_leaf_area_index,
+                    stem_area_index: self.temporal_stem_area_index,
+                },
+                soil_surface_resistance_s_m: self.soil_surface_resistance_s_m,
+                pft,
+            },
+            snow: self.snow.clone(),
+            soil_temperature_k: self.temperature_k.clone(),
+            soil_water: self.water.clone(),
+            lake,
+            urban,
+            bgc,
+            irrigation,
+            snicar,
+            material,
+            cdr,
+        }
+    }
+
     /// 挂上 colm-rs 读好的 SNICAR 表（同一份给所有 patch）。
     pub fn with_snicar_tables(
         mut self,

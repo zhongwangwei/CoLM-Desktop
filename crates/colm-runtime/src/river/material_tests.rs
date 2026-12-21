@@ -442,3 +442,256 @@ fn a_dry_visible_residue_cannot_leave_through_a_protected_bifurcation_layer() {
     assert_eq!(materials.mass[0][1], 0.0);
     assert_conserved(4.0, &materials);
 }
+
+#[test]
+fn replay_systems_parallel_matches_global_serial_across_differing_substeps() {
+    // System 0: cells 0 -> 1 -> -9 (3 substeps, includes reverse flow & drying cell).
+    // System 1: cells 2 -> 3 -> -9 (1 substep, positive flow).
+    let mut net = network(&[1, -9, 3, -9]);
+    net.river_system = vec![0, 0, 1, 1];
+    net.river_systems = 2;
+    net.systems = vec![
+        crate::river::network::RiverSystem {
+            cells: vec![0, 1],
+            next: vec![1, -9],
+            upstream_start: vec![0, 0, 1],
+            upstream: vec![0],
+        },
+        crate::river::network::RiverSystem {
+            cells: vec![2, 3],
+            next: vec![1, -9],
+            upstream_start: vec![0, 0, 1],
+            upstream: vec![0],
+        },
+    ];
+
+    let mk_cell = |start: CellWater, end: CellWater, hflux: f64| CellSubstep {
+        start,
+        hflux,
+        sum_hflux: 0.0,
+        overflow: None,
+        levee: None,
+        end,
+    };
+
+    let tape0 = SystemTape {
+        cells: vec![0, 1],
+        pre_levee: vec![None, None],
+        initial: vec![wet(20.0), wet(30.0)],
+        substeps: vec![
+            (
+                10.0,
+                vec![mk_cell(wet(20.0), wet(18.0), 1.5), mk_cell(wet(30.0), wet(32.0), -0.5)],
+            ),
+            (
+                10.0,
+                vec![mk_cell(wet(18.0), dry(), 1.2), mk_cell(wet(32.0), wet(28.0), 2.0)],
+            ),
+            (
+                10.0,
+                vec![mk_cell(dry(), wet(4.0), -0.3), mk_cell(wet(28.0), wet(25.0), 1.0)],
+            ),
+        ],
+        bif_hflux_lev: Vec::new(),
+    };
+    let tape1 = SystemTape {
+        cells: vec![2, 3],
+        pre_levee: vec![None, None],
+        initial: vec![wet(15.0), wet(25.0)],
+        substeps: vec![(
+            30.0,
+            vec![mk_cell(wet(15.0), wet(12.0), 0.8), mk_cell(wet(25.0), wet(28.0), 1.1)],
+        )],
+        bif_hflux_lev: Vec::new(),
+    };
+
+    let mut serial = new_materials(4);
+    serial.mass[0] = vec![12.0, 24.0, 9.0, 15.0];
+    serial.inp_buf[0] = vec![1.0, 0.5, 0.25, 0.0];
+    serial.history.out[0] = vec![0.4, 0.8, 1.2, 1.6];
+
+    let mut parallel = serial.clone();
+
+    let tapes = [tape0, tape1];
+    serial.replay_global_serial(&net, None, None, &tapes).unwrap();
+    parallel.replay(&net, None, None, &tapes).unwrap();
+
+    for i in 0..4 {
+        assert!((parallel.mass[0][i] - serial.mass[0][i]).abs() <= 1.0e-12);
+        assert!((parallel.conc[0][i] - serial.conc[0][i]).abs() <= 1.0e-12);
+        assert!((parallel.dry_pending[0][i] - serial.dry_pending[0][i]).abs() <= 1.0e-12);
+        assert!((parallel.history.out[0][i] - serial.history.out[0][i]).abs() <= 1.0e-12);
+        assert!(
+            (parallel.history.storage_mass[0][i] - serial.history.storage_mass[0][i]).abs()
+                <= 1.0e-12
+        );
+        assert!((parallel.history.acctime[i] - serial.history.acctime[i]).abs() <= 1.0e-12);
+    }
+    for col in 0..DRY_STAT_COLUMNS {
+        assert!((parallel.dry_stat[0][col] - serial.dry_stat[0][col]).abs() <= 1.0e-12);
+    }
+}
+
+#[test]
+fn replay_systems_parallel_splits_large_basins_across_tracers_bit_for_bit() {
+    let n_large = 520;
+    let n_small = 4;
+    let n = n_large + n_small;
+    let mut next = vec![0i32; n];
+    for i in 0..n_large {
+        next[i] = if i + 1 < n_large {
+            (i + 1) as i32
+        } else {
+            -9
+        };
+    }
+    for j in 0..n_small {
+        let i = n_large + j;
+        next[i] = if j + 1 < n_small {
+            (i + 1) as i32
+        } else {
+            -9
+        };
+    }
+
+    let mut net = network(&next);
+    let build_sys = |start: usize, len: usize| -> crate::river::network::RiverSystem {
+        let cells: Vec<usize> = (start..start + len).collect();
+        let sys_next: Vec<i32> = (0..len)
+            .map(|k| if k + 1 < len { (k + 1) as i32 } else { -9 })
+            .collect();
+        let mut ups = vec![Vec::new(); len];
+        for (k, &nx) in sys_next.iter().enumerate() {
+            if nx >= 0 {
+                ups[nx as usize].push(k);
+            }
+        }
+        let mut upstream_start = Vec::with_capacity(len + 1);
+        let mut upstream = Vec::new();
+        for u in ups {
+            upstream_start.push(upstream.len());
+            upstream.extend_from_slice(&u);
+        }
+        upstream_start.push(upstream.len());
+        crate::river::network::RiverSystem {
+            cells,
+            next: sys_next,
+            upstream_start,
+            upstream,
+        }
+    };
+    net.river_systems = 2;
+    for i in n_large..n {
+        net.river_system[i] = 1;
+    }
+    net.systems = vec![build_sys(0, n_large), build_sys(n_large, n_small)];
+
+    let mk_mat = |name: &str, max_conc: f64| MaterialDescriptor {
+        name: name.to_owned(),
+        category: "solute".to_owned(),
+        family: MaterialFamily::Solute,
+        state_owner: StateOwner::GenericWater,
+        reaction_mode: ReactionMode::None,
+        unit_kind: "1".to_owned(),
+        mol_weight: 1.0,
+        ref_ratio: 1.0,
+        init_delta: 0.0,
+        init_conc: 0.0,
+        precip_default_conc: 0.0,
+        vapor_default_conc: 0.0,
+        max_dissolved_conc: max_conc,
+        reactive_decay_rate: 0.0,
+        n2o_ef5: 0.0,
+        charge: 0,
+    };
+    let set = MaterialSet {
+        materials: vec![
+            mk_mat("T0", f64::MAX),
+            mk_mat("T1", 1.5),
+            mk_mat("T2", f64::MAX),
+        ],
+    };
+
+    let wet = |v: f64| CellWater {
+        wdsrf: 1.0,
+        volwater_ucat: v,
+        volresv: None,
+        levsto: None,
+    };
+    let dry = CellWater::default;
+    let mk_cell = |start: CellWater, end: CellWater, hflux: f64| CellSubstep {
+        start,
+        hflux,
+        sum_hflux: 0.0,
+        overflow: None,
+        levee: None,
+        end,
+    };
+
+    let tape0 = SystemTape {
+        cells: net.systems[0].cells.clone(),
+        pre_levee: vec![None; n_large],
+        initial: (0..n_large)
+            .map(|k| if k % 5 == 0 { dry() } else { wet(25.0) })
+            .collect(),
+        substeps: vec![
+            (
+                15.0,
+                (0..n_large)
+                    .map(|k| {
+                        let st = if k % 5 == 0 { dry() } else { wet(25.0) };
+                        let en = if k % 7 == 0 { dry() } else { wet(20.0) };
+                        let hf = if k % 11 == 3 { -0.4 } else { 1.3 };
+                        mk_cell(st, en, hf)
+                    })
+                    .collect(),
+            ),
+            (
+                15.0,
+                (0..n_large)
+                    .map(|k| {
+                        let st = if k % 7 == 0 { dry() } else { wet(20.0) };
+                        let en = if k % 9 == 0 { dry() } else { wet(22.0) };
+                        mk_cell(st, en, 1.1)
+                    })
+                    .collect(),
+            ),
+        ],
+        bif_hflux_lev: Vec::new(),
+    };
+    let tape1 = SystemTape {
+        cells: net.systems[1].cells.clone(),
+        pre_levee: vec![None; n_small],
+        initial: vec![wet(18.0); n_small],
+        substeps: vec![(
+            30.0,
+            vec![
+                mk_cell(wet(18.0), dry(), 0.9),
+                mk_cell(wet(18.0), wet(16.0), 1.4),
+                mk_cell(wet(18.0), wet(21.0), -0.2),
+                mk_cell(wet(18.0), wet(24.0), 2.0),
+            ],
+        )],
+        bif_hflux_lev: Vec::new(),
+    };
+
+    let mut serial = RiverMaterials::new(set, n);
+    for t in 0..3 {
+        for i in 0..n {
+            serial.mass[t][i] = ((i % 13) + 1) as f64 * (t + 1) as f64;
+            serial.inp_buf[t][i] = if i % 4 == 0 { 0.3 * (t + 1) as f64 } else { 0.0 };
+        }
+    }
+    let mut parallel = serial.clone();
+    let tapes = [tape0, tape1];
+
+    serial.replay_global_serial(&net, None, None, &tapes).unwrap();
+    parallel.replay(&net, None, None, &tapes).unwrap();
+
+    // Per-system replay counts calls per (system, substep, tracer) rather than global rounds.
+    assert_eq!(serial.limiter_calls, 6);
+    assert_eq!(parallel.limiter_calls, 9);
+    parallel.limiter_calls = serial.limiter_calls;
+    parallel.limiter_iter_sum = serial.limiter_iter_sum;
+    assert_eq!(parallel, serial);
+}

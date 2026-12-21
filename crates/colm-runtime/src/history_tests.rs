@@ -1277,8 +1277,8 @@ fn unassigned_saturated_fraction_still_counts_in_the_grid_denominator() {
     };
     let mut accumulator = HistoryAccumulator::default();
     set_lct_fluxes(&mut accumulator, 0, &water, true).unwrap();
-    assert!(accumulator.offered.contains("frcsat"));
-    assert!(!accumulator.sums.contains_key("frcsat"));
+    assert!(accumulator.has_offered("frcsat"));
+    assert!(!accumulator.has_sum("frcsat"));
 }
 
 /// 被强迫缺测遮蔽的 patch：只累加上游 `acc1d` 在它身上真正累加到的量（时间变量与重启里的
@@ -1567,6 +1567,222 @@ fn urban_history_keeps_the_host_soil_resistance_fill_or_previous_value() {
             "{label}: local urban rss must not be published"
         );
         assert_eq!(output.thermal.rss, 516.0);
+    }
+    crate::remove_test_tree(root);
+}
+
+#[test]
+fn interned_accumulator_roundtrips_encode_window_and_column_means() {
+    let mut acc = HistoryAccumulator::default();
+    for step in 0..3 {
+        acc.steps += 1;
+        acc.scalar("fsena", 0, 10.0 + step as f64).unwrap();
+        acc.scalar("wat_inst", 0, 100.0 + step as f64).unwrap();
+        acc.scalar("sum_irrig", 0, 5.0 + step as f64).unwrap();
+        let noon = if step == 1 { 42.0 } else { colm_core::MISSING };
+        acc.scalar("solvdln", 0, noon).unwrap();
+        let mut t_col = [275.0; 15];
+        t_col[0] = 270.0 + step as f64;
+        acc.layer("t_soisno", 0, &t_col).unwrap();
+    }
+    acc.scalar("sum_irrig", 0, colm_core::MISSING).unwrap();
+    assert!(acc.keep_filtered("filtered_var"));
+
+    let encoded = acc.encode().unwrap();
+    let decoded = HistoryAccumulator::decode(&encoded).unwrap();
+    assert_eq!(decoded.encode().unwrap(), encoded);
+
+    let win = decoded.window();
+    assert_eq!(win.steps, 3);
+    assert_eq!(win.local_noon_steps, 1);
+    assert!(!win.sums.contains_key("wat_inst"));
+    assert!(!win.sums.contains_key("sum_irrig"));
+
+    let mut restored = HistoryAccumulator::from_window(&win);
+    assert!(!restored.has_sum("sum_irrig"));
+    restored.scalar("wat_inst", 0, 102.0).unwrap();
+
+    let mut buf = HistoryBuffers::new(dimensions(), site(), 1);
+    buf.declare(&["fsena", "wat_inst", "solvdln", "t_soisno"]).unwrap();
+    decoded.write_means(&mut buf, 0).unwrap();
+    buf.set_time(0, 56_802_270).unwrap();
+    let root = temp_dir("interned-roundtrip");
+    let path = root.join("hist.nc");
+    buf.write(&path).unwrap();
+    let file = netcdf::open(&path).unwrap();
+    let read1 = |v: &str| file.variable(v).unwrap().get_values::<f64, _>(..).unwrap();
+    assert!((read1("f_fsena")[0] - 11.0).abs() < 1.0e-12);
+    assert_eq!(read1("f_wat_inst")[0], 102.0);
+    assert_eq!(read1("f_solvdln")[0], 42.0);
+    let t = read1("f_t_soisno");
+    assert!((t[0] - 271.0).abs() < 1.0e-12);
+    assert!((t[1] - 275.0).abs() < 1.0e-12);
+    crate::remove_test_tree(root);
+}
+
+#[test]
+fn spmd_material_history_export_matches_single_rank_bit_for_bit() {
+    use colm_core::material::{MaterialFamily, PatchMaterialState};
+    use colm_core::{CalendarTime, StandardLctSnowSoilState};
+
+    let root = temp_dir("spmd-material-hist");
+    let param = root.join("ca.nml");
+    std::fs::write(
+        &param,
+        "&nl_colm_solute_parameter\n   DEF_SOLUTE%init_conc = 1.0\n/\n",
+    )
+    .unwrap();
+    let doc = colm_namelist::parse(&format!(
+        "&nl_colm\n  DEF_USE_MATERIAL = .true.\n  DEF_USE_SOLUTE = .true.\n  DEF_SOLUTE_NAMES = 'ca'\n  DEF_SOLUTE_PARAM_FILES = '{}'\n/\n",
+        param.display()
+    ))
+    .unwrap();
+    let set = crate::material::MaterialRuntime::from_document(&doc)
+        .unwrap()
+        .unwrap()
+        .set;
+
+    let fixture = SyntheticRestart::write(root.join("fixture")).unwrap();
+    let tmpl = assemble_standard_lct_template(
+        &RestartStateFiles {
+            constant: fixture.constant.block.clone(),
+            time: fixture.time.block.clone(),
+        },
+        0,
+        physics(),
+    )
+    .unwrap();
+    let make_state = |scale: f64| -> StandardLctSnowSoilState {
+        let mut st = tmpl.snow_state();
+        let mut mat = PatchMaterialState::allocated(&set);
+        mat.acc[0].precip = 1.2 * scale;
+        mat.acc[0].water_precip = 2.0 * scale;
+        mat.acc[0].rnof = 0.3 * scale;
+        mat.acc[0].water_rnof = 1.5 * scale;
+        mat.acc[0].soil_mass[0] = 4.5 * scale;
+        mat.water_acc.soil[0] = 9.0 * scale;
+        st.material = Some(Box::new(colm_core::material::step::PatchMaterialTrack {
+            state: mat,
+            snapshot: colm_core::material::conservation::BalanceSnapshot::new(&set),
+            flood_exchange: None,
+        }));
+        st
+    };
+
+    let window = SimulationWindow {
+        start_year: 2020,
+        start_julian_day: 1,
+        start_seconds: 0,
+        end_year: 2020,
+        end_julian_day: 1,
+        end_seconds: 3600,
+        timestep_seconds: 1800,
+    };
+    let end1 = CalendarTime {
+        year: 2020,
+        julian_day: 1,
+        seconds: 1800,
+    };
+    let end2 = CalendarTime {
+        year: 2020,
+        julian_day: 1,
+        seconds: 3600,
+    };
+    let single_dir = root.join("single");
+    let spmd_dir = root.join("spmd");
+    std::fs::create_dir_all(&single_dir).unwrap();
+    std::fs::create_dir_all(&spmd_dir).unwrap();
+
+    let mut single_states = vec![make_state(1.0), make_state(2.0), make_state(3.0)];
+    let mut single_sess = HistorySession::new(
+        dimensions(),
+        site(),
+        window,
+        HistoryFrequency::Hourly,
+        HistoryGrouping::Year,
+        &single_dir,
+        "case",
+    )
+    .unwrap()
+    .with_patches(3)
+    .unwrap()
+    .with_material_variables(set.clone(), vec![0, 0, 0], false);
+    single_sess.push_material(end1, false, &mut single_states).unwrap();
+    single_sess.push_material(end2, false, &mut single_states).unwrap();
+    single_sess.finish().unwrap();
+
+    // Two SPMD ranks owning patches 0..2 and 2..3 respectively.
+    let mut rank0_states = vec![make_state(1.0), make_state(2.0)];
+    let mut rank1_states = vec![make_state(3.0)];
+    let mut local0 = HistorySession::new(
+        dimensions(),
+        site(),
+        window,
+        HistoryFrequency::Hourly,
+        HistoryGrouping::Year,
+        &spmd_dir,
+        "case",
+    )
+    .unwrap()
+    .with_patches(2)
+    .unwrap()
+    .with_external_writer()
+    .with_material_variables(set.clone(), vec![0, 0], false);
+    let mut local1 = HistorySession::new(
+        dimensions(),
+        site(),
+        window,
+        HistoryFrequency::Hourly,
+        HistoryGrouping::Year,
+        &spmd_dir,
+        "case",
+    )
+    .unwrap()
+    .with_patches(1)
+    .unwrap()
+    .with_external_writer()
+    .with_material_variables(set.clone(), vec![0], false);
+    let mut writer = HistorySession::new(
+        dimensions(),
+        site(),
+        window,
+        HistoryFrequency::Hourly,
+        HistoryGrouping::Year,
+        &spmd_dir,
+        "case",
+    )
+    .unwrap()
+    .with_patches(3)
+    .unwrap()
+    .with_material_variables(set.clone(), vec![0, 0, 0], false);
+
+    for step_end in [end1, end2] {
+        local0.push_material(step_end, false, &mut rank0_states).unwrap();
+        local1.push_material(step_end, false, &mut rank1_states).unwrap();
+        let e0 = local0.take_material_export();
+        let e1 = local1.take_material_export();
+        let mut raw = encode_material_export(e0.as_ref().map(|(_, n, p)| (*n, p.as_slice())));
+        raw.extend_from_slice(&encode_material_export(
+            e1.as_ref().map(|(_, n, p)| (*n, p.as_slice())),
+        ));
+        if let Some((nac, global_patches)) = parse_material_exports(&raw, 2).unwrap() {
+            writer
+                .write_due_material_record(step_end, nac, &global_patches)
+                .unwrap();
+        }
+    }
+    writer.finish().unwrap();
+    let _ = MaterialFamily::Solute;
+
+    let nc_single = netcdf::open(single_dir.join("case_hist_material_2020.nc")).unwrap();
+    let nc_spmd = netcdf::open(spmd_dir.join("case_hist_material_2020.nc")).unwrap();
+    for var_name in ["f_mt_conc_precip_ca", "f_mt_conc_runoff_ca", "f_mt_conc_soisno_ca"] {
+        let a = nc_single.variable(var_name).unwrap().get_values::<f64, _>(..).unwrap();
+        let b = nc_spmd.variable(var_name).unwrap().get_values::<f64, _>(..).unwrap();
+        assert_eq!(a.len(), b.len(), "{var_name} len mismatch");
+        for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{var_name}[{i}] bitwise mismatch: {x} vs {y}");
+        }
     }
     crate::remove_test_tree(root);
 }

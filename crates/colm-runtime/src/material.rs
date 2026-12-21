@@ -550,18 +550,27 @@ impl MaterialRuntime {
         }
     }
 
+    /// Merge a non-clean patch-local tracker into the shared runtime tracker.
+    fn merge_tracker(
+        &self,
+        local: &colm_core::material::conservation::BalanceTracker,
+    ) -> Result<()> {
+        if local.is_clean() {
+            return Ok(());
+        }
+        self.tracker
+            .lock()
+            .map_err(|_| anyhow::anyhow!("the material balance tracker lock is poisoned"))?
+            .merge(local);
+        Ok(())
+    }
+
     /// 起跑时的材料状态：续跑文件里有可用的材料事务就读，否则按水量冷启动
     /// （`material_init_from_arrays`）。
-    pub fn initial_state(
+    pub fn cold_start_state(
         &self,
-        restart: &colm_init::RestartFile,
-        patch: usize,
-        patches: usize,
         water: colm_core::material::WaterInventory<'_>,
     ) -> Result<PatchMaterialState> {
-        if let Some(mut states) = read_land_material_restart(restart, &self.set, patches)? {
-            return Ok(states.swap_remove(patch));
-        }
         let mut state = PatchMaterialState::allocated(&self.set);
         state.init_from_water(
             &self.set,
@@ -572,6 +581,19 @@ impl MaterialRuntime {
             },
         )?;
         Ok(state)
+    }
+
+    pub fn initial_state(
+        &self,
+        restart: &colm_init::RestartFile,
+        patch: usize,
+        patches: usize,
+        water: colm_core::material::WaterInventory<'_>,
+    ) -> Result<PatchMaterialState> {
+        if let Some(mut states) = read_land_material_restart(restart, &self.set, patches)? {
+            return Ok(states.swap_remove(patch));
+        }
+        self.cold_start_state(water)
     }
 }
 
@@ -627,16 +649,13 @@ pub fn end_of_step(
     let errorw = (-(((precipitation + flood_input_wb) - evaporation_wb) - runoff))
         .contract(deltim, end_total - initial_total_water_mm);
     {
-        let mut tracker = runtime
-            .tracker
-            .lock()
-            .map_err(|_| anyhow::anyhow!("the material balance tracker lock is poisoned"))?;
+        let mut local_tracker = colm_core::material::conservation::BalanceTracker::default();
         conservation::material_balance_check(
             &runtime.set,
             runtime.physics,
             &mut track.state,
             &track.snapshot,
-            &mut tracker,
+            &mut local_tracker,
             &conservation::BalanceCheckInput {
                 ipatch,
                 snl,
@@ -654,6 +673,7 @@ pub fn end_of_step(
                 runtime_forced: &runtime.runtime_forced,
             },
         );
+        runtime.merge_tracker(&local_tracker)?;
     }
     let wliq = pack_soisno(
         &state.snow.liquid_water_kg_m2,
@@ -718,6 +738,94 @@ pub fn report_after_patches(
     }
 }
 
+/// SPMD cross-rank `material_report`: gather each rank's [`BalanceTracker`] onto root,
+/// merge across ranks, print `report.lines` once on root, and broadcast abort status to all ranks.
+pub fn report_after_patches_spmd(
+    templates: &[crate::assembly::StandardLctRestartTemplate],
+    exchange: &mut crate::spatial::exchange::PatchExchange,
+) -> Result<()> {
+    match templates
+        .iter()
+        .find_map(|template| template.material.as_ref())
+    {
+        Some((runtime, _)) => report_step_spmd(runtime, exchange),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn report_step_spmd(
+    runtime: &MaterialRuntime,
+    exchange: &mut crate::spatial::exchange::PatchExchange,
+) -> Result<()> {
+    let local = {
+        let mut guard = runtime
+            .tracker
+            .lock()
+            .map_err(|_| anyhow::anyhow!("the material balance tracker lock is poisoned"))?;
+        std::mem::take(&mut *guard)
+    };
+    let encoded = local.encode();
+    let len = u32::try_from(encoded.len()).context("BalanceTracker payload exceeds u32")?;
+    let mut payload = Vec::with_capacity(4 + encoded.len());
+    payload.extend_from_slice(&len.to_le_bytes());
+    payload.extend_from_slice(&encoded);
+
+    let gathered = exchange.gather_bytes(&payload)?;
+    let abort_payload = if exchange.is_root() {
+        let gathered = gathered.context("root did not receive BalanceTracker gather")?;
+        let mut merged = colm_core::material::conservation::BalanceTracker::default();
+        let mut pos = 0usize;
+        for _ in 0..exchange.size() {
+            anyhow::ensure!(
+                pos + 4 <= gathered.len(),
+                "gathered BalanceTracker payload truncated at header"
+            );
+            let chunk_len = usize::try_from(u32::from_le_bytes(
+                gathered[pos..pos + 4].try_into().expect("4 bytes"),
+            ))
+            .context("chunk length does not fit usize")?;
+            pos += 4;
+            anyhow::ensure!(
+                pos + chunk_len <= gathered.len(),
+                "gathered BalanceTracker payload truncated in body"
+            );
+            let rank_tracker =
+                colm_core::material::conservation::BalanceTracker::decode(&gathered[pos..pos + chunk_len])?;
+            pos += chunk_len;
+            merged.merge(&rank_tracker);
+        }
+        anyhow::ensure!(
+            pos == gathered.len(),
+            "gathered BalanceTracker payload has {} trailing bytes",
+            gathered.len() - pos
+        );
+        let report = merged.report(
+            runtime.set.len(),
+            runtime.balance_abort_nbad,
+            runtime.resid_abort_nbad,
+        );
+        for line in &report.lines {
+            println!("{line}");
+        }
+        let mut status = Vec::new();
+        if let Some(msg) = report.abort {
+            status.push(1u8);
+            status.extend_from_slice(msg.as_bytes());
+        } else {
+            status.push(0u8);
+        }
+        Some(status)
+    } else {
+        None
+    };
+
+    let status = exchange.comms_mut().broadcast(abort_payload.as_deref())?;
+    if !status.is_empty() && status[0] != 0 {
+        anyhow::bail!("{}", String::from_utf8_lossy(&status[1..]));
+    }
+    Ok(())
+}
+
 /// `material_report`：打印本步的收支/签名报告，按 `DEF_MT_*_ABORT_NBAD` 决定是否中止。
 fn report_step(runtime: &MaterialRuntime) -> Result<()> {
     let report = runtime
@@ -771,16 +879,13 @@ pub fn glacier_end_of_step(
     let precipitation = &output.precipitation;
     let thermal = &output.thermal;
     {
-        let mut tracker = runtime
-            .tracker
-            .lock()
-            .map_err(|_| anyhow::anyhow!("the material balance tracker lock is poisoned"))?;
+        let mut local_tracker = colm_core::material::conservation::BalanceTracker::default();
         special_patches::material_glacier_patch(
             &runtime.set,
             runtime.physics,
             &mut track.state,
             &mut track.snapshot,
-            &mut tracker,
+            &mut local_tracker,
             &special_patches::GlacierInput {
                 ipatch,
                 deltim,
@@ -812,6 +917,7 @@ pub fn glacier_end_of_step(
                 catch_lateral_flow: false,
             },
         )?;
+        runtime.merge_tracker(&local_tracker)?;
     }
     Ok(())
 }
@@ -852,16 +958,13 @@ pub fn lake_end_of_step(
     let precipitation = &output.precipitation;
     let thermal = &output.thermal;
     {
-        let mut tracker = runtime
-            .tracker
-            .lock()
-            .map_err(|_| anyhow::anyhow!("the material balance tracker lock is poisoned"))?;
+        let mut local_tracker = colm_core::material::conservation::BalanceTracker::default();
         special_patches::material_waterbody_patch(
             &runtime.set,
             runtime.physics,
             &mut track.state,
             &mut track.snapshot,
-            &mut tracker,
+            &mut local_tracker,
             &special_patches::WaterbodyInput {
                 ipatch,
                 snl: state.snow.layer_count,
@@ -899,6 +1002,7 @@ pub fn lake_end_of_step(
                 catch_lateral_flow: false,
             },
         )?;
+        runtime.merge_tracker(&local_tracker)?;
     }
     Ok(())
 }

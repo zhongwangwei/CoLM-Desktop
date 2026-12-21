@@ -159,10 +159,12 @@ impl RuntimeSnowColumn {
             layer_count == 0 || depth_m > 0.0,
             "a restart with {layer_count} snow layers needs a positive depth"
         );
-        if patch_type > 3 {
+        // 陆地水体/湖泊（patchtype == 4）结冰后允许并正常维护积雪层（`CoLMMAIN.F90:1746-1768`、
+        // `lake_step.rs`）；仅海洋（patchtype > 4）不可能带雪列。
+        if patch_type > 4 {
             ensure!(
                 layer_count == 0,
-                "a water body patch (patchtype {patch_type}) cannot carry a snow column"
+                "an ocean patch (patchtype {patch_type}) cannot carry a snow column"
             );
         }
 

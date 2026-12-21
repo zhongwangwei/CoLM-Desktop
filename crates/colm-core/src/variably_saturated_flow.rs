@@ -2169,8 +2169,11 @@ pub fn apply_variable_saturated_explicit_step(
         // `wa_m1 + dwat`：`dwat = (q(i-1)-q(i))*dt` 的乘积收进这个加法。
         let remaining = (interface_flux_mm_s[layer] - interface_flux_mm_s[layer + 1])
             .contract(dt, previous_water);
-        // Solver depth tolerance must not permit negative water to leave the column step.
-        if remaining < -crate::SOIL_WATER_ROUNDOFF_KG_M2 {
+        // Keep the explicit limiter stricter than the downstream roundoff validation
+        // margin (`SOIL_WATER_ROUNDOFF_KG_M2`) so back-conversion rounding cannot
+        // push a clamped layer past downstream validators.
+        const EXPLICIT_NEGATIVE_WATER_TOL_KG_M2: f64 = 1.0e-9;
+        if remaining < -EXPLICIT_NEGATIVE_WATER_TOL_KG_M2 {
             if layer > 0 {
                 if interface_flux_mm_s[layer] < 0.0 && !dried[layer - 1] {
                     interface_flux_mm_s[layer] =

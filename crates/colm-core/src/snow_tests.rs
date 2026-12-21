@@ -483,10 +483,14 @@ fn a_restart_snow_column_rejects_impossible_values() {
     let mut negative = [0.0; 5];
     negative[4] = -1.0;
     assert!(snow([0.0; 5], negative, 0).is_err());
-    // 水体不可能带雪列。
+    // 陆地水体/湖泊（patchtype == 4）冬季结冰后允许带雪列（`CoLMMAIN.F90:1746-1768`）；
+    // 仅海洋（patchtype > 4）拒绝带雪列。
     let mut water = [0.0; 5];
     water[4] = 5.0;
-    assert!(snow([0.0; 5], water, 4).is_err());
+    let lake_snow = snow([0.0; 5], water, 4).unwrap();
+    assert_eq!(lake_snow.layer_count, -1);
+    assert_eq!(lake_snow.interface_depth_m[snow_interface_slot(-1)], -0.1);
+    assert!(snow([0.0; 5], water, 5).is_err());
     // 全空的雪列是合法的：`snl = 0`。
     let empty = snow([0.0; 5], [0.0; 5], 0).unwrap();
     assert_eq!(empty.layer_count, 0);
@@ -517,4 +521,29 @@ fn aerosol_masses_are_conserved_through_snow_layer_divide_and_combine() {
         .map(|layer| aerosols[snow_layer_slot(layer)][0])
         .sum();
     assert!((total - 8.0e-6).abs() < 1.0e-18, "total {total}");
+}
+
+#[test]
+fn combine_accepts_roundoff_negative_soil_water_and_rejects_large_deficit() {
+    let mut snow = RuntimeSnowColumn::empty();
+    snow.layer_count = -1;
+    let top = snow_layer_slot(0);
+    snow.thickness_m[top] = 0.05;
+    snow.temperature_k[top] = 265.0;
+    snow.ice_water_kg_m2[top] = 5.0;
+    snow.liquid_water_kg_m2[top] = 0.0;
+    snow.water_equivalent_kg_m2 = 5.0;
+    snow.depth_m = 0.05;
+
+    let mut soil_roundoff = SnowToSoilTransfer {
+        liquid_water_kg_m2: -1.0005e-9,
+        ice_water_kg_m2: 5.2,
+    };
+    assert!(combine_snow_layers_with_aerosols(&mut snow, &mut soil_roundoff, None).is_ok());
+
+    let mut soil_bad = SnowToSoilTransfer {
+        liquid_water_kg_m2: -1.0e-3,
+        ice_water_kg_m2: 5.2,
+    };
+    assert!(combine_snow_layers_with_aerosols(&mut snow, &mut soil_bad, None).is_err());
 }

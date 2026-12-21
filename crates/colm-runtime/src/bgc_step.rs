@@ -10,9 +10,12 @@
 //! 年份钳在 1849–2006。单点 patch 的面积加权映射退化为取包含站点的那个源网格。
 
 use colm_numeric::Contract;
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+#[cfg(test)]
+use std::time::SystemTime;
 
 use anyhow::{bail, ensure, Context, Result};
 use colm_core::bgc_driver::{
@@ -48,14 +51,15 @@ pub const TOPMODEL_STATICS: [&str; 6] = [
 impl BgcStatics {
     /// 从主常数重启读第 `patch` 个 patch（0 起）的静态量。
     pub fn read(constant: &Path, patch: usize, layers: usize) -> Result<Self> {
-        let file = RestartFile::open(constant)?;
+        let file = RestartFile::open_cached(constant)?;
         // `smpmax_hr`/`smpmin_hr` 是模块级标量，写在不带块后缀的那份全局常数重启里。
         let name = constant
             .file_name()
             .and_then(|name| name.to_str())
             .context("the constant restart path has no file name")?;
-        let global =
-            RestartFile::open(constant.with_file_name(crate::bgc::without_block_suffix(name)))?;
+        let global = RestartFile::open_cached(
+            constant.with_file_name(crate::bgc::without_block_suffix(name)),
+        )?;
         let scalar = |name: &str| -> Result<f64> {
             let values = global.floats(name)?;
             ensure!(values.len() == 1, "{name} is not a scalar");
@@ -226,6 +230,15 @@ pub enum Locator<'a> {
 impl Locator<'_> {
     /// 数据网格（中心 `lat`/`lon`，`define_by_center`）上的取值位置。
     pub fn footprint(&self, lat: &[f64], lon: &[f64]) -> Result<Footprint> {
+        self.footprint_with_grid(lat, lon, None)
+    }
+
+    pub(crate) fn footprint_with_grid(
+        &self,
+        lat: &[f64],
+        lon: &[f64],
+        grid: Option<&crate::spatial::grid::LatLonGrid>,
+    ) -> Result<Footprint> {
         match *self {
             Locator::Site {
                 latitude_deg,
@@ -239,9 +252,16 @@ impl Locator<'_> {
                 cells,
                 shared_fraction,
             } => {
-                let grid = crate::spatial::grid::LatLonGrid::define_by_center(lat, lon, None)?;
+                let owned;
+                let grid = match grid {
+                    Some(g) => g,
+                    None => {
+                        owned = crate::spatial::grid::LatLonGrid::define_by_center(lat, lon, None)?;
+                        &owned
+                    }
+                };
                 let mapping = crate::spatial::mapping::AreaWeightedMapping::build(
-                    &grid,
+                    grid,
                     pixel,
                     &[cells.to_vec()],
                     &[shared_fraction],
@@ -256,6 +276,314 @@ impl Locator<'_> {
             }
         }
     }
+
+    fn footprint_from_axes(&self, axes: &AxesData) -> Result<Footprint> {
+        match *self {
+            Locator::Site { .. } => self.footprint_with_grid(&axes.lat, &axes.lon, None),
+            Locator::Patch { .. } => {
+                self.footprint_with_grid(&axes.lat, &axes.lon, Some(axes.grid()?))
+            }
+        }
+    }
+}
+
+const MAX_CACHED_SLICES: usize = 512;
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FileKey {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+#[cfg(test)]
+impl FileKey {
+    fn from_path(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            path: path.to_path_buf(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+#[cfg(not(test))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FileKey {
+    path: PathBuf,
+}
+
+#[cfg(not(test))]
+impl FileKey {
+    fn from_path(path: &Path) -> Option<Self> {
+        Some(Self {
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct AxesKey {
+    file: FileKey,
+    f32_axes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SliceKey {
+    file: FileKey,
+    variable: String,
+    leading: Option<usize>,
+    f32_values: bool,
+}
+
+#[derive(Debug, Clone)]
+struct GridSlice {
+    nlat: usize,
+    nlon: usize,
+    values: Vec<f64>,
+}
+
+impl GridSlice {
+    fn get(&self, lat: usize, lon: usize) -> Result<f64> {
+        ensure!(
+            lat < self.nlat && lon < self.nlon,
+            "grid index ({lat}, {lon}) out of bounds ({}, {})",
+            self.nlat,
+            self.nlon
+        );
+        Ok(self.values[lat * self.nlon + lon])
+    }
+}
+
+struct AxesData {
+    lat: Vec<f64>,
+    lon: Vec<f64>,
+    grid: OnceLock<std::result::Result<Arc<crate::spatial::grid::LatLonGrid>, String>>,
+}
+
+impl AxesData {
+    fn new(lat: Vec<f64>, lon: Vec<f64>) -> Self {
+        Self {
+            lat,
+            lon,
+            grid: OnceLock::new(),
+        }
+    }
+
+    fn grid(&self) -> Result<&crate::spatial::grid::LatLonGrid> {
+        match self.grid.get_or_init(|| {
+            crate::spatial::grid::LatLonGrid::define_by_center(&self.lat, &self.lon, None)
+                .map(Arc::new)
+                .map_err(|e| format!("{e:#}"))
+        }) {
+            Ok(g) => Ok(g.as_ref()),
+            Err(msg) => bail!("{msg}"),
+        }
+    }
+}
+
+type CachedAxes = Arc<AxesData>;
+
+static NC_IO_LOCK: Mutex<()> = Mutex::new(());
+static AXES_CACHE: OnceLock<RwLock<HashMap<AxesKey, CachedAxes>>> = OnceLock::new();
+static SLICE_CACHE: OnceLock<RwLock<HashMap<SliceKey, Arc<GridSlice>>>> = OnceLock::new();
+static MISSING_ATTR_CACHE: OnceLock<RwLock<HashMap<(FileKey, String), Option<f64>>>> =
+    OnceLock::new();
+
+fn axes_cache() -> &'static RwLock<HashMap<AxesKey, CachedAxes>> {
+    AXES_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn slice_cache() -> &'static RwLock<HashMap<SliceKey, Arc<GridSlice>>> {
+    SLICE_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn missing_attr_cache() -> &'static RwLock<HashMap<(FileKey, String), Option<f64>>> {
+    MISSING_ATTR_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn read_lat_lon_uncached(path: &Path, f32_axes: bool, open_label: &str) -> Result<CachedAxes> {
+    let _guard = NC_IO_LOCK.lock().expect("netcdf IO lock poisoned");
+    let file = netcdf::open(path).with_context(|| format!("cannot open {open_label} {}", path.display()))?;
+    let axis = |name: &str| -> Result<Vec<f64>> {
+        let var = file
+            .variable(name)
+            .with_context(|| format!("{} has no {name}", path.display()))?;
+        if f32_axes {
+            Ok(var
+                .get_values::<f32, _>(..)
+                .with_context(|| format!("cannot read {name} from {}", path.display()))?
+                .into_iter()
+                .map(f64::from)
+                .collect())
+        } else {
+            var.get_values::<f64, _>(..)
+                .with_context(|| format!("cannot read {name} from {}", path.display()))
+        }
+    };
+    Ok(Arc::new(AxesData::new(axis("lat")?, axis("lon")?)))
+}
+
+fn cached_lat_lon(path: &Path, f32_axes: bool, open_label: &str) -> Result<CachedAxes> {
+    let Some(file_key) = FileKey::from_path(path) else {
+        return read_lat_lon_uncached(path, f32_axes, open_label);
+    };
+    let key = AxesKey {
+        file: file_key,
+        f32_axes,
+    };
+    if let Some(hit) = axes_cache()
+        .read()
+        .expect("axes cache poisoned")
+        .get(&key)
+        .cloned()
+    {
+        return Ok(hit);
+    }
+    let loaded = read_lat_lon_uncached(path, f32_axes, open_label)?;
+    let mut guard = axes_cache().write().expect("axes cache poisoned");
+    if guard.len() >= 128 {
+        guard.clear();
+    }
+    Ok(Arc::clone(guard.entry(key).or_insert(loaded)))
+}
+
+fn read_grid_slice_uncached(
+    path: &Path,
+    variable_name: &str,
+    leading: Option<usize>,
+    f32_values: bool,
+) -> Result<Arc<GridSlice>> {
+    let _guard = NC_IO_LOCK.lock().expect("netcdf IO lock poisoned");
+    let file = netcdf::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let var = file
+        .variable(variable_name)
+        .with_context(|| format!("{} has no {variable_name}", path.display()))?;
+    let dims = var.dimensions();
+    let (nlat, nlon, values) = match dims.len() {
+        2 => {
+            let (nlat, nlon) = (dims[0].len(), dims[1].len());
+            let vals = if f32_values {
+                var.get_values::<f32, _>(..)
+                    .with_context(|| format!("cannot read {variable_name} from {}", path.display()))?
+                    .into_iter()
+                    .map(f64::from)
+                    .collect()
+            } else {
+                var.get_values::<f64, _>(..)
+                    .with_context(|| format!("cannot read {variable_name} from {}", path.display()))?
+            };
+            (nlat, nlon, vals)
+        }
+        3 => {
+            let t = leading.unwrap_or(0);
+            let (nlat, nlon) = (dims[1].len(), dims[2].len());
+            let vals = if f32_values {
+                var.get_values::<f32, _>([t..t + 1, 0..nlat, 0..nlon])
+                    .with_context(|| format!("cannot read {variable_name} from {}", path.display()))?
+                    .into_iter()
+                    .map(f64::from)
+                    .collect()
+            } else {
+                var.get_values::<f64, _>([t..t + 1, 0..nlat, 0..nlon])
+                    .with_context(|| format!("cannot read {variable_name} from {}", path.display()))?
+            };
+            (nlat, nlon, vals)
+        }
+        other => bail!(
+            "{} variable {variable_name} must be 2D or 3D, got {other}D",
+            path.display()
+        ),
+    };
+    ensure!(
+        values.len() == nlat * nlon,
+        "{} variable {variable_name} slice length {} != {}*{}",
+        path.display(),
+        values.len(),
+        nlat,
+        nlon
+    );
+    Ok(Arc::new(GridSlice { nlat, nlon, values }))
+}
+
+fn cached_grid_slice(
+    path: &Path,
+    variable: &str,
+    leading: Option<usize>,
+    f32_values: bool,
+) -> Result<Arc<GridSlice>> {
+    let Some(file_key) = FileKey::from_path(path) else {
+        return read_grid_slice_uncached(path, variable, leading, f32_values);
+    };
+    // Match `leading.filter(|_| variable.dimensions().len() > 2)` consistently:
+    // keep `leading` in key; 2D variables only receive `None` at callers that check dims, or normalize via None.
+    let key = SliceKey {
+        file: file_key,
+        variable: variable.to_owned(),
+        leading,
+        f32_values,
+    };
+    if let Some(hit) = slice_cache()
+        .read()
+        .expect("slice cache poisoned")
+        .get(&key)
+        .cloned()
+    {
+        return Ok(hit);
+    }
+    let loaded = read_grid_slice_uncached(path, variable, leading, f32_values)?;
+    let mut guard = slice_cache().write().expect("slice cache poisoned");
+    if guard.len() >= MAX_CACHED_SLICES {
+        guard.clear();
+    }
+    Ok(Arc::clone(guard.entry(key).or_insert(loaded)))
+}
+
+fn cached_missing_attr(path: &Path, variable_name: &str) -> Result<Option<f64>> {
+    let Some(file_key) = FileKey::from_path(path) else {
+        let _guard = NC_IO_LOCK.lock().expect("netcdf IO lock poisoned");
+        let file = netcdf::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        let variable = file
+            .variable(variable_name)
+            .with_context(|| format!("{} has no {variable_name}", path.display()))?;
+        return match variable.attribute_value("missing_value").transpose()? {
+            Some(netcdf::AttributeValue::Double(value)) => Ok(Some(value)),
+            Some(netcdf::AttributeValue::Float(value)) => Ok(Some(f64::from(value))),
+            Some(other) => bail!("unsupported {variable_name} missing_value {other:?}"),
+            None => Ok(None),
+        };
+    };
+    let key = (file_key, variable_name.to_owned());
+    if let Some(hit) = missing_attr_cache()
+        .read()
+        .expect("missing attr cache poisoned")
+        .get(&key)
+        .copied()
+    {
+        return Ok(hit);
+    }
+    let value = {
+        let _guard = NC_IO_LOCK.lock().expect("netcdf IO lock poisoned");
+        let file = netcdf::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        let variable = file
+            .variable(variable_name)
+            .with_context(|| format!("{} has no {variable_name}", path.display()))?;
+        match variable.attribute_value("missing_value").transpose()? {
+            Some(netcdf::AttributeValue::Double(value)) => Some(value),
+            Some(netcdf::AttributeValue::Float(value)) => Some(f64::from(value)),
+            Some(other) => bail!("unsupported {variable_name} missing_value {other:?}"),
+            None => None,
+        }
+    };
+    let mut guard = missing_attr_cache()
+        .write()
+        .expect("missing attr cache poisoned");
+    if guard.len() >= 128 {
+        guard.clear();
+    }
+    Ok(*guard.entry(key).or_insert(value))
 }
 
 /// `MOD_NdepData` 的氮沉降：年度（`DEF_NDEP_FREQUENCY = 1`）或月度（`= 2`）文件。
@@ -283,15 +611,8 @@ impl NdepSource {
         } else {
             "ndep/fndep_colm_hist_simyr1849-2006_1.9x2.5_c100428.nc"
         });
-        let file = netcdf::open(&path)
-            .with_context(|| format!("cannot open the N deposition file {}", path.display()))?;
-        let axis = |name: &str| -> Result<Vec<f64>> {
-            file.variable(name)
-                .with_context(|| format!("{} has no {name}", path.display()))?
-                .get_values::<f64, _>(..)
-                .with_context(|| format!("cannot read {name} from {}", path.display()))
-        };
-        let footprint = locator.footprint(&axis("lat")?, &axis("lon")?)?;
+        let axes = cached_lat_lon(&path, false, "the N deposition file")?;
+        let footprint = locator.footprint_from_axes(&axes)?;
         Ok(Self {
             path,
             footprint,
@@ -330,16 +651,8 @@ impl NdepSource {
     }
 
     fn read(&self, variable: &str, itime: usize, patchclass: i32) -> Result<(f64, f64)> {
-        let file = netcdf::open(&self.path)
-            .with_context(|| format!("cannot open {}", self.path.display()))?;
-        let values = file
-            .variable(variable)
-            .with_context(|| format!("the N deposition file has no {variable}"))?;
-        let ndep = self.footprint.sample(|lat, lon| {
-            values
-                .get_value::<f64, _>([itime, lat, lon])
-                .with_context(|| format!("cannot read {variable}"))
-        })?;
+        let slice = cached_grid_slice(&self.path, variable, Some(itime), false)?;
+        let ndep = self.footprint.sample(|lat, lon| slice.get(lat, lon))?;
         // `ndep / 3600. / 365. / 24.`：依次相除，不合并成一个常数。
         let to_sminn = if patchclass == 0 {
             0.0
@@ -365,20 +678,9 @@ impl NitrifSource {
     pub fn open(runtime_dir: &Path, locator: Locator<'_>, layers: usize) -> Result<Self> {
         let dir = runtime_dir.join("nitrif");
         let path = dir.join("CONC_O2_UNSAT/CONC_O2_UNSAT_l01.nc");
-        let file = netcdf::open(&path)
-            .with_context(|| format!("cannot open the nitrification data {}", path.display()))?;
-        let axis = |name: &str| -> Result<Vec<f64>> {
-            // 坐标是 float，`ncio_read_bcast_serial` 读进 real(r8)：逐个精确扩成双精度。
-            Ok(file
-                .variable(name)
-                .with_context(|| format!("{} has no {name}", path.display()))?
-                .get_values::<f32, _>(..)
-                .with_context(|| format!("cannot read {name} from {}", path.display()))?
-                .into_iter()
-                .map(f64::from)
-                .collect())
-        };
-        let footprint = locator.footprint(&axis("lat")?, &axis("lon")?)?;
+        // 坐标是 float，`ncio_read_bcast_serial` 读进 real(r8)：逐个精确扩成双精度。
+        let axes = cached_lat_lon(&path, true, "the nitrification data")?;
+        let footprint = locator.footprint_from_axes(&axes)?;
         Ok(Self {
             dir,
             footprint,
@@ -388,26 +690,16 @@ impl NitrifSource {
 
     /// `update_nitrif_data(month)`：返回 `(tCONC_O2_UNSAT, tO2_DECOMP_DEPTH_UNSAT)` 两列。
     pub fn monthly(&self, month: u8, patchclass: i32) -> Result<(Vec<f64>, Vec<f64>)> {
+        let itime = usize::from(month) - 1;
         let read = |variable: &str| -> Result<Vec<f64>> {
             (1..=self.layers)
                 .map(|layer| {
                     let path = self
                         .dir
                         .join(format!("{variable}/{variable}_l{layer:02}.nc"));
-                    let file = netcdf::open(&path)
-                        .with_context(|| format!("cannot open {}", path.display()))?;
-                    let values = file
-                        .variable(variable)
-                        .with_context(|| format!("{} has no {variable}", path.display()))?;
                     // 文件是 float，读进 real(r8) 的块再映射。
-                    let value = self.footprint.sample(|lat, lon| {
-                        values
-                            .get_value::<f32, _>([usize::from(month) - 1, lat, lon])
-                            .map(f64::from)
-                            .with_context(|| {
-                                format!("cannot read {variable} from {}", path.display())
-                            })
-                    })?;
+                    let slice = cached_grid_slice(&path, variable, Some(itime), true)?;
+                    let value = self.footprint.sample(|lat, lon| slice.get(lat, lon))?;
                     // 非土壤 patch 清零；`< 1E-10` 也清零（`MOD_NitrifData.F90`）。
                     let value = if patchclass == 0 { 0.0 } else { value };
                     Ok(if value < 1.0e-10 { 0.0 } else { value })
@@ -446,15 +738,8 @@ impl FireSource {
         let dir = runtime_dir.join("fire");
         let cell = |file: &str| -> Result<Footprint> {
             let path = dir.join(file);
-            let nc = netcdf::open(&path)
-                .with_context(|| format!("cannot open the fire data {}", path.display()))?;
-            let axis = |name: &str| -> Result<Vec<f64>> {
-                nc.variable(name)
-                    .with_context(|| format!("{} has no {name}", path.display()))?
-                    .get_values::<f64, _>(..)
-                    .with_context(|| format!("cannot read {name} from {}", path.display()))
-            };
-            locator.footprint(&axis("lat")?, &axis("lon")?)
+            let axes = cached_lat_lon(&path, false, "the fire data")?;
+            locator.footprint_from_axes(&axes)
         };
         let grid = cell(FIRE_ABM)?;
         let lightning_cell = cell(FIRE_LIGHTNING)?;
@@ -480,17 +765,8 @@ impl FireSource {
         footprint: &Footprint,
     ) -> Result<f64> {
         let path = self.dir.join(file);
-        let nc = netcdf::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
-        let variable_ref = nc
-            .variable(variable)
-            .with_context(|| format!("{} has no {variable}", path.display()))?;
-        footprint.sample(|lat, lon| {
-            match time {
-                Some(t) => variable_ref.get_value::<f64, _>([t, lat, lon]),
-                None => variable_ref.get_value::<f64, _>([lat, lon]),
-            }
-            .with_context(|| format!("cannot read {variable} from {}", path.display()))
-        })
+        let slice = cached_grid_slice(&path, variable, time, false)?;
+        footprint.sample(|lat, lon| slice.get(lat, lon))
     }
 
     /// `update_hdm_data(YY)`：`itime = max(1850, min(YY, 2016)) - 1849`（1 起）。
@@ -648,7 +924,7 @@ pub struct BgcDataSources {
 /// 一个 BGC 土壤 patch 的运行期设置。
 pub struct BgcRuntime {
     pub initial: BgcState,
-    pub pft: BgcPftConstants,
+    pub pft: Arc<BgcPftConstants>,
     pub switches: BgcSwitches,
     pub statics: BgcStatics,
     pub ndep: NdepSource,
@@ -707,7 +983,7 @@ impl Clone for BgcRuntime {
 impl BgcRuntime {
     pub fn new(
         mut initial: BgcState,
-        pft: BgcPftConstants,
+        pft: Arc<BgcPftConstants>,
         switches: BgcSwitches,
         statics: BgcStatics,
         sources: BgcDataSources,
@@ -993,7 +1269,8 @@ impl BgcRuntime {
             state.bgc = Some(bgc);
             return Ok(());
         }
-        let mut physics = self.physics(idate, deltim, forcing, state, output, &bgc)?;
+        let mut physics = PooledBgcPhysics::take();
+        self.fill_physics(&mut physics, idate, deltim, forcing, state, output, &bgc)?;
         let (soil_ph_buf, divalent_buf) = match (cdr, state.cdr.as_deref()) {
             (Some(cdr_rt), Some(erw_state)) => crate::cdr::extract_bgc_cdr_arrays(
                 cdr_rt,
@@ -1089,24 +1366,41 @@ impl BgcRuntime {
             bgc.methane = Some(patch);
         }
         // 汇总写的分 PFT 类型 LAI 只供历史，跟着 BGC 状态走。
-        let inputs = physics.trace_inputs();
-        for (slot, name) in bgc
-            .lai_diagnostics
-            .iter_mut()
-            .zip(colm_core::bgc_state::LAI_DIAGNOSTICS)
-        {
-            if let Some((_, values)) = inputs.iter().find(|(field, _)| *field == name) {
-                *slot = values[0];
+        let lai_fields = [
+            &physics.lai_enftemp,
+            &physics.lai_enfboreal,
+            &physics.lai_dnfboreal,
+            &physics.lai_ebftrop,
+            &physics.lai_ebftemp,
+            &physics.lai_dbftrop,
+            &physics.lai_dbftemp,
+            &physics.lai_dbfboreal,
+            &physics.lai_ebstemp,
+            &physics.lai_dbstemp,
+            &physics.lai_dbsboreal,
+            &physics.lai_c3arcgrass,
+            &physics.lai_c3grass,
+            &physics.lai_c4grass,
+        ];
+        for (slot, values) in bgc.lai_diagnostics.iter_mut().zip(lai_fields) {
+            if let Some(&v) = values.first() {
+                *slot = v;
             }
         }
         if self.switches.crop {
-            for (slot, name) in bgc
-                .irrigation_diagnostics
-                .iter_mut()
-                .zip(colm_core::bgc_state::IRRIGATION_DIAGNOSTICS)
-            {
-                if let Some((_, values)) = inputs.iter().find(|(field, _)| *field == name) {
-                    *slot = values[0];
+            let irrig_fields = [
+                &physics.irrig_method_corn,
+                &physics.irrig_method_swheat,
+                &physics.irrig_method_wwheat,
+                &physics.irrig_method_soybean,
+                &physics.irrig_method_cotton,
+                &physics.irrig_method_rice1,
+                &physics.irrig_method_rice2,
+                &physics.irrig_method_sugarcane,
+            ];
+            for (slot, values) in bgc.irrigation_diagnostics.iter_mut().zip(irrig_fields) {
+                if let Some(&v) = values.first() {
+                    *slot = v;
                 }
             }
         }
@@ -1145,6 +1439,7 @@ impl BgcRuntime {
         }
     }
 
+    #[cfg(test)]
     fn physics(
         &self,
         idate: [i32; 3],
@@ -1154,6 +1449,22 @@ impl BgcRuntime {
         output: &StandardLctSnowSoilOutput,
         previous: &BgcState,
     ) -> Result<BgcPhysics> {
+        let mut out = BgcPhysics::default();
+        self.fill_physics(&mut out, idate, deltim, forcing, state, output, previous)?;
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fill_physics(
+        &self,
+        out: &mut BgcPhysics,
+        idate: [i32; 3],
+        deltim: f64,
+        forcing: &colm_core::RuntimeForcing,
+        state: &StandardLctSnowSoilState,
+        output: &StandardLctSnowSoilOutput,
+        previous: &BgcState,
+    ) -> Result<()> {
         let pft = state
             .energy
             .pft
@@ -1161,23 +1472,7 @@ impl BgcRuntime {
             .context("DEF_USE_BGC needs the PFT subgrid")?;
         let nl = self.initial.dims.nl_soil;
         let columns = &pft.columns;
-        let per_pft =
-            |f: fn(&colm_core::PftColumn) -> f64| columns.iter().map(f).collect::<Vec<_>>();
-        let soil = |name: &str| {
-            self.statics
-                .soil
-                .iter()
-                .find(|(field, _)| *field == name)
-                .map_or_else(|| vec![MISSING; nl], |(_, values)| values.clone())
-        };
         let water = &state.soil_water;
-        let h2osoi = (0..nl)
-            .map(|j| {
-                let dz = self.statics.dz_soi[j];
-                water.liquid_water_kg_m2[j] / (dz * 1000.0)
-                    + water.ice_water_kg_m2[j] / (dz * 917.0)
-            })
-            .collect();
         let degrees = |radians: f64| radians * 180.0 / std::f64::consts::PI;
         let npft = columns.len();
         // 分 PFT 类型 LAI（`MOD_Thermal.F90:891-935`）：LAI 反馈关闭时 Thermal 每步先清零，再按 PFT
@@ -1193,122 +1488,171 @@ impl BgcRuntime {
             }
             values
         };
-        // CROP 内核里灌溉诊断量分配为整型 spval（`spval_i4 = -9999`），`CROP_readin` 把
-        // `irrig_method_p` 置为 −99999999；灌溉关闭时二者都不再变。非 CROP 内核没有这些量。
-        let irrigation = |k: usize| {
-            vec![if self.switches.crop {
-                previous.irrigation_diagnostics[k]
-            } else {
-                MISSING
-            }]
-        };
-        Ok(BgcPhysics {
-            idate,
-            pftclass: pft.parameters.iter().map(|p| p.class).collect(),
-            patchclass: self.statics.patchclass,
-            z_soi: self.statics.z_soi.clone(),
-            dz_soi: self.statics.dz_soi.clone(),
-            zi_soi: self.statics.zi_soi.clone(),
-            pftfrac: pft.parameters.iter().map(|p| p.fraction).collect(),
-            rootfr_p: pft
-                .parameters
-                .iter()
-                .flat_map(|p| p.root_fraction.iter().copied())
-                .collect(),
-            tsai_p: per_pft(|c| c.temporal_stem_area_index),
-            tlai_p: per_pft(|c| c.temporal_leaf_area_index),
-            lai_p: per_pft(|c| c.leaf_area_index),
-            laisun_p: per_pft(|c| c.sunlit_leaf_area_index),
-            laisha_p: per_pft(|c| c.shaded_leaf_area_index),
-            sigf_p: per_pft(|c| c.vegetation_free_fraction),
-            tref_p: per_pft(|c| c.reference_temperature_k),
-            assim_p: per_pft(|c| c.assimilation_mol_m2_s),
-            respc_p: per_pft(|c| c.respiration_mol_m2_s),
-            patchlatr: vec![self.statics.patchlatr],
-            porsl: soil("porsl"),
-            psi0: soil("psi0"),
-            bsw: soil("bsw"),
-            theta_r: soil("theta_r"),
-            alpha_vgm: soil("alpha_vgm"),
-            n_vgm: soil("n_vgm"),
-            L_vgm: soil("L_vgm"),
-            sc_vgm: soil("sc_vgm"),
-            fc_vgm: soil("fc_vgm"),
-            BD_all: soil("BD_all"),
-            wfc: soil("wfc"),
-            OM_density: soil("OM_density"),
-            lai: vec![state.energy.canopy.leaf_area_index],
-            tlai: vec![state.energy.temporal_canopy.leaf_area_index],
-            tref: vec![output.energy.leaf.air_temperature_2m_k],
-            t_soisno: state.soil_temperature_k[..nl].to_vec(),
-            wliq_soisno: water.liquid_water_kg_m2[..nl].to_vec(),
-            wice_soisno: water.ice_water_kg_m2[..nl].to_vec(),
-            smp: water.matric_potential_mm[..nl].to_vec(),
-            h2osoi,
-            rsur: vec![output.water.soil.surface_runoff_mm_s],
-            rnof: vec![output.water.soil.total_runoff_mm_s],
-            forc_t: vec![forcing.air_temperature_k],
-            forc_q: vec![forcing.specific_humidity],
-            forc_psrf: vec![forcing.surface_pressure_pa],
-            forc_prc: vec![forcing.convective_precipitation_kg_m2_s],
-            forc_prl: vec![forcing.large_scale_precipitation_kg_m2_s],
-            forc_us: vec![forcing.eastward_wind_m_s],
-            forc_vs: vec![forcing.northward_wind_m_s],
-            zwt: vec![state.soil_water.water_table_depth_m],
-            // `WATER_2014` 不写 `frcsat`（保持 `spval`）；干湖等未定义的值同样按 `spval`。
-            frcsat: vec![if self.switches.variably_saturated
+
+        out.idate = idate;
+        out.patchclass = self.statics.patchclass;
+        out.deltim = deltim;
+        out.dlat = degrees(self.statics.patchlatr);
+        out.dlon = degrees(self.statics.patchlonr);
+        out.smpmax_hr = self.statics.smpmax_hr;
+        out.smpmin_hr = self.statics.smpmin_hr;
+
+        set_slice(&mut out.z_soi, &self.statics.z_soi);
+        set_slice(&mut out.dz_soi, &self.statics.dz_soi);
+        set_slice(&mut out.zi_soi, &self.statics.zi_soi);
+
+        out.pftclass.clear();
+        out.pftfrac.clear();
+        out.rootfr_p.clear();
+        out.tsai_p.clear();
+        out.tlai_p.clear();
+        out.lai_p.clear();
+        out.laisun_p.clear();
+        out.laisha_p.clear();
+        out.sigf_p.clear();
+        out.tref_p.clear();
+        out.assim_p.clear();
+        out.respc_p.clear();
+        for (param, col) in pft.parameters.iter().zip(columns) {
+            out.pftclass.push(param.class);
+            out.pftfrac.push(param.fraction);
+            out.rootfr_p.extend_from_slice(&param.root_fraction);
+            out.tsai_p.push(col.temporal_stem_area_index);
+            out.tlai_p.push(col.temporal_leaf_area_index);
+            out.lai_p.push(col.leaf_area_index);
+            out.laisun_p.push(col.sunlit_leaf_area_index);
+            out.laisha_p.push(col.shaded_leaf_area_index);
+            out.sigf_p.push(col.vegetation_free_fraction);
+            out.tref_p.push(col.reference_temperature_k);
+            out.assim_p.push(col.assimilation_mol_m2_s);
+            out.respc_p.push(col.respiration_mol_m2_s);
+        }
+
+        set_scalar(&mut out.patchlatr, self.statics.patchlatr);
+
+        // Single pass over `self.statics.soil` after defaulting all 12 soil vectors to MISSING.
+        let mut soil_dst: [(&'static str, &mut Vec<f64>); 12] = [
+            ("porsl", &mut out.porsl),
+            ("psi0", &mut out.psi0),
+            ("bsw", &mut out.bsw),
+            ("theta_r", &mut out.theta_r),
+            ("alpha_vgm", &mut out.alpha_vgm),
+            ("n_vgm", &mut out.n_vgm),
+            ("L_vgm", &mut out.L_vgm),
+            ("sc_vgm", &mut out.sc_vgm),
+            ("fc_vgm", &mut out.fc_vgm),
+            ("BD_all", &mut out.BD_all),
+            ("wfc", &mut out.wfc),
+            ("OM_density", &mut out.OM_density),
+        ];
+        for (_, dst) in &mut soil_dst {
+            dst.clear();
+            dst.resize(nl, MISSING);
+        }
+        for (field, values) in &self.statics.soil {
+            for (name, dst) in &mut soil_dst {
+                if field == name {
+                    set_slice(dst, values);
+                    break;
+                }
+            }
+        }
+
+        set_scalar(&mut out.lai, state.energy.canopy.leaf_area_index);
+        set_scalar(&mut out.tlai, state.energy.temporal_canopy.leaf_area_index);
+        set_scalar(&mut out.tref, output.energy.leaf.air_temperature_2m_k);
+
+        set_slice(&mut out.t_soisno, &state.soil_temperature_k[..nl]);
+        set_slice(&mut out.wliq_soisno, &water.liquid_water_kg_m2[..nl]);
+        set_slice(&mut out.wice_soisno, &water.ice_water_kg_m2[..nl]);
+        set_slice(&mut out.smp, &water.matric_potential_mm[..nl]);
+        out.h2osoi.clear();
+        for j in 0..nl {
+            let dz = self.statics.dz_soi[j];
+            out.h2osoi.push(
+                water.liquid_water_kg_m2[j] / (dz * 1000.0)
+                    + water.ice_water_kg_m2[j] / (dz * 917.0),
+            );
+        }
+
+        set_scalar(&mut out.rsur, output.water.soil.surface_runoff_mm_s);
+        set_scalar(&mut out.rnof, output.water.soil.total_runoff_mm_s);
+        set_scalar(&mut out.forc_t, forcing.air_temperature_k);
+        set_scalar(&mut out.forc_q, forcing.specific_humidity);
+        set_scalar(&mut out.forc_psrf, forcing.surface_pressure_pa);
+        set_scalar(&mut out.forc_prc, forcing.convective_precipitation_kg_m2_s);
+        set_scalar(&mut out.forc_prl, forcing.large_scale_precipitation_kg_m2_s);
+        set_scalar(&mut out.forc_us, forcing.eastward_wind_m_s);
+        set_scalar(&mut out.forc_vs, forcing.northward_wind_m_s);
+        set_scalar(&mut out.zwt, state.soil_water.water_table_depth_m);
+        // `WATER_2014` 不写 `frcsat`（保持 `spval`）；干湖等未定义的值同样按 `spval`。
+        set_scalar(
+            &mut out.frcsat,
+            if self.switches.variably_saturated
                 && output.water.soil.saturated_fraction.is_finite()
             {
                 output.water.soil.saturated_fraction
             } else {
                 MISSING
-            }],
-            fsatmax: vec![self.statics.topmodel[0]],
-            fsatdcf: vec![self.statics.topmodel[1]],
-            topoweti: vec![self.statics.topmodel[2]],
-            alp_twi: vec![self.statics.topmodel[3]],
-            chi_twi: vec![self.statics.topmodel[4]],
-            mu_twi: vec![self.statics.topmodel[5]],
-            deltim,
-            dlat: degrees(self.statics.patchlatr),
-            dlon: degrees(self.statics.patchlonr),
-            smpmax_hr: self.statics.smpmax_hr,
-            smpmin_hr: self.statics.smpmin_hr,
-            lai_enftemp: vec![lai_diagnostics[0]],
-            lai_enfboreal: vec![lai_diagnostics[1]],
-            lai_dnfboreal: vec![lai_diagnostics[2]],
-            lai_ebftrop: vec![lai_diagnostics[3]],
-            lai_ebftemp: vec![lai_diagnostics[4]],
-            lai_dbftrop: vec![lai_diagnostics[5]],
-            lai_dbftemp: vec![lai_diagnostics[6]],
-            lai_dbfboreal: vec![lai_diagnostics[7]],
-            lai_ebstemp: vec![lai_diagnostics[8]],
-            lai_dbstemp: vec![lai_diagnostics[9]],
-            lai_dbsboreal: vec![lai_diagnostics[10]],
-            lai_c3arcgrass: vec![lai_diagnostics[11]],
-            lai_c3grass: vec![lai_diagnostics[12]],
-            lai_c4grass: vec![lai_diagnostics[13]],
-            irrig_method_corn: irrigation(0),
-            irrig_method_swheat: irrigation(1),
-            irrig_method_wwheat: irrigation(2),
-            irrig_method_soybean: irrigation(3),
-            irrig_method_cotton: irrigation(4),
-            irrig_method_rice1: irrigation(5),
-            irrig_method_rice2: irrigation(6),
-            irrig_method_sugarcane: irrigation(7),
-            // 灌溉打开时是 `CROP_readin` 读进、`PointNeedsCheckForIrrig` 可能改过的 `irrig_method_p`。
-            irrig_method_p: match &state.irrigation {
-                Some(irrigation) => irrigation.methods.iter().map(|&m| f64::from(m)).collect(),
-                None => vec![
-                    if self.switches.crop {
-                        -99_999_999.0
-                    } else {
-                        MISSING
-                    };
-                    npft
-                ],
             },
-        })
+        );
+        set_scalar(&mut out.fsatmax, self.statics.topmodel[0]);
+        set_scalar(&mut out.fsatdcf, self.statics.topmodel[1]);
+        set_scalar(&mut out.topoweti, self.statics.topmodel[2]);
+        set_scalar(&mut out.alp_twi, self.statics.topmodel[3]);
+        set_scalar(&mut out.chi_twi, self.statics.topmodel[4]);
+        set_scalar(&mut out.mu_twi, self.statics.topmodel[5]);
+
+        set_scalar(&mut out.lai_enftemp, lai_diagnostics[0]);
+        set_scalar(&mut out.lai_enfboreal, lai_diagnostics[1]);
+        set_scalar(&mut out.lai_dnfboreal, lai_diagnostics[2]);
+        set_scalar(&mut out.lai_ebftrop, lai_diagnostics[3]);
+        set_scalar(&mut out.lai_ebftemp, lai_diagnostics[4]);
+        set_scalar(&mut out.lai_dbftrop, lai_diagnostics[5]);
+        set_scalar(&mut out.lai_dbftemp, lai_diagnostics[6]);
+        set_scalar(&mut out.lai_dbfboreal, lai_diagnostics[7]);
+        set_scalar(&mut out.lai_ebstemp, lai_diagnostics[8]);
+        set_scalar(&mut out.lai_dbstemp, lai_diagnostics[9]);
+        set_scalar(&mut out.lai_dbsboreal, lai_diagnostics[10]);
+        set_scalar(&mut out.lai_c3arcgrass, lai_diagnostics[11]);
+        set_scalar(&mut out.lai_c3grass, lai_diagnostics[12]);
+        set_scalar(&mut out.lai_c4grass, lai_diagnostics[13]);
+
+        // CROP 内核里灌溉诊断量分配为整型 spval（`spval_i4 = -9999`），`CROP_readin` 把
+        // `irrig_method_p` 置为 −99999999；灌溉关闭时二者都不再变。非 CROP 内核没有这些量。
+        let irrig_val = |k: usize| {
+            if self.switches.crop {
+                previous.irrigation_diagnostics[k]
+            } else {
+                MISSING
+            }
+        };
+        set_scalar(&mut out.irrig_method_corn, irrig_val(0));
+        set_scalar(&mut out.irrig_method_swheat, irrig_val(1));
+        set_scalar(&mut out.irrig_method_wwheat, irrig_val(2));
+        set_scalar(&mut out.irrig_method_soybean, irrig_val(3));
+        set_scalar(&mut out.irrig_method_cotton, irrig_val(4));
+        set_scalar(&mut out.irrig_method_rice1, irrig_val(5));
+        set_scalar(&mut out.irrig_method_rice2, irrig_val(6));
+        set_scalar(&mut out.irrig_method_sugarcane, irrig_val(7));
+
+        // 灌溉打开时是 `CROP_readin` 读进、`PointNeedsCheckForIrrig` 可能改过的 `irrig_method_p`。
+        out.irrig_method_p.clear();
+        match &state.irrigation {
+            Some(irrigation) => {
+                out.irrig_method_p
+                    .extend(irrigation.methods.iter().map(|&m| f64::from(m)));
+            }
+            None => {
+                let fill = if self.switches.crop {
+                    -99_999_999.0
+                } else {
+                    MISSING
+                };
+                out.irrig_method_p.resize(npft, fill);
+            }
+        }
+        Ok(())
     }
 
     /// `CNVegStructUpdate` 改写的物理量回到 Rust 状态。
@@ -1332,6 +1676,57 @@ impl BgcRuntime {
         }
         Ok(())
     }
+}
+
+thread_local! {
+    static BGC_PHYSICS_POOL: std::cell::RefCell<Option<BgcPhysics>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct PooledBgcPhysics(Option<BgcPhysics>);
+
+impl PooledBgcPhysics {
+    fn take() -> Self {
+        let buf = BGC_PHYSICS_POOL
+            .with(|cell| cell.borrow_mut().take())
+            .unwrap_or_default();
+        Self(Some(buf))
+    }
+}
+
+impl std::ops::Deref for PooledBgcPhysics {
+    type Target = BgcPhysics;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("PooledBgcPhysics populated")
+    }
+}
+
+impl std::ops::DerefMut for PooledBgcPhysics {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("PooledBgcPhysics populated")
+    }
+}
+
+impl Drop for PooledBgcPhysics {
+    fn drop(&mut self) {
+        if let Some(buf) = self.0.take() {
+            BGC_PHYSICS_POOL.with(|cell| {
+                *cell.borrow_mut() = Some(buf);
+            });
+        }
+    }
+}
+
+#[inline]
+fn set_scalar(v: &mut Vec<f64>, val: f64) {
+    v.clear();
+    v.push(val);
+}
+
+#[inline]
+fn set_slice<T: Copy>(v: &mut Vec<T>, src: &[T]) {
+    v.clear();
+    v.extend_from_slice(src);
 }
 
 /// 日历时刻所在的 `(年, 月)`。
@@ -1421,19 +1816,12 @@ struct CropGrid {
 
 impl CropGrid {
     fn open(path: &Path, patch: Locator<'_>, pfts: &[Locator<'_>]) -> Result<Self> {
-        let file = netcdf::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-        let axis = |name: &str| -> Result<Vec<f64>> {
-            file.variable(name)
-                .with_context(|| format!("{} has no {name}", path.display()))?
-                .get_values::<f64, _>(..)
-                .with_context(|| format!("cannot read {name} from {}", path.display()))
-        };
-        let (lat, lon) = (axis("lat")?, axis("lon")?);
+        let axes = cached_lat_lon(path, false, "the crop data")?;
         Ok(Self {
-            patch: patch.footprint(&lat, &lon)?,
+            patch: patch.footprint_from_axes(&axes)?,
             pfts: pfts
                 .iter()
-                .map(|locator| locator.footprint(&lat, &lon))
+                .map(|locator| locator.footprint_from_axes(&axes))
                 .collect::<Result<_>>()?,
         })
     }
@@ -1441,15 +1829,8 @@ impl CropGrid {
     /// 上游 `set_missing_value`：种植日文件用 `pdrice2` 的 `missing_value`，按 `pdrice2` 在各格的值
     /// 把落在缺测格上的份面积清零、重算面积和；之后按同一映射读的量（种植日、施肥来源 1）都用它。
     fn mask_missing(&mut self, path: &Path, name: &str, missing: f64) -> Result<()> {
-        let file = netcdf::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-        let variable = file
-            .variable(name)
-            .with_context(|| format!("{} has no {name}", path.display()))?;
-        let read = |lat: usize, lon: usize| -> Result<f64> {
-            variable
-                .get_value::<f64, _>([lat, lon])
-                .with_context(|| format!("cannot read {name} from {}", path.display()))
-        };
+        let slice = cached_grid_slice(path, name, None, false)?;
+        let read = |lat: usize, lon: usize| -> Result<f64> { slice.get(lat, lon) };
         self.patch.mask_missing(&read, missing)?;
         for footprint in &mut self.pfts {
             footprint.mask_missing(&read, missing)?;
@@ -1458,19 +1839,8 @@ impl CropGrid {
     }
 
     fn sample(footprint: &Footprint, path: &Path, name: &str, index: Option<usize>) -> Result<f64> {
-        let file = netcdf::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-        let variable = file
-            .variable(name)
-            .with_context(|| format!("{} has no {name}", path.display()))?;
-        // `ncio_read_block_time` 对没有时间维的二维变量就读那一张（种植日文件的 `PLANTDATE_CFT_xx`）。
-        let leading = variable.dimensions().len() > 2;
-        footprint.sample(|lat, lon| {
-            match index.filter(|_| leading) {
-                Some(k) => variable.get_value::<f64, _>([k, lat, lon]),
-                None => variable.get_value::<f64, _>([lat, lon]),
-            }
-            .with_context(|| format!("cannot read {name} from {}", path.display()))
-        })
+        let slice = cached_grid_slice(path, name, index, false)?;
+        footprint.sample(|lat, lon| slice.get(lat, lon))
     }
 
     /// patch 映射下第 `index` 个前导切片（二维变量为 `None`）的值；没有有效面积时是 `spval`。
@@ -1485,15 +1855,8 @@ impl CropGrid {
 
     /// 第 `m` 个 PFT 的映射下第 `index` 个前导切片的主导值（`grid2pset_dominant`）。
     fn dominant_pft(&self, m: usize, path: &Path, name: &str, index: usize) -> Result<Option<f64>> {
-        let file = netcdf::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-        let variable = file
-            .variable(name)
-            .with_context(|| format!("{} has no {name}", path.display()))?;
-        self.pfts[m].dominant(|lat, lon| {
-            variable
-                .get_value::<f64, _>([index, lat, lon])
-                .with_context(|| format!("cannot read {name} from {}", path.display()))
-        })
+        let slice = cached_grid_slice(path, name, Some(index), false)?;
+        self.pfts[m].dominant(|lat, lon| slice.get(lat, lon))
     }
 }
 
@@ -1542,19 +1905,7 @@ pub fn crop_readin(
     );
     let planting_path = data.runtime_dir.join(CROP_PLANTING);
     let mut grid = CropGrid::open(&planting_path, data.patch, &data.pfts)?;
-    let missing = {
-        let file = netcdf::open(&planting_path)
-            .with_context(|| format!("cannot open {}", planting_path.display()))?;
-        let variable = file
-            .variable("pdrice2")
-            .with_context(|| format!("{} has no pdrice2", planting_path.display()))?;
-        match variable.attribute_value("missing_value").transpose()? {
-            Some(netcdf::AttributeValue::Double(value)) => Some(value),
-            Some(netcdf::AttributeValue::Float(value)) => Some(f64::from(value)),
-            Some(other) => bail!("unsupported pdrice2 missing_value {other:?}"),
-            None => None,
-        }
-    };
+    let missing = cached_missing_attr(&planting_path, "pdrice2")?;
     if let Some(missing) = missing {
         grid.mask_missing(&planting_path, "pdrice2", missing)?;
     }

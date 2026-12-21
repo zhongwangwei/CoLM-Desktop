@@ -792,6 +792,89 @@ fn five_degree_tiles_keep_the_fortran_filename_and_axis_contract() {
 }
 
 #[test]
+fn five_degree_tiles_skip_absent_pure_ocean_tiles_as_zeros() {
+    let directory = temporary("five-degree-absent-ocean-tile");
+    let mesh_file = directory.join("mesh.nc");
+    {
+        let _guard = netcdf_lock().lock().unwrap();
+        let mut file = netcdf::create(&mesh_file).unwrap();
+        file.add_dimension("nlat", 1).unwrap();
+        file.add_dimension("nlon", 2).unwrap();
+        file.add_variable::<f64>("lon_w", &["nlon"])
+            .unwrap()
+            .put_values(&[-180.0, -175.0], ..)
+            .unwrap();
+        file.add_variable::<f64>("lon_e", &["nlon"])
+            .unwrap()
+            .put_values(&[-175.0, -170.0], ..)
+            .unwrap();
+        file.add_variable::<f64>("lat_s", &["nlat"])
+            .unwrap()
+            .put_values(&[85.0], ..)
+            .unwrap();
+        file.add_variable::<f64>("lat_n", &["nlat"])
+            .unwrap()
+            .put_values(&[90.0], ..)
+            .unwrap();
+        file.add_variable::<i64>("landmask", &["nlat", "nlon"])
+            .unwrap()
+            .put_values(&[1, 1], (.., ..))
+            .unwrap();
+        file.close().unwrap();
+    }
+    let tile_dir = directory.join("plant_15s");
+    std::fs::create_dir(&tile_dir).unwrap();
+    // Only provide the western tile RG_90_-180_85_-175; leave RG_90_-175_85_-170 absent.
+    write_five_degree_tile(&tile_dir.join("RG_90_-180_85_-175.MOD2005.nc"));
+    let topology = build_spatial_topology(
+        &mesh_file,
+        SpatialInputKind::GridBased,
+        Grid::by_ndims(144, 36),
+    )
+    .unwrap();
+
+    assert_eq!(
+        read_mesh_tiled_raster_f64(
+            &tile_dir,
+            "MOD2005",
+            "HTOP",
+            &topology.mesh,
+            &topology.pixel,
+            Grid::by_ndims(144, 36),
+        )
+        .unwrap(),
+        vec![12.5, 15.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        read_mesh_tiled_raster_i32(
+            &tile_dir,
+            "MOD2005",
+            "LC",
+            &topology.mesh,
+            &topology.pixel,
+            Grid::by_ndims(144, 36),
+        )
+        .unwrap(),
+        vec![7, 9, 0, 0]
+    );
+    assert_eq!(
+        read_mesh_tiled_raster_pft_f64(
+            &tile_dir,
+            "MOD2005",
+            "PCT_PFT",
+            2,
+            &topology.mesh,
+            &topology.pixel,
+            Grid::by_ndims(144, 36),
+        )
+        .unwrap(),
+        vec![1.0, 2.0, 0.0, 0.0, 10.0, 20.0, 0.0, 0.0]
+    );
+
+    crate::remove_test_tree(directory);
+}
+
+#[test]
 fn floating_raster_and_patch_vector_keep_the_landpatch_block_order() {
     let directory = temporary("lake-depth");
     let mesh_file = directory.join("mesh.nc");

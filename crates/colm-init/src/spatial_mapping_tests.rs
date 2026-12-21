@@ -192,3 +192,34 @@ fn arclen_matches_gfortran_bits_for_same_latitude_distances() {
     assert_eq!((diste / (distw + diste)).to_bits(), 0x3FEA_D49F_52B9_9131);
     assert_eq!((distw / (distw + diste)).to_bits(), 0x3FC4_AD82_B519_BB3B);
 }
+
+#[test]
+fn single_patch_small_batch_mapping_matches_bulk_precomputed_bits() {
+    let lat_centers = [-60.0, -20.0, 20.0, 60.0];
+    let lon_centers = [-135.0, -45.0, 45.0, 135.0];
+    let grid = LatLonGrid::define_by_center(&lat_centers, &lon_centers, None).unwrap();
+
+    // 100 x 200 synthetic pixel grid: 1-pixel query takes the small-batch path (2 < 300),
+    // while querying 200 pixels takes the bulk precomputed path (400 >= 300).
+    let nlat = 100usize;
+    let nlon = 200usize;
+    let dlat = 160.0 / nlat as f64;
+    let dlon = 360.0 / nlon as f64;
+    let pixel = PixelAxes {
+        lat_s: (0..nlat).map(|j| -80.0 + j as f64 * dlat).collect(),
+        lat_n: (0..nlat).map(|j| -80.0 + (j + 1) as f64 * dlat).collect(),
+        lon_w: (0..nlon).map(|i| -180.0 + i as f64 * dlon).collect(),
+        lon_e: (0..nlon).map(|i| -180.0 + (i + 1) as f64 * dlon).collect(),
+    };
+
+    let target = vec![(37, 42), (38, 42), (37, 43)];
+    let fast = AreaWeightedMapping::build(&grid, &pixel, std::slice::from_ref(&target), &[0.65])
+        .unwrap();
+
+    let mut bulk_cells = vec![target];
+    bulk_cells.push((1..=nlon as i32).map(|i| (i, 1)).collect());
+    let bulk = AreaWeightedMapping::build(&grid, &pixel, &bulk_cells, &[0.65, 1.0]).unwrap();
+
+    assert_eq!(fast.parts[0], bulk.parts[0]);
+    assert_eq!(fast.area[0].to_bits(), bulk.area[0].to_bits());
+}

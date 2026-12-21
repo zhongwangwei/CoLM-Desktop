@@ -253,3 +253,307 @@ fn replay_lightning_stays_in_the_climatology_on_leap_december_31() {
     assert_eq!(replay_lightning_record(time(366, 0)), 2920);
     assert_eq!(replay_lightning_record(time(366, 84600)), 2920);
 }
+
+#[test]
+fn fill_physics_overwrites_dirty_pooled_instance_completely() {
+    use crate::assembly::{
+        assemble_standard_lct_snow_template, LandPhysicsParameters, RestartStateFiles,
+        StandardLctRunoffScheme, StandardLctStepBinding,
+    };
+    use colm_core::bgc_state::BgcDims;
+    use colm_core::{
+        prepare_runtime_forcing, CanopyWater, ClassConstants, HydraulicModel, LandCoverScheme,
+        LeafOptics, LeafTemperatureState, ObservationHeightMode, PftColumn, PftParameters,
+        PftPatch, PlantHydraulicOverrides, PlantHydraulicParameters, PrecipitationPhaseScheme,
+        RootFractionScheme, RuntimeForcingInput, StomataOptions, SurfaceLayerScheme,
+        ThermalConductivityScheme,
+    };
+    use colm_init::fixtures::{SyntheticRestart, SyntheticSnow};
+
+    let root = std::env::temp_dir().join(format!("colm-bgc-fill-physics-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let fixture = SyntheticRestart::write_with_snow(
+        root.join("restart"),
+        SyntheticSnow {
+            depth_m: 0.15,
+            water_equivalent_kg_m2: 45.0,
+            ground_snow_fraction: 1.0,
+            temperature_k: 268.0,
+        },
+    )
+    .unwrap();
+    let phys_params = LandPhysicsParameters {
+        use_pft: false,
+        use_pc: false,
+        bgc: None,
+        irrigation: None,
+        land_class_overrides: colm_core::LandClassOverrideTable::new(),
+        pft_overrides: Vec::new(),
+        soil_stress: None,
+        dynamic_wetland: false,
+        dynamic_lake: false,
+        snicar: false,
+        aerosol_readin: false,
+        aerosol_climatology: false,
+        satellite_emissivity: false,
+        hydraulic_model: HydraulicModel::VanGenuchten,
+        variably_saturated_flow: false,
+        plant_hydraulics: false,
+        urban_run: false,
+        river_lake_flow_build: false,
+        catch_lateral: false,
+        plant_hydraulic_parameters: PlantHydraulicParameters::default(),
+        plant_hydraulic_overrides: colm_core::PlantHydraulicOverrideTable::new(),
+        ozone: None,
+        vegetation_snow: false,
+        split_soil_snow: false,
+        interception_scheme: colm_core::InterceptionScheme::CoLM2014,
+        land_cover_scheme: LandCoverScheme::Igbp,
+        root_fraction_scheme: RootFractionScheme::SchenkJackson,
+        timestep_seconds: 1800.0,
+        precipitation_scheme: PrecipitationPhaseScheme::AirTemperature,
+        surface_resistance_scheme: 1,
+        stress_scheme: 1,
+        surface_layer_scheme: SurfaceLayerScheme::Standard,
+        thermal_conductivity_scheme: ThermalConductivityScheme::Johansen,
+        observation_height_mode: ObservationHeightMode::Absolute,
+        stomata: StomataOptions {
+            use_medlyn: true,
+            use_wue: false,
+            medlyn_g1_override: None,
+            medlyn_g0_override: None,
+            wue_lambda_override: None,
+            ball_berry_slope_override: None,
+            ball_berry_intercept_override: None,
+        },
+        soil_ice_impedance: 6.0,
+        snow_irreducible_saturation: 0.033,
+        impermeable_porosity: 0.05,
+        ponding_limit_mm: 5.0,
+        wetland_water_capacity_mm: 200.0,
+        minimum_soil_potential_mm: -1.0e8,
+        maximum_dew_mm: 0.1,
+        maximum_transpiration_mm_s: 0.001,
+        surface_temperature_factor: 0.5,
+        crank_nicolson_factor: 0.5,
+        soil_roughness_m: 0.01,
+        snow_cover_exponent: 1.0,
+        supercool_water: true,
+        snow_roughness_m: 0.0024,
+        wind_height_m: 30.0,
+        temperature_height_m: 30.0,
+        humidity_height_m: 30.0,
+        vaporization_heat_j_kg: 2.5104e6,
+        sprinkler_irrigation_kg_m2_s: 0.0,
+        runoff_scheme: StandardLctRunoffScheme::Topmodel,
+        topmodel_decay_tuning: 0.1,
+        topmodel_method: 0,
+    };
+    let template = assemble_standard_lct_snow_template(
+        &RestartStateFiles {
+            constant: fixture.constant.block.clone(),
+            time: fixture.time.block.clone(),
+        },
+        1,
+        phys_params,
+    )
+    .unwrap();
+    let forcing = prepare_runtime_forcing(RuntimeForcingInput {
+        air_temperature_k: 290.0,
+        specific_humidity: 0.008,
+        surface_pressure_pa: 101_325.0,
+        precipitation_kg_m2_s: 1.0e-4,
+        eastward_wind_m_s: 3.0,
+        northward_or_scalar_wind_m_s: 1.0,
+        wind_is_vector: true,
+        downward_shortwave_w_m2: 450.0,
+        downward_longwave_w_m2: 350.0,
+        calendar_day: 172.5,
+        longitude_radians: 0.0,
+        latitude_radians: 0.5,
+        grid_longitude_radians: 0.5,
+        grid_latitude_radians: 0.5,
+        boundary_layer_height_m: None,
+    })
+    .unwrap();
+    let binding = StandardLctStepBinding {
+        forcing,
+        seconds_of_day: 43_200,
+        greenwich_time: false,
+        longitude_radians: 0.0,
+        co2_volume_fraction: 385.04e-6,
+        partial_pressures_pa: None,
+        flood: None,
+        material_ratios: None,
+        flood_material: None,
+    };
+    let mut state = template.snow_state();
+    let output =
+        colm_core::standard_lct_snow_soil_step(template.snow_input(&binding), &mut state).unwrap();
+
+    let nl = 10;
+    let mk_col = |lai: f64| PftColumn {
+        leaf: LeafTemperatureState {
+            leaf_temperature_k: 280.0,
+            canopy_water: CanopyWater {
+                total_mm: 0.0,
+                rain_mm: 0.0,
+                snow_mm: 0.0,
+            },
+            plant_hydraulics: None,
+            ozone: None,
+        },
+        wet_snow_fraction: 0.0,
+        vegetation_free_fraction: 1.0,
+        temporal_leaf_area_index: lai,
+        temporal_stem_area_index: 0.2,
+        leaf_area_index: lai,
+        stem_area_index: 0.2,
+        sunlit_absorption: [[0.3, 0.2], [0.1, 0.05]],
+        shaded_absorption: [[0.2, 0.1], [0.05, 0.02]],
+        thermal_gap_fraction: 0.4,
+        shade_fraction: MISSING,
+        direct_extinction: 0.8,
+        diffuse_extinction: 0.7,
+        reference_temperature_k: 282.0,
+        reference_humidity: 0.004,
+        stomatal_resistance_s_m: 100.0,
+        momentum_roughness_m: 0.1,
+        maximum_sunlit_leaf_conductance: 0.0,
+        maximum_shaded_leaf_conductance: 0.0,
+        sunlit_leaf_area_index: 0.5 * lai,
+        shaded_leaf_area_index: 0.5 * lai,
+        assimilation_mol_m2_s: 1.0e-5,
+        respiration_mol_m2_s: 2.0e-6,
+    };
+    let mk_param = |class: i32, fraction: f64| PftParameters {
+        class,
+        fraction,
+        canopy_top_m: 10.0,
+        crown_aspect_ratio: 1.0,
+        canopy_bottom_m: 1.0,
+        optics: LeafOptics {
+            chil: 0.01,
+            reflectance: [[0.07, 0.16], [0.35, 0.39]],
+            transmittance: [[0.05, 0.001], [0.1, 0.001]],
+        },
+        biochemistry: ClassConstants::new(LandCoverScheme::Igbp, 1)
+            .unwrap()
+            .biochemistry(),
+        inverse_sqrt_leaf_dimension_m_neg_half: 5.0,
+        wue_lambda: 1000.0,
+        root_fraction: vec![0.1; nl],
+        canopy_layer: 1,
+        evergreen: false,
+        leaf_longevity_years: 1.0,
+        crown_m: None,
+        plant_hydraulic_traits: ClassConstants::new(LandCoverScheme::Igbp, 1)
+            .unwrap()
+            .plant_hydraulic_traits(PlantHydraulicOverrides::default()),
+    };
+    state.energy.pft = Some(Box::new(
+        PftPatch::new(
+            vec![mk_param(1, 0.6), mk_param(13, 0.4)],
+            vec![mk_col(2.0), mk_col(1.0)],
+            nl,
+        )
+        .unwrap(),
+    ));
+
+    let dims = BgcDims {
+        nl_soil: nl,
+        ..BgcDims::default()
+    };
+    let mut initial = BgcState::new(2, dims);
+    initial.lai_diagnostics.fill(1.25);
+    initial.irrigation_diagnostics.fill(2.0);
+    let runtime = BgcRuntime {
+        initial,
+        pft: std::sync::Arc::new(BgcPftConstants::default()),
+        switches: BgcSwitches {
+            laifeedback: true,
+            crop: true,
+            variably_saturated: true,
+            ..BgcSwitches::default()
+        },
+        statics: BgcStatics {
+            patchclass: 1,
+            patchlatr: 0.5,
+            patchlonr: 1.8,
+            smpmax_hr: -1.0,
+            smpmin_hr: -1.0e5,
+            z_soi: vec![0.01; nl],
+            dz_soi: vec![0.02; nl],
+            zi_soi: vec![0.02; nl],
+            soil: vec![("porsl", vec![0.45; nl]), ("BD_all", vec![1.2; nl])],
+            topmodel: [0.3, 1.0, 7.0, 1.1, 1.2, 1.3],
+        },
+        ndep: NdepSource {
+            path: std::path::PathBuf::new(),
+            footprint: Footprint::Cell(0, 0),
+            punctuated: false,
+            monthly: false,
+        },
+        nitrif: None,
+        fire: None,
+        ndep_start_year: 2016,
+        deltim: 1800.0,
+        irrigation: None,
+        methane: None,
+        patch_type: 0,
+        trace: Mutex::new(None),
+    };
+
+    // Dirty buffer mimicking a previous patch with completely different vector lengths and values.
+    let mut pooled = BgcPhysics {
+        idate: [1999, 99, 999],
+        pftclass: vec![99; 7],
+        patchclass: 99,
+        z_soi: vec![99.0; 15],
+        dz_soi: vec![99.0; 15],
+        zi_soi: vec![99.0; 15],
+        pftfrac: vec![99.0; 7],
+        rootfr_p: vec![99.0; 70],
+        tsai_p: vec![99.0; 7],
+        tlai_p: vec![99.0; 7],
+        lai_p: vec![99.0; 7],
+        laisun_p: vec![99.0; 7],
+        laisha_p: vec![99.0; 7],
+        sigf_p: vec![99.0; 7],
+        tref_p: vec![99.0; 7],
+        assim_p: vec![99.0; 7],
+        respc_p: vec![99.0; 7],
+        psi0: vec![99.0; 15],
+        irrig_method_p: vec![99.0; 7],
+        irrig_method_corn: vec![99.0; 5],
+        ..BgcPhysics::default()
+    };
+
+    let mut prev = runtime.initial.clone();
+    prev.lai_diagnostics[0] = 3.5;
+    prev.irrigation_diagnostics[2] = 4.0;
+
+    runtime
+        .fill_physics(
+            &mut pooled,
+            [2016, 1, 1800],
+            1800.0,
+            &forcing,
+            &state,
+            &output,
+            &prev,
+        )
+        .unwrap();
+    let reference = runtime
+        .physics([2016, 1, 1800], 1800.0, &forcing, &state, &output, &prev)
+        .unwrap();
+
+    assert_eq!(pooled, reference);
+    assert_eq!(pooled.porsl, vec![0.45; nl]);
+    assert_eq!(pooled.psi0, vec![MISSING; nl]);
+    assert_eq!(pooled.BD_all, vec![1.2; nl]);
+    assert_eq!(pooled.lai_enftemp, vec![3.5]);
+    assert_eq!(pooled.irrig_method_wwheat, vec![4.0]);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

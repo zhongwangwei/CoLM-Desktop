@@ -21,10 +21,11 @@
 use anyhow::{bail, ensure, Result};
 use colm_core::material::{MaterialSet, TRC_TINY};
 use colm_numeric::Contract;
+use rayon::prelude::*;
 
 use super::bifurcation::Bifurcation;
 use super::levee::Levee;
-use super::network::{RiverNetwork, INLAND_DEPRESSION, RIVER_MOUTH};
+use super::network::{RiverNetwork, RiverSystem, INLAND_DEPRESSION, RIVER_MOUTH};
 
 /// `TRC_RESTART_NEGATIVE_DUST`。
 const NEGATIVE_DUST: f64 = 1.0e-12;
@@ -443,14 +444,183 @@ fn push_ups(net: &RiverNetwork, values: &[f64], out: &mut [f64]) {
     }
 }
 
-/// `worker_push_data(push_next2ucat, …, fillvalue)`：下游的值；河口与洼地取 `fill`。
-fn push_next(net: &RiverNetwork, values: &[f64], fill: f64, out: &mut [f64]) {
-    for (i, &next) in net.next.iter().enumerate() {
-        out[i] = if next >= 0 {
-            values[next as usize]
-        } else {
-            fill
+struct ReplayTopology<'a> {
+    net: &'a RiverNetwork,
+    cells: Option<&'a [usize]>,
+    next: &'a [i32],
+    upstream_csr: Option<(&'a [usize], &'a [usize])>,
+}
+
+impl<'a> ReplayTopology<'a> {
+    fn global(net: &'a RiverNetwork) -> Self {
+        Self {
+            net,
+            cells: None,
+            next: &net.next,
+            upstream_csr: None,
+        }
+    }
+
+    fn for_system(net: &'a RiverNetwork, system: &'a RiverSystem) -> Self {
+        Self {
+            net,
+            cells: Some(&system.cells),
+            next: &system.next,
+            upstream_csr: Some((&system.upstream_start, &system.upstream)),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.next.len()
+    }
+
+    fn global_cell(&self, i: usize) -> usize {
+        self.cells.map_or(i, |cells| cells[i])
+    }
+
+    fn cell_volume(&self, levee: Option<&Levee>, i: usize, water: &CellWater) -> f64 {
+        cell_volume(self.net, levee, self.global_cell(i), water)
+    }
+
+    fn has_levee(&self, levee: Option<&Levee>, i: usize) -> bool {
+        let g = self.global_cell(i);
+        levee.is_some_and(|l| l.has[g])
+    }
+
+    fn push_ups(&self, values: &[f64], out: &mut [f64]) {
+        match self.upstream_csr {
+            Some((starts, ups)) => {
+                for (i, w) in starts.windows(2).enumerate() {
+                    let mut total = 0.0;
+                    for &u in &ups[w[0]..w[1]] {
+                        let value = values[u];
+                        if value == 0.0 {
+                            continue;
+                        }
+                        total = if total == 0.0 {
+                            value * 1.0
+                        } else {
+                            total + value * 1.0
+                        };
+                    }
+                    out[i] = total;
+                }
+            }
+            None => push_ups(self.net, values, out),
+        }
+    }
+
+    fn push_next(&self, values: &[f64], fill: f64, out: &mut [f64]) {
+        for (i, &next) in self.next.iter().enumerate() {
+            out[i] = if next >= 0 {
+                values[next as usize]
+            } else {
+                fill
+            };
+        }
+    }
+}
+
+#[derive(Default)]
+struct SubstepScratch {
+    conc_flux: Vec<f64>,
+    prot_conc_flux: Vec<f64>,
+    conc_next: Vec<f64>,
+    trc_flux: Vec<f64>,
+    flux_ups: Vec<f64>,
+    out_mass: Vec<f64>,
+    out_mass_lev: Vec<f64>,
+    rate_cell: Vec<f64>,
+    rate_cell_lev: Vec<f64>,
+    rate_next: Vec<f64>,
+    in_mass: Vec<f64>,
+    in_mass_lev: Vec<f64>,
+    inp_step: Vec<f64>,
+    bif_net: Vec<f64>,
+    bif_lev_net: Vec<f64>,
+    recv: Vec<f64>,
+    pth_levtrc: Vec<f64>,
+}
+
+#[derive(Default)]
+struct DiagScratch {
+    volwater: Vec<f64>,
+    dry_split: Vec<Vec<f64>>,
+    dry_split_dirty: bool,
+    active_flux: Vec<f64>,
+    up_rev: Vec<f64>,
+    rev_sum: Vec<f64>,
+    bif_out: Vec<f64>,
+    out_total: Vec<f64>,
+    donor_out: Vec<f64>,
+    received_visible: Vec<f64>,
+    fwd_send: Vec<f64>,
+    rev_send: Vec<f64>,
+    fwd_recv: Vec<f64>,
+    rev_recv: Vec<f64>,
+    dry_coeff: Vec<f64>,
+}
+
+impl DiagScratch {
+    fn prepare_header(&mut self, nmaterials: usize, n: usize) {
+        self.volwater.resize(n, 0.0);
+        if self.dry_split.len() != nmaterials {
+            self.dry_split.resize_with(nmaterials, Vec::new);
+            self.dry_split_dirty = true;
+        }
+        if self.dry_split_dirty || self.dry_split.iter().any(|r| r.len() != n) {
+            for row in &mut self.dry_split {
+                row.resize(n, 0.0);
+                row.fill(0.0);
+            }
+            self.dry_split_dirty = false;
+        }
+    }
+
+    fn prepare_split(&mut self, n: usize) {
+        let zero = |buf: &mut Vec<f64>| {
+            buf.resize(n, 0.0);
+            buf.fill(0.0);
         };
+        zero(&mut self.active_flux);
+        zero(&mut self.up_rev);
+        zero(&mut self.rev_sum);
+        zero(&mut self.bif_out);
+        zero(&mut self.out_total);
+        zero(&mut self.donor_out);
+        zero(&mut self.received_visible);
+        zero(&mut self.fwd_send);
+        zero(&mut self.rev_send);
+        zero(&mut self.fwd_recv);
+        zero(&mut self.rev_recv);
+        zero(&mut self.dry_coeff);
+    }
+}
+
+impl SubstepScratch {
+    fn prepare(&mut self, n: usize, pth_len: usize) {
+        let prep = |buf: &mut Vec<f64>, val: f64| {
+            buf.resize(n, val);
+            buf.fill(val);
+        };
+        prep(&mut self.conc_flux, 0.0);
+        prep(&mut self.prot_conc_flux, 0.0);
+        prep(&mut self.conc_next, 0.0);
+        prep(&mut self.trc_flux, 0.0);
+        prep(&mut self.flux_ups, 0.0);
+        prep(&mut self.out_mass, 0.0);
+        prep(&mut self.out_mass_lev, 0.0);
+        prep(&mut self.rate_cell, 0.0);
+        prep(&mut self.rate_cell_lev, 1.0);
+        prep(&mut self.rate_next, 0.0);
+        prep(&mut self.in_mass, 0.0);
+        prep(&mut self.in_mass_lev, 0.0);
+        prep(&mut self.inp_step, 0.0);
+        prep(&mut self.bif_net, 0.0);
+        prep(&mut self.bif_lev_net, 0.0);
+        prep(&mut self.recv, 0.0);
+        self.pth_levtrc.resize(pth_len, 0.0);
+        self.pth_levtrc.fill(0.0);
     }
 }
 
@@ -464,10 +634,381 @@ struct GlobalSubstep<'a> {
     bif: Option<(&'a Bifurcation, &'a [f64])>,
 }
 
+fn gather_rows(rows: &[Vec<f64>], cells: &[usize]) -> Vec<Vec<f64>> {
+    rows.iter()
+        .map(|row| cells.iter().map(|&i| row[i]).collect())
+        .collect()
+}
+
+fn scatter_rows(src: &[Vec<f64>], dst: &mut [Vec<f64>], cells: &[usize]) {
+    for (dst_row, src_row) in dst.iter_mut().zip(src.iter()) {
+        for (k, &i) in cells.iter().enumerate() {
+            dst_row[i] = src_row[k];
+        }
+    }
+}
+
 impl RiverMaterials {
+    fn gather_system(&self, cells: &[usize]) -> Self {
+        let m = cells.len();
+        let nmaterials = self.set.len();
+        Self {
+            set: self.set.clone(),
+            mass: gather_rows(&self.mass, cells),
+            conc: gather_rows(&self.conc, cells),
+            levsto: gather_rows(&self.levsto, cells),
+            solid: self
+                .solid
+                .as_ref()
+                .map(|(s, ls)| (gather_rows(s, cells), gather_rows(ls, cells))),
+            flux_out: gather_rows(&self.flux_out, cells),
+            dry_drain: vec![vec![0.0; m]; nmaterials],
+            dry_pending: gather_rows(&self.dry_pending, cells),
+            dry_stat: vec![vec![0.0; DRY_STAT_COLUMNS]; nmaterials],
+            reactive_source: vec![vec![0.0; m]; nmaterials],
+            acc_inp: vec![vec![0.0; m]; nmaterials],
+            acc_rnof_ref: vec![0.0; m],
+            inp_buf: gather_rows(&self.inp_buf, cells),
+            bif_net_saved: gather_rows(&self.bif_net_saved, cells),
+            history: RiverMaterialHistory {
+                storage_mass: gather_rows(&self.history.storage_mass, cells),
+                water_storage: cells
+                    .iter()
+                    .map(|&i| self.history.water_storage[i])
+                    .collect(),
+                levsto_mass: gather_rows(&self.history.levsto_mass, cells),
+                levsto_water: cells.iter().map(|&i| self.history.levsto_water[i]).collect(),
+                out: gather_rows(&self.history.out, cells),
+                bifout: gather_rows(&self.history.bifout, cells),
+                acctime: cells.iter().map(|&i| self.history.acctime[i]).collect(),
+            },
+            raw_history_at_end: None,
+            limiter_calls: 0,
+            limiter_iter_sum: 0,
+            limiter_iter_peak: 0,
+            limiter_over_soft: 0,
+        }
+    }
+
+    fn scatter_system(&mut self, local: &Self, cells: &[usize]) {
+        scatter_rows(&local.mass, &mut self.mass, cells);
+        scatter_rows(&local.conc, &mut self.conc, cells);
+        scatter_rows(&local.levsto, &mut self.levsto, cells);
+        if let (Some((dst_s, dst_ls)), Some((src_s, src_ls))) =
+            (self.solid.as_mut(), local.solid.as_ref())
+        {
+            scatter_rows(src_s, dst_s, cells);
+            scatter_rows(src_ls, dst_ls, cells);
+        }
+        scatter_rows(&local.flux_out, &mut self.flux_out, cells);
+        scatter_rows(&local.dry_pending, &mut self.dry_pending, cells);
+        scatter_rows(&local.inp_buf, &mut self.inp_buf, cells);
+        scatter_rows(&local.bif_net_saved, &mut self.bif_net_saved, cells);
+        scatter_rows(
+            &local.history.storage_mass,
+            &mut self.history.storage_mass,
+            cells,
+        );
+        scatter_rows(
+            &local.history.levsto_mass,
+            &mut self.history.levsto_mass,
+            cells,
+        );
+        scatter_rows(&local.history.out, &mut self.history.out, cells);
+        scatter_rows(&local.history.bifout, &mut self.history.bifout, cells);
+        for (k, &i) in cells.iter().enumerate() {
+            self.history.water_storage[i] = local.history.water_storage[k];
+            self.history.levsto_water[i] = local.history.levsto_water[k];
+            self.history.acctime[i] = local.history.acctime[k];
+        }
+        for (dst_row, src_row) in self.dry_stat.iter_mut().zip(local.dry_stat.iter()) {
+            for (d, s) in dst_row.iter_mut().zip(src_row.iter()) {
+                *d += *s;
+            }
+        }
+        self.limiter_calls += local.limiter_calls;
+        self.limiter_iter_sum += local.limiter_iter_sum;
+        self.limiter_iter_peak = self.limiter_iter_peak.max(local.limiter_iter_peak);
+        self.limiter_over_soft += local.limiter_over_soft;
+    }
+
+    fn gather_system_tracer(&self, cells: &[usize], itrc: usize, write_water_hist: bool) -> Self {
+        let m = cells.len();
+        let gather_one = |row: &[f64]| -> Vec<f64> { cells.iter().map(|&i| row[i]).collect() };
+        let solid = if self.set.materials[itrc].has_dissolved_limit() {
+            self.solid
+                .as_ref()
+                .map(|(s, ls)| (vec![gather_one(&s[itrc])], vec![gather_one(&ls[itrc])]))
+        } else {
+            None
+        };
+        Self {
+            set: MaterialSet {
+                materials: vec![self.set.materials[itrc].clone()],
+            },
+            mass: vec![gather_one(&self.mass[itrc])],
+            conc: vec![gather_one(&self.conc[itrc])],
+            levsto: vec![gather_one(&self.levsto[itrc])],
+            solid,
+            flux_out: vec![gather_one(&self.flux_out[itrc])],
+            dry_drain: vec![vec![0.0; m]],
+            dry_pending: vec![gather_one(&self.dry_pending[itrc])],
+            dry_stat: vec![vec![0.0; DRY_STAT_COLUMNS]],
+            reactive_source: vec![vec![0.0; m]],
+            acc_inp: vec![vec![0.0; m]],
+            acc_rnof_ref: vec![0.0; m],
+            inp_buf: vec![gather_one(&self.inp_buf[itrc])],
+            bif_net_saved: vec![gather_one(&self.bif_net_saved[itrc])],
+            history: RiverMaterialHistory {
+                storage_mass: vec![gather_one(&self.history.storage_mass[itrc])],
+                water_storage: if write_water_hist {
+                    gather_one(&self.history.water_storage)
+                } else {
+                    Vec::new()
+                },
+                levsto_mass: vec![gather_one(&self.history.levsto_mass[itrc])],
+                levsto_water: if write_water_hist {
+                    gather_one(&self.history.levsto_water)
+                } else {
+                    Vec::new()
+                },
+                out: vec![gather_one(&self.history.out[itrc])],
+                bifout: vec![gather_one(&self.history.bifout[itrc])],
+                acctime: if write_water_hist {
+                    gather_one(&self.history.acctime)
+                } else {
+                    Vec::new()
+                },
+            },
+            raw_history_at_end: None,
+            limiter_calls: 0,
+            limiter_iter_sum: 0,
+            limiter_iter_peak: 0,
+            limiter_over_soft: 0,
+        }
+    }
+
+    fn scatter_system_tracer(
+        &mut self,
+        local: &Self,
+        cells: &[usize],
+        itrc: usize,
+        write_water_hist: bool,
+    ) {
+        let scatter_one = |src: &[f64], dst: &mut [f64]| {
+            for (k, &i) in cells.iter().enumerate() {
+                dst[i] = src[k];
+            }
+        };
+        scatter_one(&local.mass[0], &mut self.mass[itrc]);
+        scatter_one(&local.conc[0], &mut self.conc[itrc]);
+        scatter_one(&local.levsto[0], &mut self.levsto[itrc]);
+        if let (Some((dst_s, dst_ls)), Some((src_s, src_ls))) =
+            (self.solid.as_mut(), local.solid.as_ref())
+        {
+            scatter_one(&src_s[0], &mut dst_s[itrc]);
+            scatter_one(&src_ls[0], &mut dst_ls[itrc]);
+        }
+        scatter_one(&local.flux_out[0], &mut self.flux_out[itrc]);
+        scatter_one(&local.dry_pending[0], &mut self.dry_pending[itrc]);
+        scatter_one(&local.inp_buf[0], &mut self.inp_buf[itrc]);
+        scatter_one(&local.bif_net_saved[0], &mut self.bif_net_saved[itrc]);
+        scatter_one(
+            &local.history.storage_mass[0],
+            &mut self.history.storage_mass[itrc],
+        );
+        scatter_one(
+            &local.history.levsto_mass[0],
+            &mut self.history.levsto_mass[itrc],
+        );
+        scatter_one(&local.history.out[0], &mut self.history.out[itrc]);
+        scatter_one(&local.history.bifout[0], &mut self.history.bifout[itrc]);
+        if write_water_hist {
+            scatter_one(&local.history.water_storage, &mut self.history.water_storage);
+            scatter_one(&local.history.levsto_water, &mut self.history.levsto_water);
+            scatter_one(&local.history.acctime, &mut self.history.acctime);
+        }
+        for (d, s) in self.dry_stat[itrc].iter_mut().zip(local.dry_stat[0].iter()) {
+            *d += *s;
+        }
+        self.limiter_calls += local.limiter_calls;
+        self.limiter_iter_sum += local.limiter_iter_sum;
+        self.limiter_iter_peak = self.limiter_iter_peak.max(local.limiter_iter_peak);
+        self.limiter_over_soft += local.limiter_over_soft;
+    }
+
     /// 汇流结束后按全局子步重放磁带（`material_substep` → 逐单元流域的溢流与堤防 →
     /// `material_diag_accumulate_substep`）。`tapes` 覆盖网络里所有河系。
     pub fn replay(
+        &mut self,
+        net: &RiverNetwork,
+        levee: Option<&Levee>,
+        bif: Option<&Bifurcation>,
+        tapes: &[SystemTape],
+    ) -> Result<()> {
+        let can_parallel_systems = bif.is_none()
+            && tapes.len() > 1
+            && tapes.len() == net.systems.len()
+            && net
+                .systems
+                .iter()
+                .zip(tapes)
+                .all(|(sys, tape)| sys.cells == tape.cells);
+        if can_parallel_systems {
+            return self.replay_systems_parallel(net, levee, tapes);
+        }
+        self.replay_global_serial(net, levee, bif, tapes)
+    }
+
+    fn replay_systems_parallel(
+        &mut self,
+        net: &RiverNetwork,
+        levee: Option<&Levee>,
+        tapes: &[SystemTape],
+    ) -> Result<()> {
+        const TRACER_SPLIT_MIN_CELLS: usize = 512;
+        #[derive(Clone, Copy)]
+        enum ReplayTask {
+            SingleTracer {
+                sys_idx: usize,
+                itrc: usize,
+                write_water_hist: bool,
+                size: usize,
+            },
+            WholeSystem {
+                sys_idx: usize,
+                size: usize,
+            },
+        }
+        impl ReplayTask {
+            fn size(self) -> usize {
+                match self {
+                    Self::SingleTracer { size, .. } | Self::WholeSystem { size, .. } => size,
+                }
+            }
+        }
+
+        self.begin_route();
+        let transport = self.transport();
+        let mut tasks = Vec::new();
+        for (sys_idx, system) in net.systems.iter().enumerate() {
+            let size = system.cells.len();
+            if transport.len() > 1 && size >= TRACER_SPLIT_MIN_CELLS {
+                for (pos, &itrc) in transport.iter().enumerate() {
+                    tasks.push(ReplayTask::SingleTracer {
+                        sys_idx,
+                        itrc,
+                        write_water_hist: pos == 0,
+                        size,
+                    });
+                }
+            } else {
+                tasks.push(ReplayTask::WholeSystem { sys_idx, size });
+            }
+        }
+        // Schedule largest basins/tracers first so multi-core load stays balanced.
+        tasks.sort_by(|a, b| b.size().cmp(&a.size()));
+
+        let completed: Vec<(ReplayTask, RiverMaterials)> = tasks
+            .par_iter()
+            .with_max_len(1)
+            .map(|&task| {
+                let (sys_idx, mut local) = match task {
+                    ReplayTask::SingleTracer {
+                        sys_idx,
+                        itrc,
+                        write_water_hist,
+                        ..
+                    } => {
+                        let cells = &net.systems[sys_idx].cells;
+                        (
+                            sys_idx,
+                            self.gather_system_tracer(cells, itrc, write_water_hist),
+                        )
+                    }
+                    ReplayTask::WholeSystem { sys_idx, .. } => {
+                        let cells = &net.systems[sys_idx].cells;
+                        (sys_idx, self.gather_system(cells))
+                    }
+                };
+                let system = &net.systems[sys_idx];
+                let tape = &tapes[sys_idx];
+                let m = system.cells.len();
+                for (k, &water) in tape.pre_levee.iter().enumerate() {
+                    if let Some(water) = water {
+                        local.levee_repartition(k, water, true)?;
+                    }
+                }
+                let topo = ReplayTopology::for_system(net, system);
+                let mut scratch = SubstepScratch::default();
+                let mut diag_scratch = DiagScratch::default();
+                let mut step = GlobalSubstep {
+                    dt: vec![0.0; m],
+                    active: vec![true; m],
+                    hflux: vec![0.0; m],
+                    start: vec![CellWater::default(); m],
+                    bif: None,
+                };
+                let mut end = vec![CellWater::default(); m];
+                for (dt, cells) in &tape.substeps {
+                    step.dt.fill(*dt);
+                    step.active.fill(true);
+                    for (k, cell) in cells.iter().enumerate() {
+                        step.hflux[k] = cell.hflux;
+                        step.start[k] = cell.start;
+                    }
+                    local.substep_with_topology(&topo, levee, &step, &mut scratch)?;
+                    for (k, cell) in cells.iter().enumerate() {
+                        if let Some((volwater, rivstomax)) = cell.overflow {
+                            local.overflow(k, volwater, rivstomax, *dt);
+                        }
+                        if let Some(water) = cell.levee {
+                            local.levee_repartition(k, water, false)?;
+                        }
+                        end[k] = cell.end;
+                    }
+                    local.diag_accumulate_with_topology(
+                        &topo,
+                        levee,
+                        &step,
+                        &end,
+                        true,
+                        &mut diag_scratch,
+                    )?;
+                }
+                local.release_dry_pending();
+                Ok((task, local))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        for (task, local) in &completed {
+            match *task {
+                ReplayTask::SingleTracer {
+                    sys_idx,
+                    itrc,
+                    write_water_hist,
+                    ..
+                } => {
+                    self.scatter_system_tracer(
+                        local,
+                        &net.systems[sys_idx].cells,
+                        itrc,
+                        write_water_hist,
+                    );
+                }
+                ReplayTask::WholeSystem { sys_idx, .. } => {
+                    self.scatter_system(local, &net.systems[sys_idx].cells);
+                }
+            }
+        }
+        self.acc_rnof_ref.fill(0.0);
+        for row in &mut self.dry_drain {
+            row.fill(0.0);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn replay_global_serial(
         &mut self,
         net: &RiverNetwork,
         levee: Option<&Levee>,
@@ -498,6 +1039,9 @@ impl RiverMaterials {
                 current[i] = tape.initial[k];
             }
         }
+        let topo = ReplayTopology::global(net);
+        let mut scratch = SubstepScratch::default();
+        let mut diag_scratch = DiagScratch::default();
         for s in 0..rounds {
             // 开分汊时全网一个河系（只有一盘磁带），路径通量取它这一子步的记录。
             let bif_step = match bif {
@@ -530,7 +1074,7 @@ impl RiverMaterials {
                     global.start[i] = cells[k].start;
                 }
             }
-            self.substep(net, levee, &global)?;
+            self.substep_with_topology(&topo, levee, &global, &mut scratch)?;
             // 逐单元流域：洼地溢流，再是堤防重新分区（与水的更新循环同序）。
             for tape in tapes {
                 let Some((dt, cells)) = tape.substeps.get(s) else {
@@ -550,7 +1094,14 @@ impl RiverMaterials {
             }
             // 上游唯一的调用点（`MOD_MT_RiverLakeCoupling.F90:516/520`）传
             // `allow_reverse_flow = .true.`：水的汇流在 Rust 侧没有关逆流的开关，所以这里恒为真。
-            self.diag_accumulate(net, levee, &global, &current, true)?;
+            self.diag_accumulate_with_topology(
+                &topo,
+                levee,
+                &global,
+                &current,
+                true,
+                &mut diag_scratch,
+            )?;
         }
         // `mt_riverlake_release_pending_drain`：汇流调用末尾把还没等到的方向残水放回库存，
         // 这样 pending 永远不会跨重启/窗口边界丢，也不需要写进续跑文件。
@@ -578,41 +1129,61 @@ impl RiverMaterials {
     }
 
     /// `material_substep`（`do_bif` 由 `step.bif` 决定）。
+    #[allow(dead_code)]
     fn substep(
         &mut self,
         net: &RiverNetwork,
         levee: Option<&Levee>,
         step: &GlobalSubstep<'_>,
     ) -> Result<()> {
-        let n = net.len();
+        let mut scratch = SubstepScratch::default();
+        self.substep_with_topology(&ReplayTopology::global(net), levee, step, &mut scratch)
+    }
+
+    fn substep_with_topology(
+        &mut self,
+        topo: &ReplayTopology<'_>,
+        levee: Option<&Levee>,
+        step: &GlobalSubstep<'_>,
+        scratch: &mut SubstepScratch,
+    ) -> Result<()> {
+        let n = topo.len();
         let limiter_max_iter = 2 * n + 1;
-        let mut conc_flux = vec![0.0; n];
-        let mut prot_conc_flux = vec![0.0; n];
-        let mut conc_next = vec![0.0; n];
-        let mut trc_flux = vec![0.0; n];
-        let mut flux_ups = vec![0.0; n];
-        let mut out_mass = vec![0.0; n];
-        let mut out_mass_lev = vec![0.0; n];
-        let mut rate_cell = vec![0.0; n];
-        let mut rate_cell_lev = vec![1.0; n];
-        let mut rate_next = vec![0.0; n];
-        let mut in_mass = vec![0.0; n];
-        let mut in_mass_lev = vec![0.0; n];
-        let mut inp_step = vec![0.0; n];
-        let mut bif_net = vec![0.0; n];
-        let mut bif_lev_net = vec![0.0; n];
         let (paths, levels) = step
             .bif
             .map_or((0, 0), |(bif, _)| (bif.paths(), bif.levels));
-        let mut pth_levtrc = vec![0.0; paths * levels];
+        scratch.prepare(n, paths * levels);
+        let conc_flux = &mut scratch.conc_flux;
+        let prot_conc_flux = &mut scratch.prot_conc_flux;
+        let conc_next = &mut scratch.conc_next;
+        let trc_flux = &mut scratch.trc_flux;
+        let flux_ups = &mut scratch.flux_ups;
+        let out_mass = &mut scratch.out_mass;
+        let out_mass_lev = &mut scratch.out_mass_lev;
+        let rate_cell = &mut scratch.rate_cell;
+        let rate_cell_lev = &mut scratch.rate_cell_lev;
+        let rate_next = &mut scratch.rate_next;
+        let in_mass = &mut scratch.in_mass;
+        let in_mass_lev = &mut scratch.in_mass_lev;
+        let inp_step = &mut scratch.inp_step;
+        let bif_net = &mut scratch.bif_net;
+        let bif_lev_net = &mut scratch.bif_lev_net;
+        let recv = &mut scratch.recv;
+        let pth_levtrc = &mut scratch.pth_levtrc;
         // `material_bif_path_levee_sides`：下游不在网络里时 `has_levee_dn_pth` 的填充值是 0。
         let sides = |i_up: usize, i_dn: Option<usize>| -> (bool, bool) {
             match levee {
-                Some(levee) => (levee.has[i_up], i_dn.is_some_and(|d| levee.has[d])),
+                Some(levee) => (
+                    levee.has[topo.global_cell(i_up)],
+                    i_dn.is_some_and(|d| levee.has[topo.global_cell(d)]),
+                ),
                 None => (false, false),
             }
         };
-        for itrc in self.transport() {
+        for itrc in 0..self.set.len() {
+            if !self.set.materials[itrc].uses_land_water_transport() {
+                continue;
+            }
             let material = &self.set.materials[itrc];
             let mut r_fill = material.init_water_ratio();
             if material.has_dissolved_limit() {
@@ -620,7 +1191,7 @@ impl RiverMaterials {
             }
             // 1. 子步首单池状态的浓度（并释放待释放的正径流材料）。
             for i in 0..n {
-                let volwater = cell_volume(net, levee, i, &step.start[i]);
+                let volwater = topo.cell_volume(levee, i, &step.start[i]);
                 let dt_i = step.dt[i];
                 let mass = self.mass[itrc][i];
                 ensure!(
@@ -660,9 +1231,9 @@ impl RiverMaterials {
                     }
                 }
                 // 有堤单元流域的堤内水（子步首）。
-                let leveed = levee
-                    .filter(|levee| levee.has[i])
-                    .map(|_| step.start[i].levsto.unwrap_or(0.0));
+                let leveed = topo
+                    .has_levee(levee, i)
+                    .then(|| step.start[i].levsto.unwrap_or(0.0));
                 if let (Some((solid, levsto_solid)), true) =
                     (self.solid.as_mut(), material.has_dissolved_limit())
                 {
@@ -713,7 +1284,7 @@ impl RiverMaterials {
                 }
             }
             // 3–5. 下游浓度、迎风通量、上游汇总。
-            push_next(net, &conc_flux, r_fill, &mut conc_next);
+            topo.push_next(conc_flux, r_fill, conc_next);
             for i in 0..n {
                 trc_flux[i] = if !step.active[i] {
                     0.0
@@ -781,7 +1352,7 @@ impl RiverMaterials {
                     0.0
                 };
             }
-            push_ups(net, &rate_cell, &mut rate_next);
+            topo.push_ups(rate_cell, rate_next);
             for i in 0..n {
                 out_mass[i] += rate_next[i];
                 out_mass_lev[i] = 0.0;
@@ -820,12 +1391,12 @@ impl RiverMaterials {
                         }
                     }
                 }
-                let mut recv = vec![0.0; n];
-                bif.push_influx(&dn_out_vis, &mut recv);
+                recv.fill(0.0);
+                bif.push_influx(&dn_out_vis, recv);
                 for i in 0..n {
                     out_mass[i] += recv[i];
                 }
-                bif.push_influx(&dn_out_lev, &mut recv);
+                bif.push_influx(&dn_out_lev, recv);
                 for i in 0..n {
                     out_mass_lev[i] += recv[i];
                 }
@@ -873,7 +1444,7 @@ impl RiverMaterials {
             );
             let mut converged = delta <= LIMITER_RATE_TOL;
             let mut iters_used = 0;
-            let mut recv: Vec<f64> = vec![0.0; n];
+            recv.fill(0.0);
             for iter in 1..=limiter_max_iter {
                 if converged {
                     break;
@@ -882,7 +1453,7 @@ impl RiverMaterials {
                 if iter == LIMITER_SOFT_ITER {
                     self.limiter_over_soft += 1;
                 }
-                push_next(net, &rate_cell, 1.0, &mut rate_next);
+                topo.push_next(rate_cell, 1.0, rate_next);
                 in_mass.fill(0.0);
                 in_mass_lev.fill(0.0);
                 inp_step.fill(0.0);
@@ -898,7 +1469,7 @@ impl RiverMaterials {
                             dt_i.contract((-(trc_flux[i] * rate_next[i])).max(0.0), in_mass[i]);
                     }
                 }
-                push_ups(net, &inp_step, &mut flux_ups);
+                topo.push_ups(inp_step, flux_ups);
                 for i in 0..n {
                     let dt_i = step.dt[i];
                     if dt_i > 0.0 {
@@ -1019,7 +1590,7 @@ impl RiverMaterials {
                 bail!("river material donor limiter did not converge");
             }
             // 7c–7d. 按供体速率缩放主河道通量。
-            push_next(net, &rate_cell, 1.0, &mut rate_next);
+            topo.push_next(rate_cell, 1.0, rate_next);
             for i in 0..n {
                 trc_flux[i] *= if step.hflux[i] >= 0.0 {
                     rate_cell[i]
@@ -1080,7 +1651,7 @@ impl RiverMaterials {
                     }
                 }
             }
-            push_ups(net, &trc_flux, &mut flux_ups);
+            topo.push_ups(trc_flux, flux_ups);
             // 8. 更新质量。
             for i in 0..n {
                 if !step.active[i] {
@@ -1142,16 +1713,7 @@ impl RiverMaterials {
         Ok(())
     }
 
-    /// `mt_riverlake_diag_accumulate`（`MOD_MT_RiverLake.F90:768-1112`）：子步末状态下的
-    /// 干单元流域清理、残水按实际出流面拆分派送与 history 累加。
-    ///
-    /// 上游的 `present(hflux_fc_in)` 在 Rust 侧恒真（磁带总是记了面通量），所以没有
-    /// “整份残水记成终端汇”的那条分支：残水一律先按实际出流面拆分，只有河口终端的正向
-    /// 份额才落进 `dry_drain`。
-    ///
-    /// `reverse_allowed` 是上游的 `allow_reverse_flow`：关掉它时 `rev_send` 必须保持 0 ——
-    /// 否则正向份额（此时等于整份残水）会在下游的负值面通量上被再送一次。上游唯一的调用点
-    /// 恒传 `.true.`，参数留着是为了守住这条闸门。
+    #[allow(dead_code)]
     fn diag_accumulate(
         &mut self,
         net: &RiverNetwork,
@@ -1160,33 +1722,63 @@ impl RiverMaterials {
         end: &[CellWater],
         reverse_allowed: bool,
     ) -> Result<()> {
-        let n = net.len();
+        let mut diag_scratch = DiagScratch::default();
+        self.diag_accumulate_with_topology(
+            &ReplayTopology::global(net),
+            levee,
+            step,
+            end,
+            reverse_allowed,
+            &mut diag_scratch,
+        )
+    }
+
+    fn diag_accumulate_with_topology(
+        &mut self,
+        topo: &ReplayTopology<'_>,
+        levee: Option<&Levee>,
+        step: &GlobalSubstep,
+        end: &[CellWater],
+        reverse_allowed: bool,
+        scratch: &mut DiagScratch,
+    ) -> Result<()> {
+        let n = topo.len();
         if n == 0 {
             return Ok(());
         }
-        let transport = self.transport();
         let nmaterials = self.set.len();
-        let volwater: Vec<f64> = (0..n)
-            .map(|i| cell_volume(net, levee, i, &end[i]))
-            .collect();
+        let any_transport = self
+            .set
+            .materials
+            .iter()
+            .any(|m| m.uses_land_water_transport());
+        let track_water_hist = !self.history.acctime.is_empty();
+        scratch.prepare_header(nmaterials, n);
+        for i in 0..n {
+            scratch.volwater[i] = topo.cell_volume(levee, i, &end[i]);
+        }
         // 残水先逐单元流域收齐（上游 `mt_dry_split` 的累加），再逐材料派送。
-        let mut dry_split = vec![vec![0.0; n]; nmaterials];
         let mut any_split = false;
         for i in 0..n {
+            let volwater_i = scratch.volwater[i];
             let water = &end[i];
             if self.solid.is_some() {
-                let protected = match (levee, water.levsto) {
-                    (Some(levee), Some(levsto)) if levee.has[i] => levsto,
-                    _ => 0.0,
+                let protected = if topo.has_levee(levee, i) {
+                    water.levsto.unwrap_or(0.0)
+                } else {
+                    0.0
                 };
-                self.equilibrate_cell(i, volwater[i], protected)?;
+                self.equilibrate_cell(i, volwater_i, protected)?;
             }
             let dt_i = step.dt[i];
             // 干单元清理只对还在汇流的单元流域做：走完的河系停在最后一个子步的水位与面通量上，
             // 再清一遍会把已经结清的库存按陈旧通量重复记账（见下面 `active_flux`）。
-            if step.active[i] && dt_i > 0.0 && volwater[i] <= V_DRY_OFF {
-                for &itrc in &transport {
+            if step.active[i] && dt_i > 0.0 && volwater_i <= V_DRY_OFF {
+                for itrc in 0..nmaterials {
                     let material = &self.set.materials[itrc];
+                    if !material.uses_land_water_transport() {
+                        continue;
+                    }
                     let mass = self.mass[itrc][i];
                     ensure!(
                         mass.is_finite(),
@@ -1216,7 +1808,8 @@ impl RiverMaterials {
                     // 以后同格的径流去抵消（`NEG_RUNOFF_DEBT`）。
                     let dry_drain = self.mass[itrc][i].max(0.0) + self.inp_buf[itrc][i].max(0.0);
                     if dry_drain > TRC_TINY {
-                        dry_split[itrc][i] += dry_drain;
+                        scratch.dry_split[itrc][i] += dry_drain;
+                        scratch.dry_split_dirty = true;
                         self.dry_stat[itrc][DRY_STAT_PROCESSED] += dry_drain;
                         any_split = true;
                     }
@@ -1224,30 +1817,40 @@ impl RiverMaterials {
                     self.inp_buf[itrc][i] = self.inp_buf[itrc][i].min(0.0);
                 }
             }
-            for &itrc in &transport {
-                self.conc[itrc][i] = if volwater[i] <= V_DRY_OFF {
+            for itrc in 0..nmaterials {
+                if !self.set.materials[itrc].uses_land_water_transport() {
+                    continue;
+                }
+                self.conc[itrc][i] = if volwater_i <= V_DRY_OFF {
                     0.0
                 } else {
-                    self.mass[itrc][i] / volwater[i]
+                    self.mass[itrc][i] / volwater_i
                 };
             }
             if !step.active[i] || dt_i <= 0.0 {
                 continue;
             }
-            self.history.acctime[i] += dt_i;
-            if volwater[i] > V_DRY_OFF {
-                self.history.water_storage[i] =
-                    volwater[i].contract(dt_i, self.history.water_storage[i]);
-            }
-            let levsto = match (levee, water.levsto) {
-                (Some(levee), Some(levsto)) if levee.has[i] => Some(levsto),
-                _ => None,
+            let levsto = if topo.has_levee(levee, i) {
+                water.levsto
+            } else {
+                None
             };
-            if let Some(levsto) = levsto.filter(|&l| l > V_DRY_OFF) {
-                self.history.levsto_water[i] = levsto.contract(dt_i, self.history.levsto_water[i]);
+            if track_water_hist {
+                self.history.acctime[i] += dt_i;
+                if volwater_i > V_DRY_OFF {
+                    self.history.water_storage[i] =
+                        volwater_i.contract(dt_i, self.history.water_storage[i]);
+                }
+                if let Some(levsto) = levsto.filter(|&l| l > V_DRY_OFF) {
+                    self.history.levsto_water[i] =
+                        levsto.contract(dt_i, self.history.levsto_water[i]);
+                }
             }
-            for &itrc in &transport {
-                if volwater[i] > V_DRY_OFF {
+            for itrc in 0..nmaterials {
+                if !self.set.materials[itrc].uses_land_water_transport() {
+                    continue;
+                }
+                if volwater_i > V_DRY_OFF {
                     self.history.storage_mass[itrc][i] =
                         self.mass[itrc][i].contract(dt_i, self.history.storage_mass[itrc][i]);
                 }
@@ -1263,98 +1866,107 @@ impl RiverMaterials {
         }
         // 没有残水时下面的拆分派送是逐位无操作：省掉这批按网络长度分配的临时数组。
         // 这对结果没有影响（上游只是照样走一遍全零的派送循环）。
-        if transport.is_empty() || !any_split {
+        if !any_transport || !any_split {
             return Ok(());
         }
+        scratch.prepare_split(n);
         // `active_flux` 是本子步真正在汇流的单元流域的出口面通量；其余清零。走完的河系
         // 保留着最后一个子步的面通量，直接拿来拆分会把残水送进早已结束的河系。
-        let active_flux: Vec<f64> = (0..n)
-            .map(|i| {
-                if step.active[i] && step.dt[i] > 0.0 {
-                    step.hflux[i]
-                } else {
-                    0.0
-                }
-            })
-            .collect();
+        for i in 0..n {
+            scratch.active_flux[i] = if step.active[i] && step.dt[i] > 0.0 {
+                step.hflux[i]
+            } else {
+                0.0
+            };
+        }
         // 每个供体的逆流出流需求：上游单元流域负值面通量之和（`push_ups2ucat`）。
-        let mut rev_sum = vec![0.0; n];
         if reverse_allowed {
-            let up_rev: Vec<f64> = active_flux.iter().map(|&flux| (-flux).max(0.0)).collect();
-            push_ups(net, &up_rev, &mut rev_sum);
+            for (u, &flux) in scratch.up_rev.iter_mut().zip(&scratch.active_flux) {
+                *u = (-flux).max(0.0);
+            }
+            topo.push_ups(&scratch.up_rev, &mut scratch.rev_sum);
         }
         // 分汊路径能送出的容量（`mt_bif_dry_prepare`）；不开分汊时全是 0。
-        let (bif_out, down_levee) = match step.bif {
+        let down_levee = match step.bif {
             Some((bif, layers)) => {
                 let capacity = bif.dry_capacity(levee, layers)?;
-                (capacity.gross, Some(capacity.down_levee))
+                scratch.bif_out.copy_from_slice(&capacity.gross);
+                Some(capacity.down_levee)
             }
-            None => (vec![0.0; n], None),
+            None => None,
         };
-        let mut out_total = vec![0.0; n];
         for i in 0..n {
-            out_total[i] = active_flux[i].max(0.0) + rev_sum[i] + bif_out[i];
+            scratch.out_total[i] =
+                scratch.active_flux[i].max(0.0) + scratch.rev_sum[i] + scratch.bif_out[i];
         }
         // 没有实际出流面的供体无处可送：留成 pending 库存（不是汇，不能丢）。
         for i in 0..n {
-            if out_total[i] > TRC_TINY {
+            if scratch.out_total[i] > TRC_TINY {
                 continue;
             }
-            for &itrc in &transport {
-                if dry_split[itrc][i] <= TRC_TINY {
+            for itrc in 0..nmaterials {
+                if !self.set.materials[itrc].uses_land_water_transport() {
                     continue;
                 }
-                self.dry_pending[itrc][i] += dry_split[itrc][i];
-                dry_split[itrc][i] = 0.0;
+                if scratch.dry_split[itrc][i] <= TRC_TINY {
+                    continue;
+                }
+                self.dry_pending[itrc][i] += scratch.dry_split[itrc][i];
+                scratch.dry_split[itrc][i] = 0.0;
             }
         }
         // 接收方按供体的总出流容量分摊（`donor_out` 是下游单元流域的 `out_total`）。
-        let mut donor_out = vec![0.0; n];
-        push_next(net, &out_total, 0.0, &mut donor_out);
-        for &itrc in &transport {
+        topo.push_next(&scratch.out_total, 0.0, &mut scratch.donor_out);
+        for itrc in 0..nmaterials {
+            if !self.set.materials[itrc].uses_land_water_transport() {
+                continue;
+            }
             // N08：每条材料都要把发送缓冲清零，否则上一条材料留下的值会被当成本条的量。
-            let mut received_visible = vec![0.0; n];
-            let mut fwd_send = vec![0.0; n];
-            let mut rev_send = vec![0.0; n];
+            scratch.received_visible.fill(0.0);
+            scratch.fwd_send.fill(0.0);
+            scratch.rev_send.fill(0.0);
             for i in 0..n {
-                let split = dry_split[itrc][i];
+                let split = scratch.dry_split[itrc][i];
                 if split <= TRC_TINY {
                     continue;
                 }
-                if out_total[i] > TRC_TINY {
-                    fwd_send[i] = split * active_flux[i].max(0.0) / out_total[i];
+                if scratch.out_total[i] > TRC_TINY {
+                    scratch.fwd_send[i] =
+                        split * scratch.active_flux[i].max(0.0) / scratch.out_total[i];
                     // 河口终端的正向份额离开计算域，记成汇；其余正向份额送到下游单元流域。
-                    if net.next[i] < 0 {
-                        self.dry_drain[itrc][i] += fwd_send[i];
-                        self.dry_stat[itrc][DRY_STAT_SINK] += fwd_send[i];
+                    if topo.next[i] < 0 {
+                        self.dry_drain[itrc][i] += scratch.fwd_send[i];
+                        self.dry_stat[itrc][DRY_STAT_SINK] += scratch.fwd_send[i];
                     }
                     // 排掉的残水在物理上是从本格正向面出去的，history 的出流项要算上它。
                     // history 累加的是质量（不是通量），所以不再除 dt。
                     if step.active[i] && step.dt[i] > 0.0 {
-                        self.history.out[itrc][i] += fwd_send[i];
+                        self.history.out[itrc][i] += scratch.fwd_send[i];
                     }
                 }
                 // `rev_send` 带的是整份残水，所以关掉逆流时必须保持 0：否则正向份额
                 // （此时等于整份）会在下游的负值面通量上被再送一次。
                 if reverse_allowed {
-                    rev_send[i] = split;
+                    scratch.rev_send[i] = split;
                 }
             }
-            let mut fwd_recv = vec![0.0; n];
-            let mut rev_recv = vec![0.0; n];
-            push_ups(net, &fwd_send, &mut fwd_recv);
-            push_next(net, &rev_send, 0.0, &mut rev_recv);
+            scratch.fwd_recv.fill(0.0);
+            scratch.rev_recv.fill(0.0);
+            topo.push_ups(&scratch.fwd_send, &mut scratch.fwd_recv);
+            topo.push_next(&scratch.rev_send, 0.0, &mut scratch.rev_recv);
             for i in 0..n {
-                if fwd_recv[i] <= TRC_TINY && rev_recv[i] <= TRC_TINY {
+                let fwd_r = scratch.fwd_recv[i];
+                let rev_r = scratch.rev_recv[i];
+                if fwd_r <= TRC_TINY && rev_r <= TRC_TINY {
                     continue;
                 }
-                self.dry_stat[itrc][DRY_STAT_DELIVERED] += fwd_recv[i].max(0.0);
-                let vol_j = volwater[i];
+                self.dry_stat[itrc][DRY_STAT_DELIVERED] += fwd_r.max(0.0);
+                let vol_j = scratch.volwater[i];
                 let dt_j = step.dt[i];
                 // 顺流份额：上游单元流域推过来的和。
-                if fwd_recv[i] > TRC_TINY {
-                    self.mass[itrc][i] += fwd_recv[i];
-                    received_visible[i] += fwd_recv[i];
+                if fwd_r > TRC_TINY {
+                    self.mass[itrc][i] += fwd_r;
+                    scratch.received_visible[i] += fwd_r;
                     self.conc[itrc][i] = if vol_j <= V_DRY_OFF {
                         0.0
                     } else {
@@ -1362,23 +1974,23 @@ impl RiverMaterials {
                     };
                     if vol_j > V_DRY_OFF && dt_j > 0.0 {
                         self.history.storage_mass[itrc][i] =
-                            fwd_recv[i].contract(dt_j, self.history.storage_mass[itrc][i]);
+                            fwd_r.contract(dt_j, self.history.storage_mass[itrc][i]);
                     }
                 }
                 // 逆流份额：接收方按自己那条负值面通量从供体的残水里拉。
                 if reverse_allowed
-                    && rev_recv[i] > TRC_TINY
-                    && active_flux[i] < 0.0
-                    && donor_out[i] > TRC_TINY
+                    && rev_r > TRC_TINY
+                    && scratch.active_flux[i] < 0.0
+                    && scratch.donor_out[i] > TRC_TINY
                 {
-                    let rev_share = rev_recv[i] * active_flux[i].abs() / donor_out[i];
+                    let rev_share = rev_r * scratch.active_flux[i].abs() / scratch.donor_out[i];
                     self.dry_stat[itrc][DRY_STAT_DELIVERED] += rev_share;
                     if step.active[i] && dt_j > 0.0 {
                         // 逆流面在平流账本里是负的（质量进入本格），history 按同一符号记。
                         self.history.out[itrc][i] -= rev_share;
                     }
                     self.mass[itrc][i] += rev_share;
-                    received_visible[i] += rev_share;
+                    scratch.received_visible[i] += rev_share;
                     self.conc[itrc][i] = if vol_j <= V_DRY_OFF {
                         0.0
                     } else {
@@ -1392,18 +2004,17 @@ impl RiverMaterials {
             }
             // 分汊派送（`mt_bif_dry_deliver`）。系数是每条路径上两端的残水份额。
             if let (Some((bif, layers)), Some(down_levee)) = (step.bif, down_levee.as_deref()) {
-                let dry_coeff: Vec<f64> = (0..n)
-                    .map(|i| {
-                        if out_total[i] > TRC_TINY {
-                            dry_split[itrc][i] / out_total[i]
-                        } else {
-                            0.0
-                        }
-                    })
-                    .collect();
-                let delivery = bif.dry_deliver(levee, layers, down_levee, &dry_coeff)?;
                 for i in 0..n {
-                    received_visible[i] += delivery.visible[i];
+                    scratch.dry_coeff[i] = if scratch.out_total[i] > TRC_TINY {
+                        scratch.dry_split[itrc][i] / scratch.out_total[i]
+                    } else {
+                        0.0
+                    };
+                }
+                let delivery =
+                    bif.dry_deliver(levee, layers, down_levee, &scratch.dry_coeff)?;
+                for i in 0..n {
+                    scratch.received_visible[i] += delivery.visible[i];
                     self.mass[itrc][i] += delivery.visible[i];
                     self.levsto[itrc][i] += delivery.protected[i];
                     self.dry_stat[itrc][DRY_STAT_DELIVERED] +=
@@ -1413,7 +2024,7 @@ impl RiverMaterials {
                     if !step.active[i] || step.dt[i] <= 0.0 {
                         continue;
                     }
-                    let vol_j = volwater[i];
+                    let vol_j = scratch.volwater[i];
                     self.history.bifout[itrc][i] += delivery.history[i];
                     self.conc[itrc][i] = if vol_j <= V_DRY_OFF {
                         0.0
@@ -1424,9 +2035,10 @@ impl RiverMaterials {
                         self.history.storage_mass[itrc][i] = delivery.visible[i]
                             .contract(step.dt[i], self.history.storage_mass[itrc][i]);
                     }
-                    let levsto = match (levee, end[i].levsto) {
-                        (Some(levee), Some(levsto)) if levee.has[i] => levsto,
-                        _ => 0.0,
+                    let levsto = if topo.has_levee(levee, i) {
+                        end[i].levsto.unwrap_or(0.0)
+                    } else {
+                        0.0
                     };
                     if levsto > V_DRY_OFF {
                         self.history.levsto_mass[itrc][i] = delivery.protected[i]
@@ -1437,10 +2049,10 @@ impl RiverMaterials {
             // 干接收方没有载体浓度：把已经记账的转移留在 pending 库存里，等下一个活跃子步
             // 再走水面输运，不沿同一条水面通量继续往下游链式送。
             for i in 0..n {
-                if received_visible[i] <= TRC_TINY || volwater[i] > V_DRY_OFF {
+                if scratch.received_visible[i] <= TRC_TINY || scratch.volwater[i] > V_DRY_OFF {
                     continue;
                 }
-                let pending_receipt = received_visible[i].min(self.mass[itrc][i]);
+                let pending_receipt = scratch.received_visible[i].min(self.mass[itrc][i]);
                 self.dry_pending[itrc][i] += pending_receipt;
                 self.mass[itrc][i] -= pending_receipt;
                 self.conc[itrc][i] = 0.0;
@@ -1484,7 +2096,10 @@ impl RiverMaterials {
             },
             levsto: state.levsto.as_ref().map(|levsto| levsto[i]),
         };
-        for itrc in self.transport() {
+        for itrc in 0..self.set.len() {
+            if !self.set.materials[itrc].uses_land_water_transport() {
+                continue;
+            }
             let material = &self.set.materials[itrc];
             let r_init = material.init_water_ratio();
             for i in 0..n {
@@ -1720,89 +2335,122 @@ impl RiverMaterials {
         let idx_dic = cdr.solute_indices[colm_core::cdr::IDX_CDR_DIC];
         let mut summary = colm_core::cdr::RiverStepSummary::default();
 
-        for i in 0..n {
-            let built_resv = reservoir
-                .and_then(|table| table.of_catchment[i].filter(|&r| table.is_built(r, year)));
-            let visible_vol_m3 = match built_resv {
-                Some(r) => state
-                    .volresv
-                    .as_ref()
-                    .and_then(|v| v.get(r).copied())
-                    .filter(|v| v.is_finite() && *v != colm_core::MISSING)
-                    .unwrap_or(state.volwater[i])
-                    .max(0.0),
-                None => state.volwater[i].max(0.0),
-            };
-            let has_levee = levee.is_some_and(|l| l.has[i]) && built_resv.is_none();
-            let protected_vol_m3 = if has_levee {
-                state
-                    .levsto
-                    .as_ref()
-                    .and_then(|v| v.get(i).copied())
-                    .unwrap_or(0.0)
-                    .max(0.0)
-            } else {
-                0.0
-            };
+        let cell_outcomes: Vec<(
+            f64,
+            f64,
+            colm_core::cdr::RiverCellStepResult,
+            colm_core::cdr::RiverAqueousPools,
+            Option<colm_core::cdr::RiverAqueousPools>,
+            f64,
+            f64,
+        )> = (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let built_resv = reservoir
+                    .and_then(|table| table.of_catchment[i].filter(|&r| table.is_built(r, year)));
+                let visible_vol_m3 = match built_resv {
+                    Some(r) => state
+                        .volresv
+                        .as_ref()
+                        .and_then(|v| v.get(r).copied())
+                        .filter(|v| v.is_finite() && *v != colm_core::MISSING)
+                        .unwrap_or(state.volwater[i])
+                        .max(0.0),
+                    None => state.volwater[i].max(0.0),
+                };
+                let has_levee = levee.is_some_and(|l| l.has[i]) && built_resv.is_none();
+                let protected_vol_m3 = if has_levee {
+                    state
+                        .levsto
+                        .as_ref()
+                        .and_then(|v| v.get(i).copied())
+                        .unwrap_or(0.0)
+                        .max(0.0)
+                } else {
+                    0.0
+                };
 
-            let depth_m = net.curves[i].depth(visible_vol_m3).max(0.0);
-            let surface_area_m2 =
-                net.rivare[i].max(1.0) + net.curves[i].floodarea(depth_m).max(0.0);
-            let slope = if net.next[i] >= 0
-                && net.bedelv_next[i].is_finite()
-                && net.bedelv_next[i] != colm_core::MISSING
-                && net.rivlen[i] > 0.0
-            {
-                ((net.rivelv[i] - net.bedelv_next[i]) / net.rivlen[i]).max(1.0e-5)
-            } else {
-                1.0e-4
-            };
-            let velocity_m_s = state.veloc[i].abs();
-            let air_t_k = cdr.air_temp_k.get(i).copied().unwrap_or(288.15);
-            let temp_k = colm_core::cdr::river_temp_k_from_air_k(air_t_k);
+                let depth_m = net.curves[i].depth(visible_vol_m3).max(0.0);
+                let surface_area_m2 =
+                    net.rivare[i].max(1.0) + net.curves[i].floodarea(depth_m).max(0.0);
+                let slope = if net.next[i] >= 0
+                    && net.bedelv_next[i].is_finite()
+                    && net.bedelv_next[i] != colm_core::MISSING
+                    && net.rivlen[i] > 0.0
+                {
+                    ((net.rivelv[i] - net.bedelv_next[i]) / net.rivlen[i]).max(1.0e-5)
+                } else {
+                    1.0e-4
+                };
+                let velocity_m_s = state.veloc[i].abs();
+                let air_t_k = cdr.air_temp_k.get(i).copied().unwrap_or(288.15);
+                let temp_k = colm_core::cdr::river_temp_k_from_air_k(air_t_k);
 
-            let mut forcing = colm_core::cdr::RiverCellForcing::from_config_defaults(&cdr.config);
-            if let Some(bg) = cdr.cell_background.as_ref().and_then(|v| v.get(i)) {
-                forcing.bg_alk_mol_l = bg.alk_mol_l;
-                forcing.bg_dic_mol_l = bg.dic_mol_l;
-                forcing.bg_ca_mol_l = bg.ca_mol_l;
-                forcing.bg_mg_mol_l = bg.mg_mol_l;
-            }
-            forcing.visible_vol_m3 = visible_vol_m3;
-            forcing.protected_vol_m3 = protected_vol_m3;
-            forcing.depth_m = depth_m;
-            forcing.surface_area_m2 = surface_area_m2;
-            forcing.velocity_m_s = velocity_m_s;
-            forcing.slope = slope;
-            forcing.temp_k = temp_k;
-            forcing.atm_pco2_atm = cdr.atm_pco2_atm;
+                let mut forcing = colm_core::cdr::RiverCellForcing::from_config_defaults(&cdr.config);
+                if let Some(bg) = cdr.cell_background.as_ref().and_then(|v| v.get(i)) {
+                    forcing.bg_alk_mol_l = bg.alk_mol_l;
+                    forcing.bg_dic_mol_l = bg.dic_mol_l;
+                    forcing.bg_ca_mol_l = bg.ca_mol_l;
+                    forcing.bg_mg_mol_l = bg.mg_mol_l;
+                }
+                forcing.visible_vol_m3 = visible_vol_m3;
+                forcing.protected_vol_m3 = protected_vol_m3;
+                forcing.depth_m = depth_m;
+                forcing.surface_area_m2 = surface_area_m2;
+                forcing.velocity_m_s = velocity_m_s;
+                forcing.slope = slope;
+                forcing.temp_k = temp_k;
+                forcing.atm_pco2_atm = cdr.atm_pco2_atm;
 
-            let mut vis_arr = [0.0_f64; 6];
-            for (k, &itrc) in cdr.solute_indices.iter().enumerate() {
-                vis_arr[k] = self.mass[itrc][i].max(0.0) * KMOL_TO_MOL;
-            }
-            let mut vis_pools = colm_core::cdr::RiverAqueousPools::from_array(vis_arr);
-            let vis_ca_before = vis_pools.ca_mol;
-            let vis_dic_before = vis_pools.dic_mol;
+                let mut vis_arr = [0.0_f64; 6];
+                for (k, &itrc) in cdr.solute_indices.iter().enumerate() {
+                    vis_arr[k] = self.mass[itrc][i].max(0.0) * KMOL_TO_MOL;
+                }
+                let mut vis_pools = colm_core::cdr::RiverAqueousPools::from_array(vis_arr);
+                let mut d_ca_before = vis_pools.ca_mol;
+                let mut d_dic_before = vis_pools.dic_mol;
 
-            let mut prot_storage =
-                (protected_vol_m3 > colm_core::cdr::RIVER_V_DRY_OFF_M3).then(|| {
-                    let mut p_arr = [0.0_f64; 6];
-                    for (k, &itrc) in cdr.solute_indices.iter().enumerate() {
-                        p_arr[k] = self.levsto[itrc][i].max(0.0) * KMOL_TO_MOL;
-                    }
-                    colm_core::cdr::RiverAqueousPools::from_array(p_arr)
-                });
-            let prot_ca_before = prot_storage.map_or(0.0, |p| p.ca_mol);
-            let prot_dic_before = prot_storage.map_or(0.0, |p| p.dic_mol);
+                let mut prot_storage =
+                    (protected_vol_m3 > colm_core::cdr::RIVER_V_DRY_OFF_M3).then(|| {
+                        let mut p_arr = [0.0_f64; 6];
+                        for (k, &itrc) in cdr.solute_indices.iter().enumerate() {
+                            p_arr[k] = self.levsto[itrc][i].max(0.0) * KMOL_TO_MOL;
+                        }
+                        colm_core::cdr::RiverAqueousPools::from_array(p_arr)
+                    });
+                if let Some(prot) = prot_storage.as_ref() {
+                    d_ca_before += prot.ca_mol;
+                    d_dic_before += prot.dic_mol;
+                }
 
-            let res = colm_core::cdr::river_cell_step(
-                &cdr.config,
-                &forcing,
-                dt_s,
-                &mut vis_pools,
-                prot_storage.as_mut(),
-            );
+                let res = colm_core::cdr::river_cell_step(
+                    &cdr.config,
+                    &forcing,
+                    dt_s,
+                    &mut vis_pools,
+                    prot_storage.as_mut(),
+                );
+                let mut d_ca_mol = vis_pools.ca_mol - d_ca_before;
+                let mut d_dic_mol = vis_pools.dic_mol - d_dic_before;
+                if let Some(prot) = prot_storage.as_ref() {
+                    d_ca_mol += prot.ca_mol;
+                    d_dic_mol += prot.dic_mol;
+                }
+                (
+                    visible_vol_m3,
+                    d_ca_mol,
+                    res,
+                    vis_pools,
+                    prot_storage,
+                    d_dic_mol,
+                    0.0_f64,
+                )
+            })
+            .collect();
+
+        for (i, (visible_vol_m3, d_ca_mol, res, vis_pools, prot_storage, d_dic_mol, _)) in
+            cell_outcomes.into_iter().enumerate()
+        {
             colm_core::cdr::accumulate_cell_cdr_state(
                 &mut cdr.state,
                 &mut summary,
@@ -1822,15 +2470,11 @@ impl RiverMaterials {
                     0.0
                 };
             }
-            let mut d_ca_mol = vis_pools.ca_mol - vis_ca_before;
-            let mut d_dic_mol = vis_pools.dic_mol - vis_dic_before;
             if let Some(prot) = prot_storage {
                 let p_after = prot.to_array();
                 for (k, &itrc) in cdr.solute_indices.iter().enumerate() {
                     self.levsto[itrc][i] = p_after[k].max(0.0) * MOL_TO_KMOL;
                 }
-                d_ca_mol += prot.ca_mol - prot_ca_before;
-                d_dic_mol += prot.dic_mol - prot_dic_before;
             }
             self.reactive_source[idx_ca][i] += d_ca_mol * MOL_TO_KMOL;
             self.reactive_source[idx_dic][i] += d_dic_mol * MOL_TO_KMOL;

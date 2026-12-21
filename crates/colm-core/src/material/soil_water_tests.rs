@@ -486,6 +486,7 @@ fn nonvolatile_solute_stays_behind_when_water_evaporates() {
     scen.qinfl = -1.0e-4;
     scen.wa = scen.wa_bef;
     scen.wice = scen.wice_bef;
+    scen.wice = scen.wice_bef;
     scen.wice[s(1)] = 0.0;
     scen.wliq = scen.shadow(0.0);
     scen.wliq[s(1)] += scen.qinfl * DT;
@@ -508,10 +509,10 @@ fn nonvolatile_solute_stays_behind_when_water_evaporates() {
         "a nonvolatile solute was evaporated"
     );
     assert!(after.acc[0].water_evap_gross > 0.0);
-    // 第 1 层的溶质原地浓缩；冰相整体升华时溶质留在冰里。
-    assert_eq!(p1.wliq_soisno[s(1)], p0.wliq_soisno[s(1)]);
+    // 第 1 层的溶质原地浓缩；冰相整体升华耗尽后（N04），原滞留冰相的溶质并入液相。
+    assert_eq!(p1.wliq_soisno[s(1)], p0.wliq_soisno[s(1)] + p0.wice_soisno[s(1)]);
     assert!(p1.wliq_soisno[s(1)] / scen.wliq[s(1)] > 2.0);
-    assert_eq!(p1.wice_soisno[s(1)], p0.wice_soisno[s(1)]);
+    assert_eq!(p1.wice_soisno[s(1)], 0.0);
     assert_closed(&before, &after, 0, false);
 }
 
@@ -970,4 +971,159 @@ fn nonvolatile_solute_leaves_an_exhausted_ice_carrier() {
         "solute moved into a missing liquid carrier"
     );
     assert_closed(&before_c, &after_c, 0, false);
+}
+
+#[test]
+fn matched_layer_residual_transfers_solute_when_reconcile_skips_tiny_negative_shadow() {
+    let set = MaterialSet {
+        materials: vec![descriptor("Cl", MaterialFamily::Solute)],
+    };
+    let s = soisno_slot;
+    let mut scen = Scenario::bare_soil();
+    scen.pg_rain = 0.0;
+    scen.irrig = 0.0;
+    scen.rsur = 0.0;
+    scen.rsub = 0.0;
+    scen.qseva = 0.0;
+    scen.qsdew = 0.0;
+    scen.qsubl = 0.0;
+    scen.qfros = 0.0;
+    scen.qinfl = 8.622396e-5;
+    scen.wdsrf_bef = 0.1984301;
+    scen.wdsrf = scen.wdsrf_bef - scen.qinfl * DT;
+    scen.etroot_aquifer = 0.0;
+    scen.etroot_actual = [
+        0.003172283938042571,
+        0.003947989816890198,
+        0.003739485330503292,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ];
+    scen.wa = scen.wa_bef;
+    scen.wice = scen.wice_bef;
+    scen.wliq_bef[s(1)] = 4.258836;
+    scen.wliq_bef[s(2)] = 4.885661;
+    scen.wliq_bef[s(3)] = 6.513376;
+    scen.qlayer = [0.0; SOIL_LAYERS + 1];
+    scen.qlayer[2] = -0.0004637917996488186;
+    // Arrange layer 2's water_shadow to land at ~ -1e-15 (negative roundoff) so
+    // reconcile_internal_soil_flow skips block 1..=3.
+    scen.qlayer[1] = -((scen.wliq_bef[s(2)] - scen.etroot_actual[1] - scen.qlayer[2] * DT)
+        + 1.0e-15)
+        / DT;
+    let sh = scen.shadow(0.0);
+    assert!(
+        sh[s(2)] < 0.0 && sh[s(2)] > -1.0e-12,
+        "unexpected layer 2 shadow: {:e}",
+        sh[s(2)]
+    );
+    scen.wliq = sh;
+    scen.wliq[s(1)] = 4.349219;
+    scen.wliq[s(2)] = 4.926342;
+    scen.wliq[s(3)] = (sh[s(1)] + sh[s(2)] + sh[s(3)]) - scen.wliq[s(1)] - scen.wliq[s(2)];
+
+    let ratios = [0.05];
+    let mut state = scen.state(&set, &ratios);
+    let before = state.clone();
+    let permeable = [
+        true, true, true, false, false, true, true, true, true, true,
+    ];
+    let mut input = scen.input(&ratios);
+    input.permeable_soil = Some(&permeable);
+
+    material_soil_water(
+        &set,
+        &mut state,
+        MaterialPhysics::default(),
+        &no_diffusion(),
+        &input,
+    )
+    .unwrap();
+
+    assert!(
+        state.step[0].numerical_residual_step.abs() <= 1.0e-12,
+        "unexpected numerical residual: {:e}",
+        state.step[0].numerical_residual_step
+    );
+    assert_closed(&before, &state, 0, false);
+    assert!(
+        state.pools[0].wliq_soisno[s(2)] > 0.1,
+        "layer 2 did not receive solute: {}",
+        state.pools[0].wliq_soisno[s(2)]
+    );
+    assert!(
+        state.pools[0].wliq_soisno[s(3)] > ratios[0] * sh[s(3)],
+        "layer 3 did not receive proportional solute"
+    );
+}
+
+#[test]
+fn nonvolatile_solute_leaves_exhausted_ice_carrier_in_standard_soil() {
+    let set = MaterialSet {
+        materials: vec![descriptor("Cl", MaterialFamily::Solute)],
+    };
+    let s = soisno_slot;
+    let ratios = [0.3];
+
+    let mut host_wliq = [0.0; SOISNO_LAYERS];
+    let mut host_wice = [0.0; SOISNO_LAYERS];
+    for j in 1..=NL {
+        host_wliq[s(j)] = 20.0 + 3.0 * f64::from(j);
+    }
+    host_wice[s(1)] = 2.0;
+    // Layer 2: zero host ice with positive liquid water -> stranded ice solute moves to liquid.
+    host_wice[s(2)] = 0.0;
+    // Layer 5: zero host ice and zero host liquid -> stranded ice solute moves to solid.
+    host_wliq[s(5)] = 0.0;
+    host_wice[s(5)] = 0.0;
+
+    let mut scen = Scenario::bare_soil();
+    scen.qlayer = [0.0; SOIL_LAYERS + 1];
+    scen.etroot_actual = [0.0; SOIL_LAYERS];
+    scen.etroot_aquifer = 0.0;
+    scen.qinfl = 0.0;
+    scen.qseva = 0.0;
+    scen.qsdew = 0.0;
+    scen.qsubl = 0.0;
+    scen.qfros = 0.0;
+    scen.pg_rain = 0.0;
+    scen.irrig = 0.0;
+    scen.rsur = 0.0;
+    scen.rsub = 0.0;
+    scen.wa = scen.wa_bef;
+    scen.wdsrf_bef = 0.0;
+    scen.wdsrf = 0.0;
+    scen.wliq_bef = host_wliq;
+    scen.wliq = host_wliq;
+    scen.wice_bef = host_wice;
+    scen.wice = host_wice;
+
+    let mut state = scen.state(&set, &ratios);
+    state.pools[0].wice_soisno[s(2)] = 0.3;
+    state.pools[0].wice_soisno[s(5)] = 0.25;
+    let before = state.clone();
+
+    material_soil_water(
+        &set,
+        &mut state,
+        MaterialPhysics::default(),
+        &no_diffusion(),
+        &scen.input(&ratios),
+    )
+    .unwrap();
+
+    let p = &state.pools[0];
+    assert_eq!(p.wice_soisno[s(2)], 0.0);
+    assert!((p.wliq_soisno[s(2)] - before.pools[0].wliq_soisno[s(2)] - 0.3).abs() < 1.0e-12);
+    assert_eq!(p.solid_soisno[s(2)], 0.0);
+    assert_eq!(p.wice_soisno[s(5)], 0.0);
+    assert!((p.solid_soisno[s(5)] - before.pools[0].solid_soisno[s(5)] - 0.25).abs() < 1.0e-12);
+    assert_eq!(p.wliq_soisno[s(5)], 0.0);
+    assert_eq!(state.step[0].numerical_residual_step, 0.0);
+    assert_closed(&before, &state, 0, false);
 }

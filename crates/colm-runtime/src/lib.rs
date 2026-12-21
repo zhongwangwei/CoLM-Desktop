@@ -1126,35 +1126,6 @@ fn push_patch_history(
     }
 }
 
-/// [`push_patch_history`] 的任务版：只生成本 patch 的累加闭包（会话标志照常设好），由
-/// [`crate::history::HistorySession::push_jobs`] 与同一步的其余 patch 一起并行执行。
-fn patch_history_job<'a>(
-    session: &mut crate::history::HistorySession,
-    template: &'a StandardLctRestartTemplate,
-    state: &'a StandardLctSnowSoilState,
-    output: &'a PatchOutput,
-    reference: crate::history::HistoryReferenceState,
-) -> Result<crate::history::HistoryJob<'a>> {
-    match output {
-        PatchOutput::Soil(output) => session.push_lct_snow_job(template, state, output, reference),
-        PatchOutput::DryLakeSubstep {
-            output,
-            initial_total_water_mm,
-            time_step_seconds,
-        } => {
-            let mut reference = reference;
-            reference.initial_total_water_mm = *initial_total_water_mm;
-            reference.time_step_seconds = *time_step_seconds;
-            session.push_lct_snow_job(template, state, output, reference)
-        }
-        PatchOutput::Glacier(output) => {
-            session.push_glacier_job(template, state, output, reference)
-        }
-        PatchOutput::Lake(output) => session.push_lake_job(template, state, output, reference),
-        PatchOutput::Urban(output) => session.push_urban_job(template, state, output, reference),
-    }
-}
-
 /// `totwb`：上游在 `snl` 重算之后、任何物理步之前取步首总蓄量（`CoLMMAIN.F90:831`），
 /// `xerr` 要靠它和步末的 `endwb` 相减。
 fn initial_total_water_mm(
@@ -1178,6 +1149,65 @@ fn initial_total_water_mm(
     total
 }
 
+#[derive(Default)]
+pub(crate) struct PatchSubTimers {
+    lct_soil_ns: std::sync::atomic::AtomicU64,
+    mat_end_ns: std::sync::atomic::AtomicU64,
+    optics_ns: std::sync::atomic::AtomicU64,
+    bgc_ns: std::sync::atomic::AtomicU64,
+    cdr_ns: std::sync::atomic::AtomicU64,
+}
+
+impl PatchSubTimers {
+    pub(crate) fn reset(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.lct_soil_ns.store(0, Relaxed);
+        self.mat_end_ns.store(0, Relaxed);
+        self.optics_ns.store(0, Relaxed);
+        self.bgc_ns.store(0, Relaxed);
+        self.cdr_ns.store(0, Relaxed);
+    }
+
+    pub(crate) fn flush_local(&self, local: &[u64; 5]) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if local[0] != 0 {
+            self.lct_soil_ns.fetch_add(local[0], Relaxed);
+        }
+        if local[1] != 0 {
+            self.mat_end_ns.fetch_add(local[1], Relaxed);
+        }
+        if local[2] != 0 {
+            self.optics_ns.fetch_add(local[2], Relaxed);
+        }
+        if local[3] != 0 {
+            self.bgc_ns.fetch_add(local[3], Relaxed);
+        }
+        if local[4] != 0 {
+            self.cdr_ns.fetch_add(local[4], Relaxed);
+        }
+    }
+
+    pub(crate) fn totals_secs(&self) -> [f64; 5] {
+        use std::sync::atomic::Ordering::Relaxed;
+        let to_s = |v: &std::sync::atomic::AtomicU64| v.load(Relaxed) as f64 * 1.0e-9;
+        [
+            to_s(&self.lct_soil_ns),
+            to_s(&self.mat_end_ns),
+            to_s(&self.optics_ns),
+            to_s(&self.bgc_ns),
+            to_s(&self.cdr_ns),
+        ]
+    }
+}
+
+pub(crate) static PATCH_SUB_TIMERS: PatchSubTimers = PatchSubTimers {
+    lct_soil_ns: std::sync::atomic::AtomicU64::new(0),
+    mat_end_ns: std::sync::atomic::AtomicU64::new(0),
+    optics_ns: std::sync::atomic::AtomicU64::new(0),
+    bgc_ns: std::sync::atomic::AtomicU64::new(0),
+    cdr_ns: std::sync::atomic::AtomicU64::new(0),
+};
+
 fn advance_patch(
     step: PointRuntimeStep,
     template: &StandardLctRestartTemplate,
@@ -1185,6 +1215,18 @@ fn advance_patch(
     state: &mut StandardLctSnowSoilState,
     // 优化器在场时本 patch 的 `scale_baseflow(ipatch)`。
     baseflow_scale: Option<f64>,
+) -> Result<PatchOutput> {
+    advance_patch_timed(step, template, binding, state, baseflow_scale, None)
+}
+
+pub(crate) fn advance_patch_timed(
+    step: PointRuntimeStep,
+    template: &StandardLctRestartTemplate,
+    binding: &StandardLctStepBinding<'_>,
+    state: &mut StandardLctSnowSoilState,
+    // 优化器在场时本 patch 的 `scale_baseflow(ipatch)`。
+    baseflow_scale: Option<f64>,
+    mut sub_ns: Option<&mut [u64; 5]>,
 ) -> Result<PatchOutput> {
     // `scvold`：上游在 `newsnow` **之前**把 `scv` 抄一份（`CoLMMAIN.F90:814`）。
     let previous_snow_water_equivalent_mm = state.snow.water_equivalent_kg_m2;
@@ -1516,7 +1558,14 @@ fn advance_patch(
         }
         return Ok(PatchOutput::Lake(Box::new(output)));
     }
+    let t0 = sub_ns.is_some().then(std::time::Instant::now);
     let output = colm_core::standard_lct_snow_soil_step(input, state)?;
+    let t1 = t0.map(|start| {
+        if let Some(acc) = sub_ns.as_deref_mut() {
+            acc[0] += start.elapsed().as_nanos() as u64;
+        }
+        std::time::Instant::now()
+    });
     if let (Some((material, _)), Some(total)) = (&template.material, material_initial_total) {
         crate::material::end_of_step(
             material,
@@ -1529,6 +1578,12 @@ fn advance_patch(
             total,
         )?;
     }
+    let t2 = t1.map(|start| {
+        if let Some(acc) = sub_ns.as_deref_mut() {
+            acc[1] += start.elapsed().as_nanos() as u64;
+        }
+        std::time::Instant::now()
+    });
     // 顺序不能反：上游 `hist_out`（`CoLM.F90:537`）在 `CoLMDRIVER`（`:512`）
     // **之后**跑，而末尾那一节在 `CoLMDRIVER` 里面。所以 history 记下的
     // `fsno`/`lai`/`sai` 是**下一步**的值，不是这一步用掉的那一组。
@@ -1539,6 +1594,12 @@ fn advance_patch(
         &output,
     );
     template.prepare_surface_optics(state, optics)?;
+    let t3 = t2.map(|start| {
+        if let Some(acc) = sub_ns.as_deref_mut() {
+            acc[2] += start.elapsed().as_nanos() as u64;
+        }
+        std::time::Instant::now()
+    });
     // `CoLMDRIVER.F90:238-244`：土壤 patch 在 `CoLMMAIN`（含末尾的光学准备）之后跑 `bgc_driver`。
     if let Some(bgc) = &template.bgc {
         let cdr_rt = template.cdr.as_ref().map(|(rt, _)| rt.as_ref());
@@ -1566,6 +1627,12 @@ fn advance_patch(
             )?;
         }
     }
+    let t4 = t3.map(|start| {
+        if let Some(acc) = sub_ns.as_deref_mut() {
+            acc[3] += start.elapsed().as_nanos() as u64;
+        }
+        std::time::Instant::now()
+    });
     if let Some((cdr_runtime, _)) = &template.cdr {
         let atm_pco2_atm = binding
             .partial_pressures_pa
@@ -1573,6 +1640,9 @@ fn advance_patch(
             .unwrap_or(binding.co2_volume_fraction)
             .max(1.0e-5);
         crate::cdr::step_patch_cdr(cdr_runtime, template, state, idate, deltim, atm_pco2_atm)?;
+    }
+    if let (Some(start), Some(acc)) = (t4, sub_ns.as_deref_mut()) {
+        acc[4] += start.elapsed().as_nanos() as u64;
     }
     Ok(PatchOutput::Soil(Box::new(output)))
 }

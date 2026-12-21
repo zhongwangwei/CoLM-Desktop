@@ -424,3 +424,64 @@ fn bgc_nitrogen_leaching_masses_are_booked_into_the_runoff_accumulators() {
     close(state.acc[0].bgc_leach, 6.0e-5);
     close(state.step[0].rnof_step, 6.0e-5);
 }
+
+#[test]
+fn report_step_spmd_merges_trackers_and_propagates_abort() {
+    let dir = temp_dir("spmd-report");
+    let param = dir.join("sol.nml");
+    std::fs::write(
+        &param,
+        "&nl_colm_solute_parameter\n   DEF_SOLUTE%init_conc = 1.0\n/\n",
+    )
+    .unwrap();
+    let doc = colm_namelist::parse(&format!(
+        "&nl_colm\n  DEF_USE_MATERIAL = .true.\n  DEF_USE_SOLUTE = .true.\n  DEF_SOLUTE_NAMES = 'sol'\n  DEF_SOLUTE_PARAM_FILES = '{}'\n  DEF_MT_BALANCE_ABORT_NBAD = 2\n/\n",
+        param.display()
+    ))
+    .unwrap();
+    let rt0 = MaterialRuntime::from_document(&doc).unwrap().unwrap();
+    let rt1 = MaterialRuntime::from_document(&doc).unwrap().unwrap();
+    rt0.tracker.lock().unwrap().balance_nbad = 1;
+    rt0.tracker.lock().unwrap().balance_worst_err = -1.0e-5;
+    rt0.tracker.lock().unwrap().balance_worst_ipatch = 2;
+    rt1.tracker.lock().unwrap().balance_nbad = 1; // total = 2 <= abort_nbad(2) -> Ok
+    rt1.tracker.lock().unwrap().balance_worst_err = 3.0e-5;
+    rt1.tracker.lock().unwrap().balance_worst_ipatch = 5;
+
+    let rendezvous = dir.join("endpoint");
+    let worker = {
+        let rendezvous = rendezvous.clone();
+        std::thread::spawn(move || {
+            let info = colm_spmd::RankInfo::new(1, 2).unwrap();
+            let comms = colm_spmd::Comms::open_with_timeout(
+                &rendezvous,
+                info,
+                None,
+                std::time::Duration::from_secs(10),
+            )
+            .unwrap();
+            let mut ex = crate::spatial::exchange::PatchExchange::new(comms, 2, 2, 4).unwrap();
+            report_step_spmd(&rt1, &mut ex).unwrap();
+            assert!(rt1.tracker.lock().unwrap().is_clean());
+            rt1.tracker.lock().unwrap().balance_nbad = 2; // with rank 0's 1 -> 3 > 2 -> Err
+            report_step_spmd(&rt1, &mut ex)
+        })
+    };
+
+    let info0 = colm_spmd::RankInfo::new(0, 2).unwrap();
+    let comms0 = colm_spmd::Comms::open_with_timeout(
+        &rendezvous,
+        info0,
+        Some("127.0.0.1"),
+        std::time::Duration::from_secs(10),
+    )
+    .unwrap();
+    let mut ex0 = crate::spatial::exchange::PatchExchange::new(comms0, 0, 2, 4).unwrap();
+    report_step_spmd(&rt0, &mut ex0).unwrap();
+    assert!(rt0.tracker.lock().unwrap().is_clean());
+    rt0.tracker.lock().unwrap().balance_nbad = 1;
+    let r0 = report_step_spmd(&rt0, &mut ex0);
+    let r1 = worker.join().unwrap();
+    assert!(r0.is_err() && r1.is_err(), "both ranks must abort: {r0:?} {r1:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

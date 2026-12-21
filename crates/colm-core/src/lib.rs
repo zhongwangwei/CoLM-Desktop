@@ -213,8 +213,10 @@ pub const MISSING: f64 = -1.0e36;
 /// 各模块的输入校验放行这个量级，真正的亏缺仍然拦下。
 ///
 /// 全球 0.1° V3 在 2003-01-07 的 patch 201963 上出现 -1.004e-12 kg m-2（wice 5.33），
-/// 比 1e-12 只多 0.4%，但足以让整步失败；上游不检查也不夹这个量级，因此放行到 1 ng m-2。
-pub(crate) const SOIL_WATER_ROUNDOFF_KG_M2: f64 = 1.0e-9;
+/// 中国 0.1° 在 2016-01-30-21600 的 patch 99511 上出现 -1.0004925e-9 kg m-2（wice 5.20，
+/// 由 VSF 显式步 -1.0e-9 限幅后再经回算浮点舍入产生）。上游不检查也不夹这个量级，
+/// 而 VSF 显式步限幅仍保持在更严的 1.0e-9，因此下游放行容差设到 1.0e-6 kg m-2。
+pub(crate) const SOIL_WATER_ROUNDOFF_KG_M2: f64 = 1.0e-6;
 
 pub use albedo::{land_cover_soil_reflectance, LandCoverScheme, SoilReflectance};
 pub use atmosphere::{

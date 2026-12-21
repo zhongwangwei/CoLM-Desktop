@@ -355,3 +355,127 @@ fn report_lines_and_abort_thresholds() {
     let mut tracker = BalanceTracker::default();
     assert_eq!(tracker.report(0, 0, 0), BalanceReport::default());
 }
+
+#[test]
+fn tracker_is_clean_and_merge_matches_worst_and_counts() {
+    let clean = BalanceTracker::default();
+    assert!(clean.is_clean());
+
+    let mut dst = BalanceTracker::default();
+    dst.merge(&clean);
+    assert!(dst.is_clean());
+
+    let mut a = BalanceTracker {
+        balance_nbad: 2,
+        balance_worst_err: -1.5e-5,
+        balance_worst_ipatch: 10,
+        balance_worst_itrc: 2,
+        balance_worst_ptype: 0,
+        signature_nbad: 1,
+        signature_worst_abs: 2.0e-6,
+        signature_worst_ipatch: 10,
+        signature_worst_itrc: 1,
+        resid_nbad: 3,
+        resid_worst_abs: 4.0e-8,
+        resid_hard_nbad: 1,
+        resid_hard_worst_abs: 1.0e-4,
+        resid_hard_worst_ipatch: 10,
+        resid_hard_worst_itrc: 3,
+        ..BalanceTracker::default()
+    };
+    a.balance_worst_diag[0] = -1.5e-5;
+    a.balance_worst_fcomp[4] = 0.25;
+
+    let mut b = BalanceTracker {
+        balance_nbad: 1,
+        balance_worst_err: 3.0e-5,
+        balance_worst_ipatch: 20,
+        balance_worst_itrc: 1,
+        balance_worst_ptype: 3,
+        signature_nbad: 2,
+        signature_worst_abs: 2.0e-6, // equal worst: smaller ipatch (5 < 10) should win
+        signature_worst_ipatch: 5,
+        signature_worst_itrc: 4,
+        resid_nbad: 4,
+        resid_worst_abs: 9.0e-8,
+        resid_hard_nbad: 2,
+        resid_hard_worst_abs: 5.0e-5,
+        resid_hard_worst_ipatch: 3,
+        resid_hard_worst_itrc: 1,
+        ..BalanceTracker::default()
+    };
+    b.balance_worst_diag[0] = 3.0e-5;
+    b.balance_worst_fcomp[4] = 0.75;
+
+    assert!(!a.is_clean());
+    dst.merge(&a);
+    dst.merge(&b);
+    assert_eq!(dst.balance_nbad, 3);
+    assert_eq!(dst.balance_worst_err, 3.0e-5);
+    assert_eq!(dst.balance_worst_ipatch, 20);
+    assert_eq!(dst.balance_worst_fcomp[4], 0.75);
+    assert_eq!(dst.signature_nbad, 3);
+    assert_eq!(dst.signature_worst_ipatch, 5);
+    assert_eq!(dst.resid_nbad, 7);
+    assert_eq!(dst.resid_worst_abs, 9.0e-8);
+    assert_eq!(dst.resid_hard_nbad, 3);
+    assert_eq!(dst.resid_hard_worst_abs, 1.0e-4);
+    assert_eq!(dst.resid_hard_worst_ipatch, 10);
+
+    let r1 = dst.report(4, 10, 10);
+    let mut rev = BalanceTracker::default();
+    rev.merge(&b);
+    rev.merge(&a);
+    let r2 = rev.report(4, 10, 10);
+    assert_eq!(r1, r2);
+}
+
+#[test]
+fn encode_decode_roundtrip_clean_and_populated() {
+    let clean = BalanceTracker::default();
+    let clean_bytes = clean.encode();
+    assert_eq!(clean_bytes, vec![0u8]);
+    assert_eq!(BalanceTracker::decode(&clean_bytes).unwrap(), clean);
+
+    let mut dirty = BalanceTracker {
+        balance_worst_err: -1.25e-5,
+        balance_worst_ipatch: 1234,
+        balance_worst_itrc: 3,
+        balance_worst_ptype: 0,
+        balance_nbad: 7,
+        signature_worst_abs: 4.5e-6,
+        signature_worst_tol: 1.0e-9,
+        signature_worst_terms: [1.0, -2.0, 3.0],
+        signature_worst_ipatch: 56,
+        signature_worst_itrc: 2,
+        signature_worst_ptype: 1,
+        signature_nbad: 4,
+        resid_worst_abs: 7.5e-8,
+        resid_hard_worst_abs: 2.5e-4,
+        resid_hard_worst_tol: 5.0e-5,
+        resid_hard_worst_ipatch: 78,
+        resid_hard_worst_itrc: 5,
+        resid_hard_worst_ptype: 2,
+        resid_nbad: 9,
+        resid_hard_nbad: 2,
+        ..BalanceTracker::default()
+    };
+    for (i, v) in dirty.balance_worst_diag.iter_mut().enumerate() {
+        *v = (i as f64) * 0.1 - 0.5;
+    }
+    for (i, v) in dirty.balance_worst_sbeg.iter_mut().enumerate() {
+        *v = (i as f64) * 1.1;
+    }
+    for (i, v) in dirty.balance_worst_send.iter_mut().enumerate() {
+        *v = (i as f64) * 1.2;
+    }
+    for (i, v) in dirty.balance_worst_sds.iter_mut().enumerate() {
+        *v = (i as f64) * 0.3 - 0.1;
+    }
+    for (i, v) in dirty.balance_worst_fcomp.iter_mut().enumerate() {
+        *v = (i as f64) * -0.4;
+    }
+    let bytes = dirty.encode();
+    let decoded = BalanceTracker::decode(&bytes).unwrap();
+    assert_eq!(decoded, dirty);
+}

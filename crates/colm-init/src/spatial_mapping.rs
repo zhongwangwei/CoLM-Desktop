@@ -49,96 +49,123 @@ impl AreaWeightedMapping {
             cells.len() == shared_fraction.len(),
             "the mapping needs one shared fraction per pixel set"
         );
-        let ys = pixel
-            .lat_s
-            .iter()
-            .map(|&lat| find_nearest_south(lat, &grid.lat_s))
-            .collect::<Vec<_>>();
-        let yn = pixel
-            .lat_n
-            .iter()
-            .map(|&lat| find_nearest_north(lat, &grid.lat_n))
-            .collect::<Vec<_>>();
-        let xw = pixel
-            .lon_w
-            .iter()
-            .map(|&lon| find_nearest_west(lon, &grid.lon_w))
-            .collect::<Vec<_>>();
-        let xe = pixel
-            .lon_e
-            .iter()
-            .map(|&lon| find_nearest_east(lon, &grid.lon_e))
-            .collect::<Vec<_>>();
         let nlon = grid.nlon();
-        // 全球 0.1° 有约 5.7M patch；每 patch 的 raw 像素可能有几百个。串行 build 会
-        // 在启动阶段做十亿级面积计算（实测 V3 启动 >30 min 仍无第一步），按 patch 并行。
-        use rayon::prelude::*;
-        let parts: Vec<Vec<MappingPart>> = cells
-            .par_iter()
-            .zip(shared_fraction.par_iter())
-            .map(|(set_cells, &shared)| -> Result<Vec<MappingPart>> {
-                let mut list: Vec<MappingPart> = Vec::new();
-                for &(px, py) in set_cells {
-                    ensure!(
-                        px >= 1
-                            && py >= 1
-                            && (px as usize) <= pixel.lon_w.len()
-                            && (py as usize) <= pixel.lat_s.len(),
-                        "mesh pixel ({px}, {py}) is outside the pixel axes"
-                    );
-                    let ilon = (px - 1) as usize;
-                    let ilat = (py - 1) as usize;
-                    // `DO iy = ys(ilat), yn(ilat), fgrid%yinc`
-                    let mut iy = ys[ilat] as i64;
-                    let last = yn[ilat] as i64;
-                    let step = i64::from(grid.yinc);
-                    while (step > 0 && iy <= last) || (step < 0 && iy >= last) {
-                        let y = iy as usize;
-                        iy += step;
-                        let lat_s = grid.lat_s[y].max(pixel.lat_s[ilat]);
-                        let lat_n = grid.lat_n[y].min(pixel.lat_n[ilat]);
-                        if (lat_n - lat_s) < 1.0e-6 {
-                            continue;
+        let map_pixel_set = |set_cells: &[(i32, i32)],
+                             shared: f64,
+                             bounds: &dyn Fn(usize, usize) -> (usize, usize, usize, usize)|
+         -> Result<Vec<MappingPart>> {
+            let mut list: Vec<MappingPart> = Vec::new();
+            for &(px, py) in set_cells {
+                ensure!(
+                    px >= 1
+                        && py >= 1
+                        && (px as usize) <= pixel.lon_w.len()
+                        && (py as usize) <= pixel.lat_s.len(),
+                    "mesh pixel ({px}, {py}) is outside the pixel axes"
+                );
+                let ilon = (px - 1) as usize;
+                let ilat = (py - 1) as usize;
+                let (ys_ilat, yn_ilat, xw_ilon, xe_ilon) = bounds(ilat, ilon);
+                // `DO iy = ys(ilat), yn(ilat), fgrid%yinc`
+                let mut iy = ys_ilat as i64;
+                let last = yn_ilat as i64;
+                let step = i64::from(grid.yinc);
+                while (step > 0 && iy <= last) || (step < 0 && iy >= last) {
+                    let y = iy as usize;
+                    iy += step;
+                    let lat_s = grid.lat_s[y].max(pixel.lat_s[ilat]);
+                    let lat_n = grid.lat_n[y].min(pixel.lat_n[ilat]);
+                    if (lat_n - lat_s) < 1.0e-6 {
+                        continue;
+                    }
+                    let mut ix = xw_ilon;
+                    loop {
+                        let lon_w = if ix == xw_ilon {
+                            pixel.lon_w[ilon]
+                        } else {
+                            grid.lon_w[ix]
+                        };
+                        let lon_e = if ix == xe_ilon {
+                            pixel.lon_e[ilon]
+                        } else {
+                            grid.lon_e[ix]
+                        };
+                        let skip = if !(lon_between_floor(lon_w, pixel.lon_w[ilon], lon_e)
+                            && lon_between_ceil(lon_e, lon_w, pixel.lon_e[ilon]))
+                        {
+                            true
+                        } else if lon_e > lon_w {
+                            (lon_e - lon_w) < 1.0e-6
+                        } else {
+                            (lon_e + 360.0 - lon_w) < 1.0e-6
+                        };
+                        if !skip {
+                            let area = areaquad(lat_s, lat_n, lon_w, lon_e);
+                            insert_sorted(&mut list, ix, y, area);
                         }
-                        let mut ix = xw[ilon];
-                        loop {
-                            let lon_w = if ix == xw[ilon] {
-                                pixel.lon_w[ilon]
-                            } else {
-                                grid.lon_w[ix]
-                            };
-                            let lon_e = if ix == xe[ilon] {
-                                pixel.lon_e[ilon]
-                            } else {
-                                grid.lon_e[ix]
-                            };
-                            let skip = if !(lon_between_floor(lon_w, pixel.lon_w[ilon], lon_e)
-                                && lon_between_ceil(lon_e, lon_w, pixel.lon_e[ilon]))
-                            {
-                                true
-                            } else if lon_e > lon_w {
-                                (lon_e - lon_w) < 1.0e-6
-                            } else {
-                                (lon_e + 360.0 - lon_w) < 1.0e-6
-                            };
-                            if !skip {
-                                let area = areaquad(lat_s, lat_n, lon_w, lon_e);
-                                insert_sorted(&mut list, ix, y, area);
-                            }
-                            if ix == xe[ilon] {
-                                break;
-                            }
-                            ix = (ix + 1) % nlon;
+                        if ix == xe_ilon {
+                            break;
                         }
+                        ix = (ix + 1) % nlon;
                     }
                 }
-                // `areapart = afrac * pctshared`（只在 `has_shared` 时乘；乘 1 是恒等）。
-                for part in &mut list {
-                    part.area *= shared;
-                }
-                Ok(list)
-            })
-            .collect::<Result<Vec<_>>>()?;
+            }
+            // `areapart = afrac * pctshared`（只在 `has_shared` 时乘；乘 1 是恒等）。
+            for part in &mut list {
+                part.area *= shared;
+            }
+            Ok(list)
+        };
+
+        let total_pixels: usize = cells.iter().map(Vec::len).sum();
+        let parts: Vec<Vec<MappingPart>> = if total_pixels * 2 < pixel.lat_s.len() + pixel.lon_w.len()
+        {
+            // Fast path for single-patch / small-batch lookups: compute bounds only for touched pixels
+            // instead of scanning all 43k x 86k global pixel axes on every call.
+            let bounds = |ilat: usize, ilon: usize| {
+                (
+                    find_nearest_south(pixel.lat_s[ilat], &grid.lat_s),
+                    find_nearest_north(pixel.lat_n[ilat], &grid.lat_n),
+                    find_nearest_west(pixel.lon_w[ilon], &grid.lon_w),
+                    find_nearest_east(pixel.lon_e[ilon], &grid.lon_e),
+                )
+            };
+            cells
+                .iter()
+                .zip(shared_fraction.iter())
+                .map(|(set_cells, &shared)| map_pixel_set(set_cells, shared, &bounds))
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            let ys = pixel
+                .lat_s
+                .iter()
+                .map(|&lat| find_nearest_south(lat, &grid.lat_s))
+                .collect::<Vec<_>>();
+            let yn = pixel
+                .lat_n
+                .iter()
+                .map(|&lat| find_nearest_north(lat, &grid.lat_n))
+                .collect::<Vec<_>>();
+            let xw = pixel
+                .lon_w
+                .iter()
+                .map(|&lon| find_nearest_west(lon, &grid.lon_w))
+                .collect::<Vec<_>>();
+            let xe = pixel
+                .lon_e
+                .iter()
+                .map(|&lon| find_nearest_east(lon, &grid.lon_e))
+                .collect::<Vec<_>>();
+            // 全球 0.1° 有约 5.7M patch；每 patch 的 raw 像素可能有几百个。串行 build 会
+            // 在启动阶段做十亿级面积计算（实测 V3 启动 >30 min 仍无第一步），按 patch 并行。
+            use rayon::prelude::*;
+            let bounds = |ilat: usize, ilon: usize| (ys[ilat], yn[ilat], xw[ilon], xe[ilon]);
+            cells
+                .par_iter()
+                .zip(shared_fraction.par_iter())
+                .map(|(set_cells, &shared)| map_pixel_set(set_cells, shared, &bounds))
+                .collect::<Result<Vec<_>>>()?
+        };
         // `areapset = sum(areapart)`：顺序累加。
         let area = parts
             .iter()

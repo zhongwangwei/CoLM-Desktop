@@ -259,6 +259,19 @@ impl Comms {
                         timeout.as_secs(),
                         rendezvous.display()
                     );
+                    if let Some(parent) = rendezvous.parent() {
+                        if let Some(grandparent) = parent.parent() {
+                            if !grandparent.as_os_str().is_empty() {
+                                // Revalidate the parent directory too in case `.colm-spmd/` was
+                                // recreated and cached as a negative dentry on another NFS node.
+                                let _ = std::fs::read_dir(grandparent);
+                            }
+                        }
+                        if !parent.as_os_str().is_empty() {
+                            // Force NFS client dentry/directory cache revalidation across nodes.
+                            let _ = std::fs::read_dir(parent);
+                        }
+                    }
                     std::thread::sleep(CONNECT_RETRY);
                     continue;
                 }

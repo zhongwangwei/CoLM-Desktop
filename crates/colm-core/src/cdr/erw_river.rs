@@ -13,7 +13,8 @@
 use anyhow::{ensure, Result};
 
 use super::carbonate::{
-    kh_co2, ocean_capture_efficiency, solve_closed, solve_open, CarbonateInput, CarbonateState,
+    ocean_capture_efficiency, solve_closed, solve_closed_thermo, solve_open_thermo, CarbonateInput,
+    CarbonateState, CarbonateThermo,
 };
 use super::config::{RiverBackgroundMode, RiverCdrConfig};
 
@@ -249,15 +250,15 @@ pub fn gas_transfer_velocity_co2_m_s(velocity_m_s: f64, slope: f64, temp_k: f64)
     (k600_m_d / 86_400.0) * (sc / 600.0).powf(-0.5)
 }
 
-/// Compute river water closed-system carbonate equilibrium from pool moles and `RiverBackgroundMode`.
-pub fn evaluate_river_carbonate(
+#[inline]
+fn river_carbonate_inputs(
     config: &RiverCdrConfig,
     forcing: &RiverCellForcing,
     vol_m3: f64,
     pools: &RiverAqueousPools,
-) -> (CarbonateState, f64, f64) {
+) -> (CarbonateInput, f64, f64, f64) {
     let vol_l = (vol_m3 * LITERS_PER_M3).max(1.0e-6);
-    let (ta_tot, dic_tot, ca_tot, _mg_tot, ionic_strength) = match config.background_mode {
+    let (ta_tot, dic_tot, ca_tot, ionic_strength) = match config.background_mode {
         RiverBackgroundMode::PerturbationPlusBackground => {
             // Preserve signed perturbations relative to static background so negative Ca/Mg deltas
             // and positive acid fluxes combine without single-sided clamping distortion.
@@ -279,7 +280,7 @@ pub fn evaluate_river_carbonate(
                     + ta_tot.abs()
                     + dic_tot))
                 .clamp(1.0e-5, 0.5);
-            (ta_tot, dic_tot, ca_tot, mg_tot, i_str)
+            (ta_tot, dic_tot, ca_tot, i_str)
         }
         RiverBackgroundMode::FullSolute => {
             let ca = pools.ca_mol.max(0.0) / vol_l;
@@ -290,37 +291,66 @@ pub fn evaluate_river_carbonate(
             let ta = 2.0 * ca + 2.0 * mg + nak - acid;
             let i_str =
                 (0.5 * (4.0 * ca + 4.0 * mg + nak + acid + ta.abs() + dic)).clamp(1.0e-5, 0.5);
-            (ta, dic, ca, mg, i_str)
+            (ta, dic, ca, i_str)
         }
     };
+    let input = CarbonateInput {
+        temp_k: forcing.temp_k.clamp(273.15, 313.15),
+        ta_mol_l: ta_tot,
+        ca_mol_l: ca_tot,
+        ionic_strength,
+    };
+    (input, dic_tot, ta_tot, ca_tot)
+}
 
-    let carb = solve_closed(
-        CarbonateInput {
-            temp_k: forcing.temp_k.clamp(273.15, 313.15),
-            ta_mol_l: ta_tot,
-            ca_mol_l: ca_tot,
-            ionic_strength,
-        },
-        dic_tot,
-    );
+/// Compute river water closed-system carbonate equilibrium from pool moles and `RiverBackgroundMode`.
+pub fn evaluate_river_carbonate(
+    config: &RiverCdrConfig,
+    forcing: &RiverCellForcing,
+    vol_m3: f64,
+    pools: &RiverAqueousPools,
+) -> (CarbonateState, f64, f64) {
+    let (input, dic_tot, ta_tot, ca_tot) = river_carbonate_inputs(config, forcing, vol_m3, pools);
+    let carb = solve_closed(input, dic_tot);
+    (carb, ta_tot, ca_tot)
+}
+
+#[inline]
+fn evaluate_river_carbonate_fast(
+    config: &RiverCdrConfig,
+    forcing: &RiverCellForcing,
+    thermo: &CarbonateThermo,
+    vol_m3: f64,
+    pools: &RiverAqueousPools,
+    ph_hint: f64,
+) -> (CarbonateState, f64, f64) {
+    let (input, dic_tot, ta_tot, ca_tot) = river_carbonate_inputs(config, forcing, vol_m3, pools);
+    let carb = solve_closed_thermo(thermo, input, dic_tot, ph_hint);
     (carb, ta_tot, ca_tot)
 }
 
 /// Calcite precipitation rate clamped cleanly to aqueous pool availability and `omega_crit` floor.
-fn step_calcite_precip(
+#[allow(clippy::too_many_arguments)]
+fn step_calcite_precip_fast(
     config: &RiverCdrConfig,
     forcing: &RiverCellForcing,
+    thermo: &CarbonateThermo,
     vol_m3: f64,
     area_m2: f64,
     dt_s: f64,
     pools: &mut RiverAqueousPools,
-) -> f64 {
+    already_eval: Option<(CarbonateState, f64, f64)>,
+    ph_hint: f64,
+) -> (f64, f64) {
     if !config.enable_calcite_precip || vol_m3 <= RIVER_V_DRY_OFF_M3 || dt_s <= 0.0 {
-        return 0.0;
+        return (0.0, ph_hint);
     }
-    let (carb, _, _) = evaluate_river_carbonate(config, forcing, vol_m3, pools);
+    let (carb, _, _) = match already_eval {
+        Some(cached) => cached,
+        None => evaluate_river_carbonate_fast(config, forcing, thermo, vol_m3, pools, ph_hint),
+    };
     if carb.omega_calcite <= config.omega_crit {
-        return 0.0;
+        return (0.0, carb.ph);
     }
     let raw_precip = config.k_calcite_mol_m2_s
         * area_m2.max(0.0)
@@ -331,14 +361,14 @@ fn step_calcite_precip(
     let max_pool = pools.ca_mol.min(pools.dic_mol).max(0.0);
     let cand = raw_precip.min(max_pool);
     if cand <= 0.0 {
-        return 0.0;
+        return (0.0, carb.ph);
     }
 
     let omega_after = |precip: f64| -> f64 {
         let mut test = *pools;
         test.ca_mol = (test.ca_mol - precip).max(0.0);
         test.dic_mol = (test.dic_mol - precip).max(0.0);
-        evaluate_river_carbonate(config, forcing, vol_m3, &test)
+        evaluate_river_carbonate_fast(config, forcing, thermo, vol_m3, &test, carb.ph)
             .0
             .omega_calcite
     };
@@ -361,7 +391,7 @@ fn step_calcite_precip(
 
     pools.ca_mol = (pools.ca_mol - precip).max(0.0);
     pools.dic_mol = (pools.dic_mol - precip).max(0.0);
-    precip
+    (precip, carb.ph)
 }
 
 /// Advance carbonate chemistry, CO2 gas exchange, and calcite precipitation on one river cell.
@@ -397,17 +427,19 @@ pub fn river_cell_step(
     let mut precip_total = 0.0_f64;
     let mut substeps_used = 0_usize;
     let mut last_carb = None;
+    let tk = forcing.temp_k.clamp(273.15, 313.15);
+    let thermo = CarbonateThermo::from_temp(tk);
 
     if vis_wet {
         let vol_m3 = forcing.visible_vol_m3;
         let vol_l = vol_m3 * LITERS_PER_M3;
         let area_surf = forcing.surface_area_m2.max(1.0);
-        let tk = forcing.temp_k.clamp(273.15, 313.15);
         let atm_pco2 = forcing.atm_pco2_atm.max(1.0e-6);
-        let co2_eq = kh_co2(tk) * atm_pco2;
+        let co2_eq = thermo.kh * atm_pco2;
         let k_co2 = gas_transfer_velocity_co2_m_s(forcing.velocity_m_s, forcing.slope, tk);
 
-        let (carb0, _, _) = evaluate_river_carbonate(config, forcing, vol_m3, visible);
+        let (carb0, ta0, ca0) =
+            evaluate_river_carbonate_fast(config, forcing, &thermo, vol_m3, visible, 7.0);
         let bg_open_dic = if config.background_mode
             == RiverBackgroundMode::PerturbationPlusBackground
             && config.allow_river_ingassing
@@ -419,7 +451,8 @@ pub fn river_cell_step(
                     + forcing.bg_dic_mol_l.max(0.0)))
             .clamp(1.0e-5, 0.5);
             Some(
-                solve_open(
+                solve_open_thermo(
+                    &thermo,
                     CarbonateInput {
                         temp_k: tk,
                         ta_mol_l: forcing.bg_alk_mol_l.max(0.0),
@@ -427,6 +460,7 @@ pub fn river_cell_step(
                         ionic_strength: bg_i,
                     },
                     atm_pco2,
+                    carb0.ph,
                 )
                 .dic_mol_l,
             )
@@ -457,14 +491,27 @@ pub fn river_cell_step(
         let dt_sub = dt_s / (n_sub as f64);
         let exch_sub = 1.0 - (-(k_co2 * area_surf / vol_m3) * dt_sub).exp();
 
-        for _ in 0..n_sub {
-            let (carb, ta_tot, ca_tot) = evaluate_river_carbonate(config, forcing, vol_m3, visible);
+        let mut ph_hint = carb0.ph;
+        let mut last_sub_carb = carb0;
+        let mut last_sub_modified = false;
+        for sub in 0..n_sub {
+            let (carb, ta_tot, ca_tot) = if sub == 0 {
+                (carb0, ta0, ca0)
+            } else {
+                evaluate_river_carbonate_fast(config, forcing, &thermo, vol_m3, visible, ph_hint)
+            };
+            ph_hint = carb.ph;
+            last_sub_carb = carb;
+            let mut modified_in_sub = false;
             if config.enable_degassing {
                 let raw_degas = vol_l * (carb.co2_aq_mol_l - co2_eq) * exch_sub;
                 if raw_degas > 0.0 {
                     let degas = raw_degas.min(visible.dic_mol.max(0.0));
-                    visible.dic_mol = (visible.dic_mol - degas).max(0.0);
-                    degas_total += degas;
+                    if degas > 0.0 {
+                        visible.dic_mol = (visible.dic_mol - degas).max(0.0);
+                        degas_total += degas;
+                        modified_in_sub = true;
+                    }
                 } else if raw_degas < 0.0 && config.allow_river_ingassing {
                     let max_ingas = match bg_open_dic {
                         Some(bg_dic_eq) => {
@@ -474,7 +521,8 @@ pub fn river_cell_step(
                                     + ta_tot.abs()
                                     + carb.dic_mol_l))
                                 .clamp(1.0e-5, 0.5);
-                            let tot_dic_eq = solve_open(
+                            let tot_dic_eq = solve_open_thermo(
+                                &thermo,
                                 CarbonateInput {
                                     temp_k: tk,
                                     ta_mol_l: ta_tot,
@@ -482,6 +530,7 @@ pub fn river_cell_step(
                                     ionic_strength: bg_i,
                                 },
                                 atm_pco2,
+                                ph_hint,
                             )
                             .dic_mol_l;
                             let d_dic = visible.dic_mol.max(0.0) / vol_l;
@@ -490,14 +539,36 @@ pub fn river_cell_step(
                         None => f64::INFINITY,
                     };
                     let ingas = (-raw_degas).min(max_ingas);
-                    visible.dic_mol += ingas;
-                    degas_total -= ingas;
+                    if ingas > 0.0 {
+                        visible.dic_mol += ingas;
+                        degas_total -= ingas;
+                        modified_in_sub = true;
+                    }
                 }
             }
-            precip_total +=
-                step_calcite_precip(config, forcing, vol_m3, area_surf, dt_sub, visible);
+            let (precip, precip_ph) = step_calcite_precip_fast(
+                config,
+                forcing,
+                &thermo,
+                vol_m3,
+                area_surf,
+                dt_sub,
+                visible,
+                (!modified_in_sub).then_some((carb, ta_tot, ca_tot)),
+                ph_hint,
+            );
+            if precip > 0.0 {
+                precip_total += precip;
+                ph_hint = precip_ph;
+                modified_in_sub = true;
+            }
+            last_sub_modified = modified_in_sub;
         }
-        let (carb_end, _, _) = evaluate_river_carbonate(config, forcing, vol_m3, visible);
+        let carb_end = if !last_sub_modified {
+            last_sub_carb
+        } else {
+            evaluate_river_carbonate_fast(config, forcing, &thermo, vol_m3, visible, ph_hint).0
+        };
         last_carb = Some(carb_end);
     }
 
@@ -506,14 +577,18 @@ pub fn river_cell_step(
         if forcing.protected_vol_m3 > RIVER_V_DRY_OFF_M3 {
             let prot_area = (forcing.protected_vol_m3 / forcing.depth_m.max(0.25))
                 .min(forcing.surface_area_m2.max(1.0));
-            precip_total += step_calcite_precip(
+            let (precip, _) = step_calcite_precip_fast(
                 config,
                 forcing,
+                &thermo,
                 forcing.protected_vol_m3,
                 prot_area,
                 dt_s,
                 prot,
+                None,
+                7.0,
             );
+            precip_total += precip;
         }
     }
 

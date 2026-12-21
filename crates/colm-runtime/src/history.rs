@@ -845,15 +845,161 @@ means_target!(HistoryBuffers);
 means_target!(colm_hist::history::PatchWrites<'_>);
 
 /// 一个输出区间里逐变量的和与步数（上游的 `a_*` 与 `nac`）。
+const VAR_FLAG_OWN_COUNT: u8 = 1 << 0;
+const VAR_FLAG_INSTANTANEOUS: u8 = 1 << 1;
+const VAR_FLAG_ASSIGNED: u8 = 1 << 2;
+const VAR_FLAG_WINDOW_KEY: u8 = 1 << 3;
+
+#[derive(Debug, Clone)]
+struct VarEntry {
+    name: String,
+    flags: u8,
+}
+
+#[derive(Default)]
+struct VarRegistry {
+    map: std::collections::HashMap<String, (u16, u8)>,
+    entries: Vec<VarEntry>,
+}
+
+static VAR_REGISTRY: std::sync::OnceLock<std::sync::RwLock<VarRegistry>> =
+    std::sync::OnceLock::new();
+
+std::thread_local! {
+    static LOCAL_VAR_CACHE: std::cell::RefCell<std::collections::HashMap<String, (u16, u8)>> =
+        std::cell::RefCell::new(std::collections::HashMap::with_capacity(256));
+}
+
+fn var_registry() -> &'static std::sync::RwLock<VarRegistry> {
+    VAR_REGISTRY.get_or_init(|| std::sync::RwLock::new(VarRegistry::default()))
+}
+
+fn compute_var_flags(name: &str) -> u8 {
+    let mut flags = 0u8;
+    if OWN_COUNT_VARIABLES.contains(&name) {
+        flags |= VAR_FLAG_OWN_COUNT;
+    }
+    if INSTANTANEOUS_VARIABLES.contains(&name) {
+        flags |= VAR_FLAG_INSTANTANEOUS;
+    }
+    if ASSIGNED_VARIABLES.contains(&name) {
+        flags |= VAR_FLAG_ASSIGNED;
+    }
+    if crate::history_sidecar::is_window_key(name) {
+        flags |= VAR_FLAG_WINDOW_KEY;
+    }
+    flags
+}
+
+fn intern_var(name: &str) -> (u16, u8) {
+    let cached = LOCAL_VAR_CACHE.with(|cache| cache.borrow().get(name).copied());
+    if let Some(hit) = cached {
+        return hit;
+    }
+    let resolved = {
+        let reg = var_registry().read().expect("var registry read poisoned");
+        reg.map.get(name).copied()
+    };
+    let pair = if let Some(pair) = resolved {
+        pair
+    } else {
+        let mut reg = var_registry().write().expect("var registry write poisoned");
+        if let Some(existing) = reg.map.get(name).copied() {
+            existing
+        } else {
+            let id = u16::try_from(reg.entries.len())
+                .expect("history variable count exceeded u16::MAX");
+            let flags = compute_var_flags(name);
+            reg.entries.push(VarEntry {
+                name: name.to_owned(),
+                flags,
+            });
+            reg.map.insert(name.to_owned(), (id, flags));
+            (id, flags)
+        }
+    };
+    LOCAL_VAR_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() < 4096 {
+            cache.insert(name.to_owned(), pair);
+        }
+    });
+    pair
+}
+
+fn lookup_var(name: &str) -> Option<(u16, u8)> {
+    let cached = LOCAL_VAR_CACHE.with(|cache| cache.borrow().get(name).copied());
+    if cached.is_some() {
+        return cached;
+    }
+    let resolved = {
+        let reg = var_registry().read().expect("var registry read poisoned");
+        reg.map.get(name).copied()
+    };
+    if let Some(pair) = resolved {
+        LOCAL_VAR_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() < 4096 {
+                cache.insert(name.to_owned(), pair);
+            }
+        });
+    }
+    resolved
+}
+
+#[inline]
+fn bitset_set(bits: &mut Vec<u64>, id: u16) {
+    let idx = (id as usize) >> 6;
+    if idx >= bits.len() {
+        bits.resize(idx + 1, 0);
+    }
+    bits[idx] |= 1u64 << ((id as usize) & 63);
+}
+
+#[inline]
+fn bitset_has(bits: &[u64], id: u16) -> bool {
+    let idx = (id as usize) >> 6;
+    bits.get(idx)
+        .is_some_and(|word| (word & (1u64 << ((id as usize) & 63))) != 0)
+}
+
+fn for_each_bitset_id(bits: &[u64], mut f: impl FnMut(u16)) {
+    for (word_idx, &word) in bits.iter().enumerate() {
+        let mut w = word;
+        while w != 0 {
+            let tz = w.trailing_zeros() as usize;
+            let id = (word_idx << 6) + tz;
+            f(id as u16);
+            w &= w - 1;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+enum AccumSlot {
+    #[default]
+    Empty,
+    Scalar {
+        sum: f64,
+        count: usize,
+    },
+    Column {
+        offset: u32,
+        len: u16,
+        count: usize,
+    },
+}
+
 #[derive(Debug, Default)]
 pub struct HistoryAccumulator {
-    sums: std::collections::BTreeMap<String, Accumulated>,
+    slots: Vec<AccumSlot>,
+    col_data: Vec<f64>,
     steps: usize,
     /// 本区间里按 `patchtype` 过滤、写平均时留作填充值的量（见 [`HistorySink::keep_filtered`]）。
-    filtered: std::collections::BTreeSet<String>,
+    filtered: Vec<u64>,
     /// 本区间里交过值的量，含只交过 `spval` 的（上游每个 patch 都有 `a_*`，过滤只看 `patchtype`）：
     /// 网格聚合的分母按它算——湿地的 `a_qlayer` 一直是 `spval`，却照样占 `sumarea`。
-    offered: std::collections::BTreeSet<String>,
+    offered: Vec<u64>,
     /// 本步要替换（或补交）的值：`CatchLateralFlow` 的 `lateral_flow` 在 `CoLMMAIN` 之后改写的
     /// patch 量（见 [`HistoryOverrides`]）。只在一次 `push` 里有效。
     overrides: Option<HistoryOverrides>,
@@ -886,13 +1032,24 @@ pub struct HistoryOverrides {
     pub balance_water: Option<colm_core::Water2014SoilState>,
 }
 
-#[derive(Debug)]
-enum Accumulated {
-    Scalar { sum: f64, count: usize },
-    Column { sum: Vec<f64>, count: usize },
-}
-
 impl HistoryAccumulator {
+    pub(crate) fn has_offered(&self, name: &str) -> bool {
+        lookup_var(name).is_some_and(|(id, _)| bitset_has(&self.offered, id))
+    }
+
+    pub(crate) fn is_filtered(&self, name: &str) -> bool {
+        lookup_var(name).is_some_and(|(id, _)| bitset_has(&self.filtered, id))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_sum(&self, name: &str) -> bool {
+        lookup_var(name).is_some_and(|(id, _)| {
+            self.slots
+                .get(id as usize)
+                .is_some_and(|slot| !matches!(slot, AccumSlot::Empty))
+        })
+    }
+
     /// 把一个区间累加状态编码成字节，供多进程在写记录时收给 root。
     ///
     /// 只编码已累加完的一步（`overrides` 必须已经清空）；字段全部按 `BTreeMap`/`BTreeSet`
@@ -902,30 +1059,63 @@ impl HistoryAccumulator {
             self.overrides.is_none(),
             "cannot export a history accumulator with pending overrides"
         );
+        let reg = var_registry().read().expect("var registry read poisoned");
+        let mut active: Vec<(&str, AccumSlot)> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(id, &slot)| match slot {
+                AccumSlot::Empty => None,
+                other => Some((reg.entries[id].name.as_str(), other)),
+            })
+            .collect();
+        active.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let mut filtered_names = Vec::new();
+        for_each_bitset_id(&self.filtered, |id| {
+            filtered_names.push(reg.entries[id as usize].name.as_str());
+        });
+        filtered_names.sort_unstable();
+
+        let mut offered_names = Vec::new();
+        for_each_bitset_id(&self.offered, |id| {
+            offered_names.push(reg.entries[id as usize].name.as_str());
+        });
+        offered_names.sort_unstable();
+
         let mut out = Vec::new();
         out.push(1u8); // 格式版本
         write_u64(&mut out, self.steps as u64);
-        write_u64(&mut out, self.sums.len() as u64);
-        for (name, accumulated) in &self.sums {
+        write_u64(&mut out, active.len() as u64);
+        for (name, slot) in active {
             write_str(&mut out, name);
-            match accumulated {
-                Accumulated::Scalar { sum, count } => {
+            match slot {
+                AccumSlot::Scalar { sum, count } => {
                     out.push(0);
-                    write_u64(&mut out, *count as u64);
-                    write_f64(&mut out, *sum);
+                    write_u64(&mut out, count as u64);
+                    write_f64(&mut out, sum);
                 }
-                Accumulated::Column { sum, count } => {
+                AccumSlot::Column { offset, len, count } => {
                     out.push(1);
-                    write_u64(&mut out, *count as u64);
-                    write_u64(&mut out, sum.len() as u64);
-                    for value in sum {
-                        write_f64(&mut out, *value);
+                    write_u64(&mut out, count as u64);
+                    write_u64(&mut out, u64::from(len));
+                    let start = offset as usize;
+                    let end = start + usize::from(len);
+                    for &value in &self.col_data[start..end] {
+                        write_f64(&mut out, value);
                     }
                 }
+                AccumSlot::Empty => unreachable!(),
             }
         }
-        write_string_set(&mut out, &self.filtered);
-        write_string_set(&mut out, &self.offered);
+        write_u64(&mut out, filtered_names.len() as u64);
+        for name in filtered_names {
+            write_str(&mut out, name);
+        }
+        write_u64(&mut out, offered_names.len() as u64);
+        for name in offered_names {
+            write_str(&mut out, name);
+        }
         Ok(out)
     }
 
@@ -938,43 +1128,65 @@ impl HistoryAccumulator {
             .context("history accumulator step count does not fit in usize")?;
         let sums_len = usize::try_from(reader.u64()?)
             .context("history accumulator variable count does not fit in usize")?;
-        let mut sums = std::collections::BTreeMap::new();
+        let mut acc = Self {
+            steps,
+            ..Self::default()
+        };
         for _ in 0..sums_len {
             let name = reader.string()?;
+            let (id, _) = intern_var(&name);
             let kind = reader.u8()?;
             let count = usize::try_from(reader.u64()?)
                 .context("history accumulator count does not fit in usize")?;
-            let accumulated = match kind {
-                0 => Accumulated::Scalar {
+            let slot = match kind {
+                0 => AccumSlot::Scalar {
                     sum: reader.f64()?,
                     count,
                 },
                 1 => {
                     let len = usize::try_from(reader.u64()?)
                         .context("history accumulator column length does not fit in usize")?;
-                    let mut sum = Vec::with_capacity(len);
+                    let offset = u32::try_from(acc.col_data.len())
+                        .context("history accumulator column buffer overflow")?;
+                    let len_u16 = u16::try_from(len)
+                        .context("history accumulator column width overflow")?;
+                    acc.col_data.reserve(len);
                     for _ in 0..len {
-                        sum.push(reader.f64()?);
+                        acc.col_data.push(reader.f64()?);
                     }
-                    Accumulated::Column { sum, count }
+                    AccumSlot::Column {
+                        offset,
+                        len: len_u16,
+                        count,
+                    }
                 }
                 other => anyhow::bail!("unknown history accumulator kind {other}"),
             };
-            sums.insert(name, accumulated);
+            let idx = id as usize;
+            if idx >= acc.slots.len() {
+                acc.slots.resize(idx + 1, AccumSlot::Empty);
+            }
+            acc.slots[idx] = slot;
         }
-        let filtered = reader.string_set()?;
-        let offered = reader.string_set()?;
+        let filtered_len = usize::try_from(reader.u64()?)
+            .context("history accumulator set length does not fit in usize")?;
+        for _ in 0..filtered_len {
+            let name = reader.string()?;
+            let (id, _) = intern_var(&name);
+            bitset_set(&mut acc.filtered, id);
+        }
+        let offered_len = usize::try_from(reader.u64()?)
+            .context("history accumulator set length does not fit in usize")?;
+        for _ in 0..offered_len {
+            let name = reader.string()?;
+            let (id, _) = intern_var(&name);
+            bitset_set(&mut acc.offered, id);
+        }
         ensure!(
             reader.finished(),
             "history accumulator payload has trailing bytes"
         );
-        Ok(Self {
-            sums,
-            steps,
-            filtered,
-            offered,
-            overrides: None,
-        })
+        Ok(acc)
     }
 }
 
@@ -993,13 +1205,6 @@ fn write_f64(out: &mut Vec<u8>, value: f64) {
 fn write_str(out: &mut Vec<u8>, value: &str) {
     write_u32(out, value.len() as u32);
     out.extend_from_slice(value.as_bytes());
-}
-
-fn write_string_set(out: &mut Vec<u8>, values: &std::collections::BTreeSet<String>) {
-    write_u64(out, values.len() as u64);
-    for value in values {
-        write_str(out, value);
-    }
 }
 
 struct ByteReader<'a> {
@@ -1054,16 +1259,6 @@ impl<'a> ByteReader<'a> {
         String::from_utf8(bytes.to_vec()).context("history accumulator name is not UTF-8")
     }
 
-    fn string_set(&mut self) -> Result<std::collections::BTreeSet<String>> {
-        let len = usize::try_from(self.u64()?)
-            .context("history accumulator set length does not fit in usize")?;
-        let mut set = std::collections::BTreeSet::new();
-        for _ in 0..len {
-            set.insert(self.string()?);
-        }
-        Ok(set)
-    }
-
     fn finished(&self) -> bool {
         self.offset == self.bytes.len()
     }
@@ -1102,8 +1297,8 @@ impl HistoryAccumulator {
     }
 
     /// 一个变量的平均除数：[`OWN_COUNT_VARIABLES`] 用自己的有效步数，其余用全局步数 `nac`。
-    fn divisor(&self, name: &str, count: usize) -> f64 {
-        if OWN_COUNT_VARIABLES.contains(&name) {
+    fn divisor_by_flags(&self, flags: u8, count: usize) -> f64 {
+        if (flags & VAR_FLAG_OWN_COUNT) != 0 {
             count as f64
         } else {
             self.steps as f64
@@ -1131,11 +1326,13 @@ impl HistoryAccumulator {
         buffer: &mut impl MeansTarget,
         record: usize,
     ) -> Result<()> {
-        if !buffer.declares("wetwat") || self.filtered.contains("wetwat") {
+        if !buffer.declares("wetwat") || self.is_filtered("wetwat") {
             return Ok(());
         }
-        let value = match self.sums.get("wdsrf") {
-            Some(Accumulated::Scalar { sum, count }) if *count > 0 => sum / self.steps as f64,
+        let value = match lookup_var("wdsrf")
+            .and_then(|(id, _)| self.slots.get(id as usize).copied())
+        {
+            Some(AccumSlot::Scalar { sum, count }) if count > 0 => sum / self.steps as f64,
             _ => colm_core::MISSING,
         };
         buffer.include("wetwat", record)?;
@@ -1169,39 +1366,50 @@ impl HistoryAccumulator {
             self.steps > 0,
             "the history accumulator reached a write step without accumulating anything"
         );
+        let reg = var_registry().read().expect("var registry read poisoned");
+        let entries = &reg.entries;
+        let mut offered_ids = Vec::new();
+        for_each_bitset_id(&self.offered, |id| offered_ids.push(id));
         // 网格聚合的分母（上游的 `filter`）：交过值、没被过滤就计入，哪怕整段都是 `spval`；
         // 只有 `f_alb`（`filter_dt`）与本地正午量（`nac_ln > 0`）还要求自己的计数非零。
-        for name in &self.offered {
-            if !keep(name) || !buffer.declares(name) || self.filtered.contains(name) {
+        for &id in &offered_ids {
+            let entry = &entries[id as usize];
+            let name = entry.name.as_str();
+            if !keep(name) || !buffer.declares(name) || bitset_has(&self.filtered, id) {
                 continue;
             }
-            let count = match self.sums.get(name) {
-                Some(Accumulated::Scalar { count, .. } | Accumulated::Column { count, .. }) => {
-                    *count
-                }
-                None => 0,
+            let count = match self.slots.get(id as usize).copied() {
+                Some(AccumSlot::Scalar { count, .. } | AccumSlot::Column { count, .. }) => count,
+                _ => 0,
             };
-            if count > 0 || !OWN_COUNT_VARIABLES.contains(&name.as_str()) {
+            if count > 0 || (entry.flags & VAR_FLAG_OWN_COUNT) == 0 {
                 buffer.include(name, record)?;
             }
         }
         buffer.set_steps(record, self.steps as f64)?;
-        for (name, accumulated) in &self.sums {
+        let mut mean_scratch = Vec::new();
+        for (id, &slot) in self.slots.iter().enumerate() {
+            if matches!(slot, AccumSlot::Empty) {
+                continue;
+            }
+            let entry = &entries[id];
+            let name = entry.name.as_str();
+            let flags = entry.flags;
             if !keep(name) {
                 continue;
             }
             // 只为旁车累加、本算例历史文件里没有的量（上游照样 `acc1d`，只是不写出）。
-            if !buffer.declares(name) && crate::history_sidecar::is_window_key(name) {
+            if !buffer.declares(name) && (flags & VAR_FLAG_WINDOW_KEY) != 0 {
                 continue;
             }
-            if self.filtered.contains(name) {
+            if bitset_has(&self.filtered, id as u16) {
                 continue;
             }
-            match accumulated {
-                Accumulated::Scalar { sum, count } => {
+            match slot {
+                AccumSlot::Scalar { sum, count } => {
                     // 整条记录里一次有效值都没有的变量沿用缓冲区的填充值，
                     // 与上游"累加器一直是 spval、除以 0 个样本仍是 spval"同效。
-                    if *count == 0 {
+                    if count == 0 {
                         continue;
                     }
                     // 上游 `acc_vec = acc_vec / nac`（`MOD_HistSingle.F90:272`）是**除法**；
@@ -1210,22 +1418,22 @@ impl HistoryAccumulator {
                     // 瞬时量上游写的是 `vecacc = x*nac`、再按均值那条路 `/nac`
                     // （`MOD_Hist.F90:741-743`）：往返在 `nac` 不是 2 的幂时不一定精确。灌溉的四个
                     // 赋值量（[`ASSIGNED_VARIABLES`]）vendor 修复后同样写法。
-                    let mean = if INSTANTANEOUS_VARIABLES.contains(&name.as_str())
-                        || ASSIGNED_VARIABLES.contains(&name.as_str())
-                    {
+                    let mean = if (flags & (VAR_FLAG_INSTANTANEOUS | VAR_FLAG_ASSIGNED)) != 0 {
                         let steps = self.steps as f64;
                         sum * steps / steps
                     } else {
-                        sum / self.divisor(name, *count)
+                        sum / self.divisor_by_flags(flags, count)
                     };
                     buffer
                         .set_patch_scalar(name, record, mean)
                         .with_context(|| format!("cannot write {name} into the history buffers"))?;
                 }
-                Accumulated::Column { sum, count } => {
-                    if *count == 0 {
+                AccumSlot::Column { offset, len, count } => {
+                    if count == 0 {
                         continue;
                     }
+                    let start = offset as usize;
+                    let sum = &self.col_data[start..start + usize::from(len)];
                     // 向量写出的一维层量：交原始累加，聚合后再 `/sumwt/nac`。
                     if buffer.wants_raw_layers(name) {
                         buffer.set_layered(name, record, sum).with_context(|| {
@@ -1233,22 +1441,21 @@ impl HistoryAccumulator {
                         })?;
                         continue;
                     }
-                    let steps = self.divisor(name, *count);
+                    let steps = self.divisor_by_flags(flags, count);
                     // `WHERE (acc /= spval) acc = acc / nac`：从未有效的元素保持 spval。
-                    let mean = sum
-                        .iter()
-                        .map(|&value| {
-                            if value == colm_core::MISSING {
-                                value
-                            } else {
-                                value / steps
-                            }
-                        })
-                        .collect::<Vec<_>>();
+                    mean_scratch.clear();
+                    mean_scratch.extend(sum.iter().map(|&value| {
+                        if value == colm_core::MISSING {
+                            value
+                        } else {
+                            value / steps
+                        }
+                    }));
                     buffer
-                        .set_layered(name, record, &mean)
+                        .set_layered(name, record, &mean_scratch)
                         .with_context(|| format!("cannot write {name} into the history buffers"))?;
                 }
+                AccumSlot::Empty => {}
             }
         }
         Ok(())
@@ -1581,20 +1788,36 @@ impl HistoryAccumulator {
     /// 导出当前区间的原始状态。本地正午量共用 `nac_ln`、`alb` 用 `nac_dt`：取它们自己的步数。
     fn window(&self) -> crate::history_sidecar::HistoryWindow {
         use crate::history_sidecar::WindowValue;
-        let count_of = |name: &str| match self.sums.get(name) {
-            Some(Accumulated::Scalar { count, .. } | Accumulated::Column { count, .. }) => *count,
-            None => 0,
+        let count_of = |name: &str| {
+            lookup_var(name)
+                .and_then(|(id, _)| self.slots.get(id as usize).copied())
+                .map_or(0, |slot| match slot {
+                    AccumSlot::Scalar { count, .. } | AccumSlot::Column { count, .. } => count,
+                    AccumSlot::Empty => 0,
+                })
         };
+        let reg = var_registry().read().expect("var registry read poisoned");
         let sums = self
-            .sums
+            .slots
             .iter()
-            .filter(|(name, _)| !INSTANTANEOUS_VARIABLES.contains(&name.as_str()))
-            .map(|(name, accumulated)| {
-                let value = match accumulated {
-                    Accumulated::Scalar { sum, .. } => WindowValue::Scalar(*sum),
-                    Accumulated::Column { sum, .. } => WindowValue::Column(sum.clone()),
+            .enumerate()
+            .filter_map(|(id, &slot)| {
+                if matches!(slot, AccumSlot::Empty) {
+                    return None;
+                }
+                let entry = &reg.entries[id];
+                if (entry.flags & VAR_FLAG_INSTANTANEOUS) != 0 {
+                    return None;
+                }
+                let value = match slot {
+                    AccumSlot::Scalar { sum, .. } => WindowValue::Scalar(sum),
+                    AccumSlot::Column { offset, len, .. } => {
+                        let start = offset as usize;
+                        WindowValue::Column(self.col_data[start..start + usize::from(len)].to_vec())
+                    }
+                    AccumSlot::Empty => unreachable!(),
                 };
-                (name.clone(), value)
+                Some((entry.name.clone(), value))
             })
             .collect();
         crate::history_sidecar::HistoryWindow {
@@ -1628,30 +1851,36 @@ impl HistoryAccumulator {
                     .map(|(field, source, _)| (*field, *source)),
             )
             .filter_map(|(alias, source)| window.sums.get(source).map(|value| (alias, value)));
-        let sums: std::collections::BTreeMap<String, Accumulated> = window
+        let mut acc = Self {
+            steps: window.steps,
+            ..Self::default()
+        };
+        for (name, value) in window
             .sums
             .iter()
             .map(|(name, value)| (name.as_str(), value))
             .chain(aliases)
-            .map(|(name, value)| {
-                let count = count_for(name);
-                let accumulated = match value {
-                    WindowValue::Scalar(sum) => Accumulated::Scalar { sum: *sum, count },
-                    WindowValue::Column(sum) => Accumulated::Column {
-                        sum: sum.clone(),
-                        count,
-                    },
-                };
-                (name.to_owned(), accumulated)
-            })
-            .collect();
-        Self {
-            offered: sums.keys().cloned().collect(),
-            sums,
-            steps: window.steps,
-            filtered: std::collections::BTreeSet::new(),
-            overrides: None,
+        {
+            let (id, _) = intern_var(name);
+            bitset_set(&mut acc.offered, id);
+            let count = count_for(name);
+            let slot = match value {
+                WindowValue::Scalar(sum) => AccumSlot::Scalar { sum: *sum, count },
+                WindowValue::Column(sum) => {
+                    let offset = u32::try_from(acc.col_data.len())
+                        .expect("window column buffer overflows u32");
+                    let len = u16::try_from(sum.len()).expect("window column width overflows u16");
+                    acc.col_data.extend_from_slice(sum);
+                    AccumSlot::Column { offset, len, count }
+                }
+            };
+            let idx = id as usize;
+            if idx >= acc.slots.len() {
+                acc.slots.resize(idx + 1, AccumSlot::Empty);
+            }
+            acc.slots[idx] = slot;
         }
+        acc
     }
 }
 
@@ -1661,9 +1890,8 @@ impl HistorySink for HistoryAccumulator {
     }
 
     fn keep_filtered(&mut self, name: &str) -> bool {
-        if !self.filtered.contains(name) {
-            self.filtered.insert(name.to_owned());
-        }
+        let (id, _) = intern_var(name);
+        bitset_set(&mut self.filtered, id);
         true
     }
 
@@ -1679,35 +1907,36 @@ impl HistorySink for HistoryAccumulator {
             value.is_finite(),
             "the history value for {name} is not finite"
         );
-        if !self.offered.contains(name) {
-            self.offered.insert(name.to_owned());
-        }
+        let (id, flags) = intern_var(name);
+        bitset_set(&mut self.offered, id);
         // `spval` 步不计入：既不进和，也不进计数（上游 `acc1d` 的 `IF (var(i) /= spval)`）。
         // 一步都不有效的变量因此**不会**在 `sums` 里建条目，也就不会被写出，
         // 缓冲区留给它的是填充值 —— 与上游一致。
-        let assigned = ASSIGNED_VARIABLES.contains(&name);
+        let assigned = (flags & VAR_FLAG_ASSIGNED) != 0;
         if value == colm_core::MISSING {
             // 赋值的量照样被 `spval` 覆盖：写出时是填充值。
             if assigned {
-                self.sums.remove(name);
+                if let Some(slot) = self.slots.get_mut(id as usize) {
+                    *slot = AccumSlot::Empty;
+                }
             }
             return Ok(());
         }
-        let instantaneous = INSTANTANEOUS_VARIABLES.contains(&name) || assigned;
+        let instantaneous = (flags & (VAR_FLAG_INSTANTANEOUS | VAR_FLAG_ASSIGNED)) != 0;
         // 累加器从 spval 起步、首个有效值直接赋值（`acc1d` 的 `IF (s /= spval) … ELSE s = var`），
         // 不是从 `+0.0` 起加：`0.0 + (-0.0)` 会把上游保留的 `-0.0` 变成 `+0.0`。
-        // 先按 `&str` 查，已有条目时不分配键（每个 patch 每步每个变量都走这里）。
-        if !self.sums.contains_key(name) {
-            self.sums.insert(
-                name.to_owned(),
-                Accumulated::Scalar {
-                    sum: colm_core::MISSING,
-                    count: 0,
-                },
-            );
+        let idx = id as usize;
+        if idx >= self.slots.len() {
+            self.slots.resize(idx + 1, AccumSlot::Empty);
         }
-        match self.sums.get_mut(name).expect("inserted above") {
-            Accumulated::Scalar { sum, count } => {
+        match &mut self.slots[idx] {
+            slot @ AccumSlot::Empty => {
+                *slot = AccumSlot::Scalar {
+                    sum: value,
+                    count: usize::from(instantaneous || counts_as_step),
+                };
+            }
+            AccumSlot::Scalar { sum, count } => {
                 if instantaneous {
                     // "最后一次覆盖"：`count` 保持 1，于是除数为 1、写出的是末步的值。
                     *sum = value;
@@ -1724,7 +1953,7 @@ impl HistorySink for HistoryAccumulator {
                     }
                 }
             }
-            Accumulated::Column { .. } => {
+            AccumSlot::Column { .. } => {
                 bail!("{name} was accumulated as a column, now as a scalar")
             }
         }
@@ -1738,31 +1967,39 @@ impl HistorySink for HistoryAccumulator {
             values.iter().all(|value| value.is_finite()),
             "the history value for {name} is not finite"
         );
-        if !self.offered.contains(name) {
-            self.offered.insert(name.to_owned());
-        }
+        let (id, _) = intern_var(name);
+        bitset_set(&mut self.offered, id);
         // 分层量按**整列**是否有效来算（上游的计数器是每 patch 一个，
         // `nac_ln(i)`，不是每层一个）。整列全无效就整列跳过。
         if values.iter().all(|value| *value == colm_core::MISSING) {
             return Ok(());
         }
-        if !self.sums.contains_key(name) {
-            self.sums.insert(
-                name.to_owned(),
-                Accumulated::Column {
-                    sum: vec![colm_core::MISSING; values.len()],
-                    count: 0,
-                },
-            );
+        let idx = id as usize;
+        if idx >= self.slots.len() {
+            self.slots.resize(idx + 1, AccumSlot::Empty);
         }
-        match self.sums.get_mut(name).expect("inserted above") {
-            Accumulated::Column { sum, count } => {
+        match &mut self.slots[idx] {
+            slot @ AccumSlot::Empty => {
+                let offset =
+                    u32::try_from(self.col_data.len()).context("history column buffer overflow")?;
+                let len =
+                    u16::try_from(values.len()).context("history column width overflows u16")?;
+                self.col_data.extend_from_slice(values);
+                *slot = AccumSlot::Column {
+                    offset,
+                    len,
+                    count: 1,
+                };
+            }
+            AccumSlot::Column { offset, len, count } => {
                 ensure!(
-                    sum.len() == values.len(),
+                    usize::from(*len) == values.len(),
                     "{name} changed width between steps"
                 );
                 // 逐元素照 `acc2d`：spval 元素不入和，和为 spval 的元素首次直接赋值。
-                for (sum, &value) in sum.iter_mut().zip(values) {
+                let start = *offset as usize;
+                let end = start + usize::from(*len);
+                for (sum, &value) in self.col_data[start..end].iter_mut().zip(values) {
                     if value != colm_core::MISSING {
                         *sum = if *sum == colm_core::MISSING {
                             value
@@ -1773,7 +2010,7 @@ impl HistorySink for HistoryAccumulator {
                 }
                 *count += 1;
             }
-            Accumulated::Scalar { .. } => {
+            AccumSlot::Scalar { .. } => {
                 bail!("{name} was accumulated as a scalar, now as a column")
             }
         }
@@ -2326,22 +2563,30 @@ pub fn set_lct_energy_fluxes(
     record: usize,
     output: &StandardLctSoilOutput,
 ) -> Result<()> {
+    set_lct_energy_fluxes_parts(sink, record, &output.energy)
+}
+
+fn set_lct_energy_fluxes_parts(
+    sink: &mut impl HistorySink,
+    record: usize,
+    energy: &colm_core::StandardLctEnergyOutput,
+) -> Result<()> {
     for (name, value) in [
-        ("fsena", output.energy.total_sensible_heat_w_m2),
-        ("fevpa", output.energy.total_evaporation_kg_m2_s),
-        ("etr", output.energy.leaf.transpiration_kg_m2_s),
-        ("sabg", output.energy.shortwave.ground_absorbed_w_m2),
-        ("fsenl", output.energy.leaf.leaf_sensible_heat_w_m2),
+        ("fsena", energy.total_sensible_heat_w_m2),
+        ("fevpa", energy.total_evaporation_kg_m2_s),
+        ("etr", energy.leaf.transpiration_kg_m2_s),
+        ("sabg", energy.shortwave.ground_absorbed_w_m2),
+        ("fsenl", energy.leaf.leaf_sensible_heat_w_m2),
         // 地面那一半要取**订正后**的：内核的 `total = leaf + corrected_ground`
         // （`standard_lct_step.rs:351`），而 `leaf.ground_sensible_heat_w_m2` 是
         // 叶温求解前的初步值。写初步值会让 `fsenl + fseng != fsena` ——
         // 实测 CN-Cng 首条记录 Fortran 是 32.183 + 670.575 = 702.758，
         // 而写初步值的 Rust 是 28.841 + 962.618 = 991.459 ≠ 702.041。
-        ("fseng", output.energy.corrected_ground_sensible_heat_w_m2),
+        ("fseng", energy.corrected_ground_sensible_heat_w_m2),
         // `leaf_evaporation` 在核心里就是 `transpiration + wet_evaporation`，
         // 与上游 `fevpl = etr + evplwet` 同一个量，**不要再加一次 `etr`**。
-        ("fevpl", output.energy.leaf.leaf_evaporation_kg_m2_s),
-        ("fevpg", output.energy.corrected_ground_evaporation_kg_m2_s),
+        ("fevpl", energy.leaf.leaf_evaporation_kg_m2_s),
+        ("fevpg", energy.corrected_ground_evaporation_kg_m2_s),
     ] {
         ensure!(
             value.is_finite(),
@@ -2379,8 +2624,15 @@ pub fn set_lct_surface_budget(
     record: usize,
     output: &StandardLctSoilOutput,
 ) -> Result<()> {
-    let budget = surface_budget(&output.energy)?;
-    let energy = &output.energy;
+    set_lct_surface_budget_parts(sink, record, &output.energy)
+}
+
+fn set_lct_surface_budget_parts(
+    sink: &mut impl HistorySink,
+    record: usize,
+    energy: &colm_core::StandardLctEnergyOutput,
+) -> Result<()> {
+    let budget = surface_budget(energy)?;
     for (name, value) in [
         ("sabvsun", energy.shortwave.sunlit_absorbed_w_m2),
         ("sabvsha", energy.shortwave.shaded_absorbed_w_m2),
@@ -2443,8 +2695,27 @@ pub fn set_lct_balance_errors(
     end_water_storage_mm: f64,
     reference: HistoryReferenceState,
 ) -> Result<()> {
-    let budget = surface_budget(&output.energy)?;
-    let energy = &output.energy;
+    set_lct_balance_errors_parts(
+        sink,
+        record,
+        &output.energy,
+        output.water.flood_infiltration_mm_s,
+        output.water.total_runoff_mm_s,
+        end_water_storage_mm,
+        reference,
+    )
+}
+
+fn set_lct_balance_errors_parts(
+    sink: &mut impl HistorySink,
+    record: usize,
+    energy: &colm_core::StandardLctEnergyOutput,
+    flood_infiltration: f64,
+    total_runoff_mm_s: f64,
+    end_water_storage_mm: f64,
+    reference: HistoryReferenceState,
+) -> Result<()> {
+    let budget = surface_budget(energy)?;
     let ground = &energy.ground;
     ensure!(
         ground.temperature_k.len() == ground.previous_temperature_k.len()
@@ -2487,7 +2758,6 @@ pub fn set_lct_balance_errors(
     // `FNMA(deltim, (((prc+prl) + flood_input_wb) - fevpa_wb) - rnof, endwb-totwb)`，
     // `fevpa_wb = fevpa - fevpg_fld`。没开回馈时两项都是 0，与默认内核的
     // `((prc+prl)+0.0) - fevpa - rnof` 逐位相同。
-    let flood_infiltration = output.water.flood_infiltration_mm_s;
     let flood_evaporation = energy.flood.map_or(0.0, |flood| flood.evaporation_mm_s);
     let dt = reference.time_step_seconds;
     let evaporation_wb = energy.total_evaporation_kg_m2_s - flood_evaporation;
@@ -2498,7 +2768,7 @@ pub fn set_lct_balance_errors(
     let net_wb = if reference.catch_lateral {
         input_wb
     } else {
-        input_wb - output.water.total_runoff_mm_s
+        input_wb - total_runoff_mm_s
     };
     let errorw = if reference.catch_lateral {
         // CATCHMENT 内核（`CoLMMAIN.F90:1523`）：没有 `rnof` 这一项时 GCC 不收缩，先乘后减。
@@ -3223,9 +3493,336 @@ pub struct HistorySession {
     external: bool,
     /// 最近一次到期的原始累加器（[`Self::take_export`] 取走）。
     exported: Option<(ScheduledRecord, Vec<HistoryAccumulator>)>,
+    /// 最近一次到期的材料 history 累加器（[`Self::take_material_export`] 取走）。
+    exported_material: Option<(ScheduledRecord, f64, Vec<MaterialPatchExport>)>,
     /// 网格 history 逐条记录写（`prepare_buffer(records = 1)` + `netcdf::append`），
     /// 不再整组缓冲。默认关，空间 history 与多进程 root writer 显式打开。
     stream: bool,
+}
+
+/// One patch's accumulated material-history state exported by an SPMD rank when a
+/// material history record is due.
+#[derive(Debug, Clone)]
+pub struct MaterialPatchExport {
+    pub state: Option<colm_core::material::PatchMaterialState>,
+    pub methane: Option<(bool, bool, bool, colm_core::methane::driver::CoreAccumulator)>,
+}
+
+struct MaterialPatchView<'a> {
+    state: Option<&'a colm_core::material::PatchMaterialState>,
+    methane: Option<(bool, bool, bool, colm_core::methane::driver::CoreAccumulator)>,
+}
+
+fn write_mat_acc(out: &mut Vec<u8>, acc: &colm_core::material::MaterialAccumulators) {
+    for &v in &[
+        acc.precip,
+        acc.vapor_exchange,
+        acc.water_precip,
+        acc.evap,
+        acc.water_evap_gross,
+        acc.transp,
+        acc.transp_src,
+        acc.water_transp,
+        acc.soilevap,
+        acc.water_soilevap,
+        acc.canopyevap,
+        acc.water_canopyevap,
+        acc.subl,
+        acc.water_subl,
+        acc.wetland_evap,
+        acc.water_wetland_evap,
+        acc.rsur,
+        acc.rsub,
+        acc.rnof,
+        acc.water_rnof,
+        acc.bgc_leach,
+        acc.qinfl,
+        acc.qcharge,
+        acc.ldew_mass,
+        acc.wa_mass,
+        acc.wa_debt_mass,
+        acc.aquifer_actual_mass,
+        acc.wdsrf_mass,
+        acc.wetwat_mass,
+        acc.surface_residue_mass,
+        acc.subsurface_residue_mass,
+        acc.layer_dry_mass,
+        acc.solid_mass,
+        acc.scv_mass,
+    ] {
+        write_f64(out, v);
+    }
+    for &v in &acc.soil_mass {
+        write_f64(out, v);
+    }
+    for &v in &acc.snow_mass {
+        write_f64(out, v);
+    }
+}
+
+fn read_mat_acc(r: &mut ByteReader<'_>) -> Result<colm_core::material::MaterialAccumulators> {
+    let mut acc = colm_core::material::MaterialAccumulators::default();
+    acc.precip = r.f64()?;
+    acc.vapor_exchange = r.f64()?;
+    acc.water_precip = r.f64()?;
+    acc.evap = r.f64()?;
+    acc.water_evap_gross = r.f64()?;
+    acc.transp = r.f64()?;
+    acc.transp_src = r.f64()?;
+    acc.water_transp = r.f64()?;
+    acc.soilevap = r.f64()?;
+    acc.water_soilevap = r.f64()?;
+    acc.canopyevap = r.f64()?;
+    acc.water_canopyevap = r.f64()?;
+    acc.subl = r.f64()?;
+    acc.water_subl = r.f64()?;
+    acc.wetland_evap = r.f64()?;
+    acc.water_wetland_evap = r.f64()?;
+    acc.rsur = r.f64()?;
+    acc.rsub = r.f64()?;
+    acc.rnof = r.f64()?;
+    acc.water_rnof = r.f64()?;
+    acc.bgc_leach = r.f64()?;
+    acc.qinfl = r.f64()?;
+    acc.qcharge = r.f64()?;
+    acc.ldew_mass = r.f64()?;
+    acc.wa_mass = r.f64()?;
+    acc.wa_debt_mass = r.f64()?;
+    acc.aquifer_actual_mass = r.f64()?;
+    acc.wdsrf_mass = r.f64()?;
+    acc.wetwat_mass = r.f64()?;
+    acc.surface_residue_mass = r.f64()?;
+    acc.subsurface_residue_mass = r.f64()?;
+    acc.layer_dry_mass = r.f64()?;
+    acc.solid_mass = r.f64()?;
+    acc.scv_mass = r.f64()?;
+    for s in &mut acc.soil_mass {
+        *s = r.f64()?;
+    }
+    for s in &mut acc.snow_mass {
+        *s = r.f64()?;
+    }
+    Ok(acc)
+}
+
+fn write_water_acc(out: &mut Vec<u8>, w: &colm_core::material::WaterAccumulators) {
+    for &v in &[
+        w.ldew,
+        w.wa,
+        w.wa_debt,
+        w.aquifer_actual,
+        w.wdsrf,
+        w.wetwat,
+        w.scv,
+    ] {
+        write_f64(out, v);
+    }
+    for &v in &w.soil {
+        write_f64(out, v);
+    }
+    for &v in &w.snow {
+        write_f64(out, v);
+    }
+}
+
+fn read_water_acc(r: &mut ByteReader<'_>) -> Result<colm_core::material::WaterAccumulators> {
+    let mut w = colm_core::material::WaterAccumulators::default();
+    w.ldew = r.f64()?;
+    w.wa = r.f64()?;
+    w.wa_debt = r.f64()?;
+    w.aquifer_actual = r.f64()?;
+    w.wdsrf = r.f64()?;
+    w.wetwat = r.f64()?;
+    w.scv = r.f64()?;
+    for s in &mut w.soil {
+        *s = r.f64()?;
+    }
+    for s in &mut w.snow {
+        *s = r.f64()?;
+    }
+    Ok(w)
+}
+
+fn write_core_acc(out: &mut Vec<u8>, c: &colm_core::methane::driver::CoreAccumulator) {
+    for &v in &[
+        c.surf_flux_tot,
+        c.surf_flux_tot_phys,
+        c.balance_residual,
+        c.ch4_clip_credit,
+        c.o2_cap_loss,
+        c.o2_cap_gain,
+        c.prod_tot,
+        c.oxid_tot,
+        c.totcol,
+        c.surf_flux_wetland,
+        c.surf_flux_soil,
+        c.surf_flux_lake,
+        c.surf_flux_rice,
+        c.surf_flux_tot_lake,
+        c.acc_num,
+        c.acc_num_lake,
+    ] {
+        write_f64(out, v);
+    }
+}
+
+fn read_core_acc(r: &mut ByteReader<'_>) -> Result<colm_core::methane::driver::CoreAccumulator> {
+    Ok(colm_core::methane::driver::CoreAccumulator {
+        surf_flux_tot: r.f64()?,
+        surf_flux_tot_phys: r.f64()?,
+        balance_residual: r.f64()?,
+        ch4_clip_credit: r.f64()?,
+        o2_cap_loss: r.f64()?,
+        o2_cap_gain: r.f64()?,
+        prod_tot: r.f64()?,
+        oxid_tot: r.f64()?,
+        totcol: r.f64()?,
+        surf_flux_wetland: r.f64()?,
+        surf_flux_soil: r.f64()?,
+        surf_flux_lake: r.f64()?,
+        surf_flux_rice: r.f64()?,
+        surf_flux_tot_lake: r.f64()?,
+        acc_num: r.f64()?,
+        acc_num_lake: r.f64()?,
+    })
+}
+
+/// Encode per-rank exported material-history patches into a binary frame for SPMD gather.
+pub fn encode_material_export(export: Option<(f64, &[MaterialPatchExport])>) -> Vec<u8> {
+    let Some((nac, patches)) = export else {
+        return vec![0u8];
+    };
+    let mut out = Vec::new();
+    out.push(1u8);
+    write_f64(&mut out, nac);
+    write_u64(&mut out, patches.len() as u64);
+    for p in patches {
+        match &p.state {
+            Some(st) => {
+                out.push(1u8);
+                write_u32(&mut out, st.acc.len() as u32);
+                let has_pools = !st.pools.is_empty();
+                out.push(u8::from(has_pools));
+                for a in &st.acc {
+                    write_mat_acc(&mut out, a);
+                }
+                if has_pools {
+                    write_u32(&mut out, st.pools.len() as u32);
+                    for pool in &st.pools {
+                        write_f64(&mut out, pool.leaf_delta_e);
+                        write_f64(&mut out, pool.leaf_delta_b);
+                        write_f64(&mut out, pool.leaf_water_moles);
+                    }
+                }
+                write_water_acc(&mut out, &st.water_acc);
+            }
+            None => out.push(0u8),
+        }
+        match &p.methane {
+            Some((active, land, lake, acc)) => {
+                out.push(1u8);
+                out.push(u8::from(*active));
+                out.push(u8::from(*land));
+                out.push(u8::from(*lake));
+                write_core_acc(&mut out, acc);
+            }
+            None => out.push(0u8),
+        }
+    }
+    out
+}
+
+/// Parse concatenated per-rank material-history export payloads from `ranks` ranks.
+pub fn parse_material_exports(
+    bytes: &[u8],
+    ranks: usize,
+) -> Result<Option<(f64, Vec<MaterialPatchExport>)>> {
+    let mut r = ByteReader::new(bytes);
+    let mut first_due: Option<bool> = None;
+    let mut first_nac: Option<f64> = None;
+    let mut all_patches = Vec::new();
+    for _ in 0..ranks {
+        let tag = r.u8()?;
+        ensure!(
+            tag <= 1,
+            "unknown material history export tag {tag}"
+        );
+        let due = tag == 1;
+        if let Some(prev) = first_due {
+            ensure!(
+                prev == due,
+                "material history record schedules differ across ranks"
+            );
+        } else {
+            first_due = Some(due);
+        }
+        if !due {
+            continue;
+        }
+        let nac = r.f64()?;
+        if let Some(prev_nac) = first_nac {
+            ensure!(
+                prev_nac == nac,
+                "material history step count differs across ranks ({prev_nac} vs {nac})"
+            );
+        } else {
+            first_nac = Some(nac);
+        }
+        let count = usize::try_from(r.u64()?).context("patch count overflows usize")?;
+        all_patches.reserve(count);
+        for _ in 0..count {
+            let has_state = r.u8()? != 0;
+            let state = if has_state {
+                let n_acc = usize::try_from(r.u32()?).context("acc len overflows")?;
+                let has_pools = r.u8()? != 0;
+                let mut acc = Vec::with_capacity(n_acc);
+                for _ in 0..n_acc {
+                    acc.push(read_mat_acc(&mut r)?);
+                }
+                let pools = if has_pools {
+                    let n_pools = usize::try_from(r.u32()?).context("pool len overflows")?;
+                    let mut out = Vec::with_capacity(n_pools);
+                    for _ in 0..n_pools {
+                        let mut pool = colm_core::material::MaterialPools::allocated(0.0);
+                        pool.leaf_delta_e = r.f64()?;
+                        pool.leaf_delta_b = r.f64()?;
+                        pool.leaf_water_moles = r.f64()?;
+                        out.push(pool);
+                    }
+                    out
+                } else {
+                    Vec::new()
+                };
+                let water_acc = read_water_acc(&mut r)?;
+                Some(colm_core::material::PatchMaterialState {
+                    pools,
+                    aquifer_ref_water: 0.0,
+                    step: Vec::new(),
+                    acc,
+                    water_acc,
+                })
+            } else {
+                None
+            };
+            let has_meth = r.u8()? != 0;
+            let methane = if has_meth {
+                let active = r.u8()? != 0;
+                let land = r.u8()? != 0;
+                let lake = r.u8()? != 0;
+                let acc = read_core_acc(&mut r)?;
+                Some((active, land, lake, acc))
+            } else {
+                None
+            };
+            all_patches.push(MaterialPatchExport { state, methane });
+        }
+    }
+    ensure!(r.finished(), "material history export has trailing bytes");
+    Ok(if first_due == Some(true) {
+        Some((first_nac.unwrap_or(0.0), all_patches))
+    } else {
+        None
+    })
 }
 
 /// 本进程的 `DEF_hist_vars` 开关状态。上游它是 namelist 模块里的全局量，读一次、整个运行不变；
@@ -3316,116 +3913,15 @@ impl HistorySession {
             template.patch,
             template.patch_type
         );
-        let restart = |name: &str| {
-            template.restart_diagnostic(name).with_context(|| {
-                format!(
-                    "the restart has no {name} for masked patch {}",
-                    template.patch
-                )
-            })
-        };
-        let (tref, qref, z0m, emis, coszen) = (
-            restart("tref")?,
-            restart("qref")?,
-            restart("z0m")?,
-            restart("emis")?,
-            restart("coszen")?,
-        );
-        let ground = state.surface_temperature_k();
-        let snow_temperature = template.restart_snow_temperature()?;
         self.plant_hydraulics = template.plant_hydraulics();
         self.variably_saturated = template.physics.variably_saturated_flow;
         self.dynamic_wetland = template.physics.dynamic_wetland;
         self.bgc = template.bgc.as_ref().map(|bgc| bgc.switches);
         let element_surface = self.element_surface;
+        // Validate restart fields eagerly in single-patch job creation as before.
+        let _ = masked_restart_fields(template)?;
         Ok(Box::new(move |accumulator: &mut HistoryAccumulator| {
-            set_lct_snow_state_with(accumulator, 0, template, state, ground, snow_temperature)?;
-            for (name, value) in [
-                ("ldew", state.energy.leaf.canopy_water.total_mm),
-                ("sigf", state.energy.canopy.vegetation_free_fraction),
-                ("green", template.vegetation_greenness),
-                ("tref", tref),
-                ("qref", qref),
-                ("z0m", z0m),
-                ("emis", emis),
-                ("xy_rain", 0.0),
-                ("xy_snow", 0.0),
-            ] {
-                accumulator.scalar(name, 0, value)?;
-            }
-            set_lct_albedo(accumulator, 0, &state.energy, coszen)?;
-            if let Some(element) = element_surface.as_ref() {
-                for (name, value) in [
-                    ("zol", element.zol),
-                    ("rib", element.bulk_richardson),
-                    ("ustar", element.friction_velocity_m_s),
-                    ("qstar", element.humidity_scale),
-                    ("tstar", element.temperature_scale_k),
-                    ("fm", element.momentum_similarity),
-                    ("fh", element.heat_similarity),
-                    ("fq", element.moisture_similarity),
-                    ("us10m", element.wind_10m_eastward_m_s),
-                    ("vs10m", element.wind_10m_northward_m_s),
-                    ("fm10m", element.momentum_at_10m),
-                    ("ustar2", element.similarity_friction_velocity_m_s),
-                ] {
-                    accumulator.scalar(name, 0, value)?;
-                }
-            }
-            // 城市模型：城市状态量照常累加（重启值，g1urbmm 实测，第 543 轮）；城市各项通量停在 `spval`。
-            if let Some(urban) = state.urban.as_ref() {
-                for (name, value) in [
-                    ("t_room", urban.t_room),
-                    ("tafu", urban.tafu),
-                    ("fhac", urban.fhac),
-                    ("fwst", urban.fwst),
-                    ("fach", urban.fach),
-                    ("fhah", urban.fhah),
-                    ("fahe", urban.fahe),
-                    ("fvehc", urban.vehc),
-                    ("fmeta", urban.meta),
-                    ("t_roof", urban.t_roof),
-                    ("t_wall", urban.t_wall),
-                ] {
-                    accumulator.scalar(name, 0, value)?;
-                }
-            }
-            // 湖：重启里的湖层温度与冰比例照常累加。
-            if let Some(lake) = state.lake.as_ref().filter(|_| template.patch_type == 4) {
-                accumulator.layer("t_lake", 0, &lake.column.temperature_k)?;
-                accumulator.layer("lake_icefrac", 0, &lake.column.ice_fraction)?;
-            }
-            if let (Some(runtime), Some(bgc)) = (&template.bgc, &state.bgc) {
-                let first_pft_class = state
-                    .energy
-                    .pft
-                    .as_ref()
-                    .and_then(|pft| pft.parameters.first())
-                    .map(|parameters| parameters.class);
-                set_bgc_history(
-                    &mut MaskedBgcSink {
-                        inner: accumulator,
-                        soil: template.patch_type == 0,
-                    },
-                    0,
-                    runtime,
-                    bgc,
-                    first_pft_class,
-                    state.irrigation.as_deref(),
-                    template.patch_type == 0,
-                )?;
-            }
-            set_ozone_history(accumulator, state.energy.leaf.ozone.as_ref())?;
-            set_sidecar_only(
-                accumulator,
-                template,
-                &state.soil_water,
-                state.lake.as_ref(),
-                tref,
-                state.energy.leaf.canopy_water.rain_mm,
-                state.energy.leaf.canopy_water.snow_mm,
-                None,
-            )
+            accumulate_masked_patch(accumulator, template, state, element_surface)
         }))
     }
 
@@ -3536,6 +4032,7 @@ impl HistorySession {
             snapshot_this_step: true,
             external: false,
             exported: None,
+            exported_material: None,
             stream: false,
         })
     }
@@ -3573,7 +4070,47 @@ impl HistorySession {
         self.exported.take()
     }
 
-    /// 多进程 root 的全局写会话从本地累加会话继承"文件里声明哪些条件列"的开关。
+    /// Return whether material history variables are enabled on this session.
+    pub fn has_material_variables(&self) -> bool {
+        self.material_variables.is_some()
+    }
+
+    /// Take the most recent due material-history patch export (when `external == true`).
+    pub fn take_material_export(&mut self) -> Option<(ScheduledRecord, f64, Vec<MaterialPatchExport>)> {
+        self.exported_material.take()
+    }
+
+    /// Encode this session's dynamically discovered schema flags into 1 byte for SPMD merge.
+    pub fn encode_schema_flags(&self) -> u8 {
+        let mut bits = 0u8;
+        if self.plant_hydraulics {
+            bits |= 1 << 0;
+        }
+        if self.variably_saturated {
+            bits |= 1 << 1;
+        }
+        if self.urban {
+            bits |= 1 << 2;
+        }
+        if self.dynamic_wetland {
+            bits |= 1 << 3;
+        }
+        if self.dynamic_lake {
+            bits |= 1 << 4;
+        }
+        bits
+    }
+
+    /// Merge dynamically discovered schema flags from all SPMD ranks into the root writer.
+    pub fn merge_schema_flag_bits(&mut self, bits: u8) {
+        self.plant_hydraulics |= (bits & (1 << 0)) != 0;
+        self.variably_saturated |= (bits & (1 << 1)) != 0;
+        self.urban |= (bits & (1 << 2)) != 0;
+        self.dynamic_wetland |= (bits & (1 << 3)) != 0;
+        self.dynamic_lake |= (bits & (1 << 4)) != 0;
+    }
+
+    /// 多进程 root 的全局写会话从本地累加会话继承“文件里声明哪些条件列”的开关。
     ///
     /// 这些开关由第一次 `push_*` 现场设定（`plant_hydraulics`、`variably_saturated`、城市、
     /// BGC、动态湿地/湖）；全局写会话不推进 patch，所以要在写记录前复制一份，否则 schema
@@ -3585,7 +4122,9 @@ impl HistorySession {
         self.bgc = other.bgc;
         self.dynamic_wetland = other.dynamic_wetland;
         self.dynamic_lake = other.dynamic_lake;
-        self.material_time_step_seconds = other.material_time_step_seconds;
+        if other.material_time_step_seconds.is_some() {
+            self.material_time_step_seconds = other.material_time_step_seconds;
+        }
     }
 
     /// root 的全局会话：装上从各 rank 收来的原始累加器（按全局 patch 顺序），随后
@@ -3820,27 +4359,13 @@ impl HistorySession {
         output: &'a colm_core::GlacierStepOutput,
         reference: HistoryReferenceState,
     ) -> Result<HistoryJob<'a>> {
-        let water_balance_error = if template.physics.variably_saturated_flow {
-            output.water_balance_error_mm_s
-        } else {
-            0.0
-        };
-        self.push_non_soil_job(
-            template,
-            state,
-            NonSoilStep {
-                precipitation: &output.precipitation,
-                shortwave: &output.shortwave,
-                thermal: output.thermal,
-                surface_runoff_mm_s: output.surface_runoff_mm_s,
-                total_runoff_mm_s: output.total_runoff_mm_s,
-                water_balance_error_mm_s: water_balance_error,
-                writes_runoff_split: template.physics.variably_saturated_flow,
-            },
-            reference,
-            &VEGETATED_ONLY_VARIABLES,
-            Vec::new(),
-        )
+        self.plant_hydraulics = template.plant_hydraulics();
+        self.variably_saturated = template.physics.variably_saturated_flow;
+        self.bgc = template.bgc.as_ref().map(|bgc| bgc.switches);
+        let element_surface = self.element_surface;
+        Ok(Box::new(move |accumulator: &mut HistoryAccumulator| {
+            accumulate_glacier_patch(accumulator, template, state, output, reference, element_surface)
+        }))
     }
 
     /// 湖 patch 的一步 history：与冰川同一套"非土壤"写法（植被量清零、`frcsat = 1`），
@@ -3865,253 +4390,17 @@ impl HistorySession {
         output: &'a colm_core::LakeStepOutput,
         reference: HistoryReferenceState,
     ) -> Result<HistoryJob<'a>> {
-        let lake = state
+        let _ = state
             .lake
             .as_ref()
             .context("a lake history record needs the lake state")?;
-        let thermal = output.thermal;
-        let dynamic = template.physics.dynamic_lake;
-        self.dynamic_lake = dynamic;
-        // 动态湖：`xerr = errorw/deltim`（`CoLMMAIN.F90:1984-1988`），定深湖恒为 0；`a_lake_deficit` 不累加、
-        // `a_dz_lake` 累加（`MOD_Vars_1DAccFluxes.F90:2485`、`:2502`）。
-        // `deltim` 在 `CoLMMAIN` 里是 `deltim_phy`：水体按 `ceiling(deltim/1800)` 分子步时是子步步长。
-        let water_balance_error = if dynamic {
-            output.water_balance_error_mm / template.colmmain_step_seconds()
-        } else {
-            0.0
-        };
-        let deficit = [LakeLayers::Scalar("lake_deficit", output.lake_deficit_mm_s)];
-        let thickness = [LakeLayers::Layers("dz_lake", &lake.column.thickness_m)];
-        let layers = [
-            LakeLayers::Layers("t_lake", &lake.column.temperature_k),
-            LakeLayers::Layers("lake_icefrac", &lake.column.ice_fraction),
-        ];
-        let extra: Vec<LakeLayers<'a>> = if dynamic {
-            thickness.into_iter().chain(layers).collect()
-        } else {
-            deficit.into_iter().chain(layers).collect()
-        };
-        self.push_non_soil_job(
-            template,
-            state,
-            NonSoilStep {
-                precipitation: &output.precipitation,
-                shortwave: &output.shortwave,
-                thermal: colm_core::GlacierThermalFluxes {
-                    taux: thermal.taux,
-                    tauy: thermal.tauy,
-                    fsena: thermal.fsena,
-                    fevpa: thermal.fevpa,
-                    lfevpa: thermal.lfevpa,
-                    fseng: thermal.fseng,
-                    fevpg: thermal.fevpg,
-                    olrg: thermal.olrg,
-                    fgrnd: thermal.fgrnd,
-                    qseva: thermal.qseva,
-                    qsdew: thermal.qsdew,
-                    qsubl: thermal.qsubl,
-                    qfros: thermal.qfros,
-                    sm: thermal.sm,
-                    tref: thermal.tref,
-                    qref: thermal.qref,
-                    trad: thermal.trad,
-                    errore: 0.0,
-                    emis: thermal.emis,
-                    z0m: thermal.z0m,
-                    zol: thermal.zol,
-                    rib: thermal.rib,
-                    ustar: thermal.ustar,
-                    qstar: thermal.qstar,
-                    tstar: thermal.tstar,
-                    fm: thermal.fm,
-                    fh: thermal.fh,
-                    fq: thermal.fq,
-                    xmf: 0.0,
-                },
-                surface_runoff_mm_s: output.surface_runoff_mm_s,
-                total_runoff_mm_s: output.total_runoff_mm_s,
-                water_balance_error_mm_s: water_balance_error,
-                writes_runoff_split: true,
-            },
-            reference,
-            &LAKE_FILTERED_VARIABLES,
-            extra,
-        )
-    }
-
-    /// 冰川与湖共用的"非土壤" patch 写法。
-    ///
-    /// 上游的 `accumulate_fluxes` 对所有 patch 读同一组全局量：冰川/湖分支写各自的
-    /// 通量，植被那一组在 `CoLMMAIN.F90:2178-2230` 被清零
-    /// （`etr`/`fsenl`/`fevpl`/`assim`/`respc`/`rstfac*`/`gs*`/`laisun`/`laisha`/`green`/
-    /// `qintr`/`qinfl`/`qlayer`/`rootr`/`qcharge` = 0，`frcsat = 1`，
-    /// `qdrip = forc_rain + forc_snow`）。`rss` 不重算，沿用状态里最近一次的值。
-    #[allow(clippy::too_many_arguments)]
-    fn push_non_soil_job<'a>(
-        &mut self,
-        template: &'a StandardLctRestartTemplate,
-        state: &'a StandardLctSnowSoilState,
-        output: NonSoilStep<'a>,
-        reference: HistoryReferenceState,
-        skipped: &'static [&'static str],
-        extra: Vec<LakeLayers<'a>>,
-    ) -> Result<HistoryJob<'a>> {
-        let ground = state.surface_temperature_k();
         self.plant_hydraulics = template.plant_hydraulics();
         self.variably_saturated = template.physics.variably_saturated_flow;
-        // BGC 状态随所有 patch 存（`accumulate_fluxes` 对湖、冰川也累加 BGC 量）。
         self.bgc = template.bgc.as_ref().map(|bgc| bgc.switches);
-        let thermal = output.thermal;
-        let shortwave = output.shortwave;
+        self.dynamic_lake = template.physics.dynamic_lake;
         let element_surface = self.element_surface;
         Ok(Box::new(move |accumulator: &mut HistoryAccumulator| {
-            let accumulator = &mut PatchFilteredSink {
-                inner: accumulator,
-                skipped,
-            };
-            set_lct_snow_state(accumulator, 0, template, state, ground)?;
-            if let (Some(runtime), Some(bgc)) = (&template.bgc, &state.bgc) {
-                set_bgc_history(
-                    accumulator,
-                    0,
-                    runtime,
-                    bgc,
-                    None,
-                    state.irrigation.as_deref(),
-                    false,
-                )?;
-            }
-            // `frcsat = 1` 由末尾 `patchtype > 2` 那一节无条件写，与 VSF 无关。
-            let mut fluxes = vec![
-                ("qinfl", 0.0),
-                ("rnof", output.total_runoff_mm_s),
-                ("rsub", 0.0),
-                ("rsur", output.surface_runoff_mm_s),
-                ("frcsat", 1.0),
-            ];
-            if output.writes_runoff_split {
-                fluxes.extend_from_slice(&[
-                    ("rsur_se", output.surface_runoff_mm_s),
-                    ("rsur_ie", 0.0),
-                ]);
-            }
-            // `qcharge = 0`（`CoLMMAIN.F90:2254`）由 `set_sidecar_only` 写。
-            // `rnet = sabg + sabvsun + sabvsha - olrg + forc_frl`（`MOD_Vars_1DAccFluxes.F90:2093`）
-            let net_radiation = shortwave.ground_absorbed_w_m2
-                + shortwave.sunlit_absorbed_w_m2
-                + shortwave.shaded_absorbed_w_m2
-                - thermal.olrg
-                + reference.downward_longwave_w_m2;
-            let water_balance_error = output.water_balance_error_mm_s;
-            for (name, value) in fluxes.into_iter().chain([
-                ("fsena", thermal.fsena),
-                ("fevpa", thermal.fevpa),
-                ("etr", 0.0),
-                ("sabg", shortwave.ground_absorbed_w_m2),
-                ("fsenl", 0.0),
-                ("fseng", thermal.fseng),
-                ("fevpl", 0.0),
-                ("fevpg", thermal.fevpg),
-                ("sabvsun", shortwave.sunlit_absorbed_w_m2),
-                ("sabvsha", shortwave.shaded_absorbed_w_m2),
-                ("rnet", net_radiation),
-                ("olrg", thermal.olrg),
-                ("emis", thermal.emis),
-                // `r_trad = (olrg/stefnc)**0.25`，与 `GLACIER_TEMP` 的 `trad` 同式。
-                ("trad", thermal.trad),
-                ("fgrnd", thermal.fgrnd),
-                ("lfevpa", thermal.lfevpa),
-                ("xerr", water_balance_error),
-                // 分支里 `zerr = errore`（`CoLMMAIN.F90:1751`），但末尾 `patchtype > 2` 那一节
-                // 又把它清成 0（`:2230`），history 读到的是后者。
-                ("zerr", 0.0),
-                ("assim", 0.0),
-                ("assimsun", 0.0),
-                ("assimsha", 0.0),
-                ("respc", 0.0),
-                ("etrsun", 0.0),
-                ("etrsha", 0.0),
-                ("gssun", 0.0),
-                ("gssha", 0.0),
-                ("rstfacsun", 0.0),
-                ("rstfacsha", 0.0),
-                // 不重算，但它是 module 变量：动态湖的干湖步（走土壤分支）会改写它，之后的湿湖步
-                // 读到的是那个值，不是起跑重启里的。
-                ("rss", state.energy.soil_surface_resistance_s_m),
-                ("ldew", 0.0),
-                ("qintr", 0.0),
-                (
-                    "qdrip",
-                    output.precipitation.convective_rain_kg_m2_s
-                        + output.precipitation.large_scale_rain_kg_m2_s
-                        + (output.precipitation.convective_snow_kg_m2_s
-                            + output.precipitation.large_scale_snow_kg_m2_s),
-                ),
-                ("sigf", 0.0),
-                ("green", 0.0),
-                ("laisun", 0.0),
-                ("laisha", 0.0),
-            ]) {
-                ensure!(
-                    value.is_finite(),
-                    "the non-soil history value for {name} is not finite"
-                );
-                accumulator.scalar(name, 0, value)?;
-            }
-            set_glacier_surface_diagnostics(
-                accumulator,
-                &thermal,
-                reference,
-                &template.physics,
-                element_surface.as_ref(),
-            )?;
-            // `h2osoi` 对每个 patch 都按液/冰重算（`CoLMMAIN.F90:2260`），`qlayer`/`rootr` 在
-            // `patchtype > 2` 那一节清零（`:2233`、`:2246`）；历史按 `patchtype` 过滤掉它们。
-            set_lct_derived_soil(
-                accumulator,
-                0,
-                template.soil_layer_thickness_m(),
-                &state.soil_water,
-            )?;
-            let layers = template.soil_layer_thickness_m().len();
-            accumulator.layer("qlayer", 0, &vec![0.0; layers + 1])?;
-            accumulator.layer("rootr", 0, &vec![0.0; layers])?;
-            // 冰川/湖：`ldew_rain = ldew_snow = qcharge = 0`（`CoLMMAIN.F90:2218-2254`）；
-            // VSF 打开时 `acc1d(qcharge)` 整个不调（`MOD_Vars_1DAccFluxes.F90:2135`）。
-            set_ozone_history(accumulator, state.energy.leaf.ozone.as_ref())?;
-            set_sidecar_only(
-                accumulator,
-                template,
-                &state.soil_water,
-                state.lake.as_ref(),
-                thermal.tref,
-                0.0,
-                0.0,
-                (!template.physics.variably_saturated_flow).then_some(0.0),
-            )?;
-            set_shortwave_bands(accumulator, 0, shortwave)?;
-            set_lct_water_storage(
-                accumulator,
-                0,
-                &state.soil_water,
-                0.0,
-                state.snow.water_equivalent_kg_m2,
-                template.water_storage_tail_mm(&state.soil_water),
-            )?;
-            set_lct_albedo(
-                accumulator,
-                0,
-                &state.energy,
-                reference.surface_cosine_zenith,
-            )?;
-            set_lct_forcing_mirrors(accumulator, 0, reference, output.precipitation)?;
-            for entry in &extra {
-                match entry {
-                    LakeLayers::Scalar(name, value) => accumulator.scalar(name, 0, *value)?,
-                    LakeLayers::Layers(name, values) => accumulator.layer(name, 0, values)?,
-                }
-            }
-            Ok(())
+            accumulate_lake_patch(accumulator, template, state, output, reference, element_surface)
         }))
     }
 
@@ -4136,154 +4425,16 @@ impl HistorySession {
         output: &'a colm_core::UrbanStepOutput,
         reference: HistoryReferenceState,
     ) -> Result<HistoryJob<'a>> {
-        let urban = state
+        let _ = state
             .urban
             .as_ref()
             .context("an urban history record needs the urban state")?;
-        let ground = state.surface_temperature_k();
         self.plant_hydraulics = false;
         self.variably_saturated = template.physics.variably_saturated_flow;
         self.urban = true;
-        let thermal = &output.thermal;
-        let shortwave = &output.shortwave;
         let element_surface = self.element_surface;
         Ok(Box::new(move |accumulator: &mut HistoryAccumulator| {
-            set_lct_snow_state(accumulator, 0, template, state, ground)?;
-            let fluxes = vec![
-                ("rsur", output.rsur),
-                ("rnof", output.rnof),
-                ("rsub", output.rnof - output.rsur),
-                ("qinfl", output.qinfl),
-                ("qintr", output.qintr),
-                ("qdrip", output.qdrip),
-            ];
-            set_ozone_history(accumulator, state.energy.leaf.ozone.as_ref())?;
-            set_sidecar_only(
-                accumulator,
-                template,
-                &state.soil_water,
-                state.lake.as_ref(),
-                thermal.tref,
-                state.energy.leaf.canopy_water.rain_mm,
-                state.energy.leaf.canopy_water.snow_mm,
-                // 城市水文不走 `WATER_VSF`，`qcharge` 每步都有值；但 VSF 打开时
-                // `acc1d(qcharge)` 整个不调（`MOD_Vars_1DAccFluxes.F90:2135`）。
-                (!template.physics.variably_saturated_flow).then_some(output.qcharge),
-            )?;
-            // `rnet = sabg + sabvsun + sabvsha - olrg + forc_frl`
-            let net_radiation = thermal.sabg + output.sabvsun + 0.0 - thermal.olrg
-                + reference.downward_longwave_w_m2;
-            for (name, value) in fluxes.into_iter().chain([
-                ("fsena", thermal.fsena),
-                ("fevpa", thermal.fevpa),
-                ("lfevpa", thermal.lfevpa),
-                ("fsenl", thermal.fsenl),
-                ("fevpl", thermal.fevpl),
-                ("etr", thermal.etr),
-                ("fseng", thermal.fseng),
-                ("fevpg", thermal.fevpg),
-                ("fgrnd", thermal.fgrnd),
-                ("sabvsun", output.sabvsun),
-                ("sabvsha", 0.0),
-                ("sabg", thermal.sabg),
-                ("olrg", thermal.olrg),
-                ("rnet", net_radiation),
-                ("emis", thermal.emis),
-                ("trad", thermal.trad),
-                ("xerr", output.xerr),
-                ("zerr", output.zerr),
-                ("assim", thermal.assim),
-                ("respc", thermal.respc),
-                // UrbanTHERMAL's rss is local; the host diagnostic retains its previous value.
-                ("rss", state.energy.soil_surface_resistance_s_m),
-                // `CoLMDRIVER.F90:354` 把城市的 `rstfac` 接到 `rstfacsun_out`；
-                // `rstfacsha_out` 城市分支不碰，保持 `spval`。
-                ("rstfacsun", thermal.rstfac),
-                ("ldew", state.energy.leaf.canopy_water.total_mm),
-                ("sigf", state.energy.canopy.vegetation_free_fraction),
-                ("green", 1.0),
-                ("laisun", state.energy.canopy.leaf_area_index),
-                ("laisha", 0.0),
-                ("t_room", urban.t_room),
-                ("tafu", urban.tafu),
-                ("fhac", urban.fhac),
-                ("fwst", urban.fwst),
-                ("fach", urban.fach),
-                ("fhah", urban.fhah),
-                // `a_fahe` 每步累加（`MOD_Vars_1DAccFluxes.F90:2225`）但不写出历史，只进旁车。
-                ("fahe", urban.fahe),
-                ("fvehc", urban.vehc),
-                ("fmeta", urban.meta),
-                ("fsenroof", thermal.fsen_roof),
-                ("fsenwsun", thermal.fsen_wsun),
-                ("fsenwsha", thermal.fsen_wsha),
-                ("fsengimp", thermal.fsen_gimp),
-                ("fsengper", thermal.fsen_gper),
-                ("lfevproof", thermal.lfevp_roof),
-                ("lfevpgimp", thermal.lfevp_gimp),
-                ("lfevpgper", thermal.lfevp_gper),
-                ("t_roof", urban.t_roof),
-                ("t_wall", urban.t_wall),
-            ]) {
-                ensure!(
-                    value.is_finite(),
-                    "the urban history value for {name} is not finite"
-                );
-                accumulator.scalar(name, 0, value)?;
-            }
-            // 城市分支（`CoLMMAIN_Urban`）不碰这些 `*_out`/土壤水量，它们停在分配值 `spval`：
-            // `acc1d` 跳过，但写网格时 `filter = patchtype < 99`（`qlayer` 是 `<= 2`）仍把城市 patch 的
-            // 面积算进分母。交一次 `spval` 让它计入分母、不进和。`rootr` 在 `CoLMMAIN_Urban` 里是
-            // 局部量（`CoLMDRIVER` 只把 patch 的 `rootr(1:,i)` 交给 `CoLMMAIN`），所以同样停在 `spval`。
-            for name in [
-                "assimsun",
-                "assimsha",
-                "etrsun",
-                "etrsha",
-                "gssun",
-                "gssha",
-                "rstfacsha",
-                "frcsat",
-                "rsur_se",
-                "rsur_ie",
-            ] {
-                accumulator.scalar(name, 0, colm_core::MISSING)?;
-            }
-            let layers = template.soil_layer_thickness_m().len();
-            accumulator.layer("qlayer", 0, &vec![colm_core::MISSING; layers + 1])?;
-            accumulator.layer("rootr", 0, &vec![colm_core::MISSING; layers])?;
-            // `fsen_urbl`/`lfevp_urbl` 是 `spval` 时 `acc1d` 跳过，文件里留填充值
-            for (name, value) in [
-                ("fsenurbl", urban.fsen_urbl),
-                ("lfevpurbl", urban.lfevp_urbl),
-            ] {
-                if let Some(value) = value {
-                    accumulator.scalar(name, 0, value)?;
-                }
-            }
-            let surface = urban_surface_fluxes(output);
-            set_glacier_surface_diagnostics(
-                accumulator,
-                &surface,
-                reference,
-                &template.physics,
-                element_surface.as_ref(),
-            )?;
-            set_urban_shortwave_bands(accumulator, 0, shortwave, reference)?;
-            set_lct_derived_soil(
-                accumulator,
-                0,
-                template.soil_layer_thickness_m(),
-                &state.soil_water,
-            )?;
-            set_water_storage_with_total(accumulator, 0, &state.soil_water, output.wat)?;
-            set_lct_albedo(
-                accumulator,
-                0,
-                &state.energy,
-                reference.surface_cosine_zenith,
-            )?;
-            set_lct_forcing_mirrors(accumulator, 0, reference, &output.precipitation)
+            accumulate_urban_patch(accumulator, template, state, output, reference, element_surface)
         }))
     }
 
@@ -4306,152 +4457,24 @@ impl HistorySession {
         output: &'a colm_core::StandardLctSnowSoilOutput,
         reference: HistoryReferenceState,
     ) -> Result<HistoryJob<'a>> {
-        let ground = state.surface_temperature_k();
         self.plant_hydraulics = template.plant_hydraulics();
         self.variably_saturated = template.physics.variably_saturated_flow;
         self.bgc = template.bgc.as_ref().map(|bgc| bgc.switches);
         self.dynamic_wetland = template.physics.dynamic_wetland;
         // 干湖步（`is_dry_lake`）也走这里：patchtype 仍是 4，历史的 `patchtype` 过滤照湖来。
-        let dry_lake = template.patch_type == 4;
-        if dry_lake {
+        if template.patch_type == 4 {
             self.dynamic_lake = template.physics.dynamic_lake;
         }
-        let variably_saturated = self.variably_saturated;
         let element_surface = self.element_surface;
         Ok(Box::new(move |accumulator: &mut HistoryAccumulator| {
-            let lake_filter: &'static [&'static str] = if dry_lake {
-                &LAKE_FILTERED_VARIABLES
-            } else {
-                &[]
-            };
-            let accumulator = &mut PatchFilteredSink {
-                inner: accumulator,
-                skipped: lake_filter,
-            };
-            if let Some(lake) = state.lake.as_ref().filter(|_| dry_lake) {
-                // 步末重建过的湖层（`CoLMMAIN.F90:1457-1469`）；动态湖不写 `lake_deficit`。
-                accumulator.layer("dz_lake", 0, &lake.column.thickness_m)?;
-                accumulator.layer("t_lake", 0, &lake.column.temperature_k)?;
-                accumulator.layer("lake_icefrac", 0, &lake.column.ice_fraction)?;
-            }
-            if let (Some(runtime), Some(bgc)) = (&template.bgc, &state.bgc) {
-                let first_pft_class = state
-                    .energy
-                    .pft
-                    .as_ref()
-                    .and_then(|pft| pft.parameters.first())
-                    .map(|parameters| parameters.class);
-                set_bgc_history(
-                    accumulator,
-                    0,
-                    runtime,
-                    bgc,
-                    first_pft_class,
-                    state.irrigation.as_deref(),
-                    template.patch_type == 0,
-                )?;
-            }
-            set_lct_snow_state(accumulator, 0, template, state, ground)?;
-            set_lct_fluxes(accumulator, 0, &output.water.soil, variably_saturated)?;
-            let as_soil = StandardLctSoilOutput {
-                energy: output.energy.clone(),
-                water: output.water.soil.clone(),
-            };
-            set_lct_energy_fluxes(accumulator, 0, &as_soil)?;
-            set_lct_surface_budget(accumulator, 0, &as_soil)?;
-            // 这一句原先漏了：十三个地表诊断量在 `declare_lct_variables` 里声明了，
-            // 却从来没有被填过，写出来的 `f_taux`/`f_tauy`/`f_z0m`/`f_zol` … 一直是
-            // NetCDF 的填充值。实测 CN-Cng 的积雪分支 history 里这三个是 NaN，
-            // 而 Fortran 有值 —— "声明了但没人写"不会报错，只会静默留下一列空洞。
-            set_lct_surface_diagnostics_with(
-                accumulator,
-                0,
-                &output.energy,
-                reference,
-                &template.physics,
-                element_surface.as_ref(),
-            )?;
-            set_lct_stomatal_diagnostics(accumulator, 0, &output.energy)?;
-            set_lct_radiation_bands(accumulator, 0, &output.energy)?;
-            set_lct_canopy_geometry(accumulator, 0, &state.energy, &output.energy, template)?;
-            // `h2osoi`/`wat` 是 `CoLMMAIN` 末尾算的时间变量，在 `bgc_driver` 之前：灌溉的地下水取水
-            // （非 VSF）改过的土壤水不进它们；`wa_inst`/`wdsrf_inst` 则是写历史时的状态。
-            let main_water = output
-                .irrigation_balance
-                .as_ref()
-                .map_or(&state.soil_water, |balance| &balance.soil_water);
-            set_lct_derived_soil(
-                accumulator,
-                0,
-                template.soil_layer_thickness_m(),
-                main_water,
-            )?;
-            let total = lct_water_total(
-                main_water,
-                state.energy.leaf.canopy_water.total_mm,
-                state.snow.water_equivalent_kg_m2,
-                template.water_storage_tail_mm(main_water),
-            )?;
-            set_water_storage_with_total(accumulator, 0, &state.soil_water, total)?;
-            set_lct_canopy_water(accumulator, 0, &state.energy, &output.energy)?;
-            set_lct_soil_resistance(accumulator, 0, &output.energy)?;
-            set_lct_albedo(
-                accumulator,
-                0,
-                &state.energy,
-                reference.surface_cosine_zenith,
-            )?;
-            set_lct_forcing_mirrors(accumulator, 0, reference, &output.energy.precipitation)?;
-            // 湿地（patchtype 2）：`endwb` 在 VSF 时再加 `wetwat`（`CoLMMAIN.F90:1485-1489`），
-            // 非 VSF 时 `errorw = 0`（`:1532`）；`f_wetwat*`/`f_wetzwt` 只在湿地上写
-            // （`MOD_Hist.F90` 的 `filter = patchtype == 2`）。
-            let wetland = template.patch_type == 2;
-            set_ozone_history(accumulator, state.energy.leaf.ozone.as_ref())?;
-            set_sidecar_only(
+            accumulate_lct_snow_patch(
                 accumulator,
                 template,
-                &state.soil_water,
-                state.lake.as_ref(),
-                output.energy.leaf.air_temperature_2m_k,
-                state.energy.leaf.canopy_water.rain_mm,
-                state.energy.leaf.canopy_water.snow_mm,
-                (!variably_saturated).then_some(output.water.soil.recharge_mm_s),
-            )?;
-            // 灌溉打开时 `endwb` 取 `bgc_driver` 之前的土壤水与 `waterstorage`（见
-            // `StandardLctSnowSoilOutput::irrigation_balance`）；其余历史量是 BGC 之后的状态。
-            let pre_lateral = accumulator
-                .inner
-                .overrides
-                .as_mut()
-                .and_then(|overrides| overrides.balance_water.take());
-            let (balance_water, irrigation_storage) = match &output.irrigation_balance {
-                Some(balance) => (&balance.soil_water, Some(balance.storage_mm)),
-                None => (pre_lateral.as_ref().unwrap_or(&state.soil_water), None),
-            };
-            let mut end_water = colm_core::total_water_storage_mm(
-                balance_water,
-                state.energy.leaf.canopy_water.total_mm,
-                state.snow.water_equivalent_kg_m2,
-                irrigation_storage,
-            );
-            if wetland && variably_saturated {
-                end_water += balance_water.wetland_water_mm;
-            }
-            if wetland && !variably_saturated {
-                set_lct_balance_errors(
-                    &mut DroppedSink {
-                        inner: &mut *accumulator,
-                        dropped: &["xerr"],
-                    },
-                    0,
-                    &as_soil,
-                    end_water,
-                    reference,
-                )?;
-                accumulator.scalar("xerr", 0, 0.0)
-            } else {
-                set_lct_balance_errors(accumulator, 0, &as_soil, end_water, reference)
-            }
+                state,
+                output,
+                reference,
+                element_surface,
+            )
         }))
     }
 
@@ -4498,6 +4521,37 @@ impl HistorySession {
         self
     }
 
+    /// Write a due material history record on SPMD root using pre-gathered global patch data.
+    pub fn write_due_material_record(
+        &mut self,
+        end: CalendarTime,
+        nac: f64,
+        patches: &[MaterialPatchExport],
+    ) -> Result<Option<PathBuf>> {
+        ensure!(
+            !self.external,
+            "the external-writer session cannot write material history"
+        );
+        let Some(material) = self.material_variables.as_ref() else {
+            return Ok(None);
+        };
+        let Some(record) = self.records.get(material.cursor).cloned() else {
+            return Ok(None);
+        };
+        ensure!(
+            tick_of(end)? == record.write_at_tick,
+            "material history schedule mismatch at write_due_material_record"
+        );
+        let views: Vec<MaterialPatchView<'_>> = patches
+            .iter()
+            .map(|p| MaterialPatchView {
+                state: p.state.as_ref(),
+                methane: p.methane,
+            })
+            .collect();
+        self.write_material_record_at(end, &record, nac, &views)
+    }
+
     /// 一步结束、主 history 已推进之后调用（`hist_out` 里的 `mt_hist_out` 与
     /// `flush_Material_Acc`）。预热期直接返回，既不计步也不清零（上游 `hist_out` 提前返回）。
     pub fn push_material(
@@ -4506,14 +4560,6 @@ impl HistorySession {
         is_spinup: bool,
         states: &mut [colm_core::StandardLctSnowSoilState],
     ) -> Result<Option<PathBuf>> {
-        use colm_core::material::hist;
-        // `forcmask_pch`：材料历史的各 `filter` 都与上它（`MOD_Material_Hist.F90:229/261/644/657`）。
-        let forcing_mask = self.forcing_mask.clone();
-        let forcmask_ok = |patch: usize| {
-            forcing_mask
-                .as_ref()
-                .is_none_or(|mask| mask.get(patch).copied().unwrap_or(true))
-        };
         let Some(material) = self.material_variables.as_mut() else {
             return Ok(None);
         };
@@ -4522,6 +4568,7 @@ impl HistorySession {
         }
         material.steps += 1;
         let methane_core = material.methane_core;
+        let has_isotopes = material.set.materials.iter().any(|m| m.is_isotope());
         // CH4 `core` history：每步累加（`accumulate_methane_fluxes`），与材料同在预热期之后。
         // 不写 CH4 history 时上游也不累加（`methane_history_accumulation_mode == 0`）。
         for (patch, state) in states.iter_mut().enumerate().filter(|_| methane_core) {
@@ -4538,39 +4585,154 @@ impl HistorySession {
         if tick_of(end)? != record.write_at_tick {
             return Ok(None);
         }
+        let nac = material.steps as f64;
+        let methane_tuple =
+            |state: &colm_core::StandardLctSnowSoilState, patch_type: i32| {
+                if !methane_core {
+                    return None;
+                }
+                let bgc = state.bgc.as_deref()?;
+                let methane = bgc.methane.as_deref()?;
+                let active = methane.history_active_or_default(patch_type);
+                let land = patch_type < 99;
+                let lake = patch_type == 4 && methane.last.is_some();
+                Some((active, land, lake, bgc.methane_acc))
+            };
+        let out = if self.external {
+            let exported = states
+                .iter()
+                .enumerate()
+                .map(|(patch, state)| {
+                    let mat_state = state.material.as_deref().map(|track| {
+                        let pools = if has_isotopes {
+                            track
+                                .state
+                                .pools
+                                .iter()
+                                .map(|p| {
+                                    let mut mini =
+                                        colm_core::material::MaterialPools::allocated(0.0);
+                                    mini.leaf_delta_e = p.leaf_delta_e;
+                                    mini.leaf_delta_b = p.leaf_delta_b;
+                                    mini.leaf_water_moles = p.leaf_water_moles;
+                                    mini
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        colm_core::material::PatchMaterialState {
+                            pools,
+                            aquifer_ref_water: 0.0,
+                            step: Vec::new(),
+                            acc: track.state.acc.clone(),
+                            water_acc: track.state.water_acc.clone(),
+                        }
+                    });
+                    MaterialPatchExport {
+                        state: mat_state,
+                        methane: methane_tuple(state, material.patch_types[patch]),
+                    }
+                })
+                .collect();
+            self.exported_material = Some((record.clone(), nac, exported));
+            material.cursor += 1;
+            material.steps = 0;
+            Ok(None)
+        } else {
+            let views: Vec<MaterialPatchView<'_>> = states
+                .iter()
+                .enumerate()
+                .map(|(patch, state)| MaterialPatchView {
+                    state: state.material.as_deref().map(|t| &t.state),
+                    methane: methane_tuple(state, material.patch_types[patch]),
+                })
+                .collect();
+            self.write_material_record_at(end, &record, nac, &views)
+        };
+        let written = out?;
+        // 运行终点不在自然边界上：上游先存原始窗口再写这一条（`MOD_Hist.F90:270`）。
+        if !record.natural_boundary {
+            let raw = states
+                .iter()
+                .map(|state| crate::material_sidecar::RawMaterials {
+                    material: state
+                        .material
+                        .as_deref()
+                        .map(|track| crate::material_sidecar::PatchAccumulators::of(&track.state)),
+                    methane: state
+                        .bgc
+                        .as_deref()
+                        .filter(|bgc| bgc.methane.is_some())
+                        .map(|bgc| bgc.methane_acc),
+                })
+                .collect();
+            *self.material_raw_at_end.lock().expect("material raw lock") = Some(raw);
+        }
+        for state in states.iter_mut() {
+            if let Some(track) = state.material.as_deref_mut() {
+                track.state.flush_accumulators();
+            }
+            if let Some(bgc) = state.bgc.as_deref_mut() {
+                bgc.methane_acc = colm_core::methane::driver::CoreAccumulator::default();
+            }
+        }
+        Ok(written)
+    }
+
+    fn write_material_record_at(
+        &mut self,
+        end: CalendarTime,
+        record: &ScheduledRecord,
+        nac: f64,
+        views: &[MaterialPatchView<'_>],
+    ) -> Result<Option<PathBuf>> {
+        use colm_core::material::hist;
+        let forcing_mask = self.forcing_mask.clone();
+        let forcmask_ok = |patch: usize| {
+            forcing_mask
+                .as_ref()
+                .is_none_or(|mask| mask.get(patch).copied().unwrap_or(true))
+        };
         let records_in_group = self
             .records
             .iter()
             .filter(|scheduled| scheduled.suffix == record.suffix)
             .count();
+        let grid = self.grid.clone();
+        let vector = self.vector.clone();
+        let dimensions = self.dimensions;
+        let site = self.site;
+        let material_dt = self.material_time_step_seconds;
+        let material = self
+            .material_variables
+            .as_mut()
+            .context("material_variables must be present")?;
+        let methane_core = material.methane_core;
         if material.open.as_ref().map(|(suffix, _, _)| suffix) != Some(&record.suffix) {
-            let mut buffer = HistoryBuffers::new(self.dimensions, self.site, records_in_group);
-            if let Some(grid) = &self.grid {
+            let mut buffer = HistoryBuffers::new(dimensions, site, records_in_group);
+            if let Some(grid) = &grid {
                 buffer = buffer.with_grid(std::sync::Arc::clone(grid))?;
                 // 网格的材料文件与主文件一样带窗口变量（`MOD_Hist.F90:319-361`）。
-                if self.material_time_step_seconds.is_some() {
+                if material_dt.is_some() {
                     buffer.enable_windows();
                 }
             }
-            if let Some(vector) = &self.vector {
+            if let Some(vector) = &vector {
                 buffer = buffer.with_vector(std::sync::Arc::clone(vector))?;
             }
             material.open = Some((record.suffix.clone(), buffer, Vec::new()));
         }
-        let nac = material.steps as f64;
-        let patches = states.len();
-        let grid = self.grid.clone();
-        let vector = self.vector.clone();
+        let patches = views.len();
         let (_, buffer, variables) = material.open.as_mut().expect("just opened");
         buffer.set_time(record.record, i32::try_from(record.label_minutes)?)?;
-        if let (Some(deltim), true) = (self.material_time_step_seconds, grid.is_some()) {
+        if let (Some(deltim), true) = (material_dt, grid.is_some()) {
             let minutes = colm_hist::time::minutes_from_1900(end.year)
                 + (i64::from(end.julian_day) - 1) * 1440
                 + i64::from(end.seconds / 60);
             let end_minutes = minutes as f64 + f64::from(end.seconds % 60) / 60.0;
             buffer.set_window(record.record, nac * deltim, end_minutes)?;
         }
-        // 文件里的变量：逐材料、逐表项（同 `mt_hist_out` 的写出顺序）。
         let mut index = 0;
         for itrc in material.set.transport_indices() {
             let descriptor = &material.set.materials[itrc];
@@ -4590,7 +4752,6 @@ impl HistorySession {
                 } else {
                     1
                 };
-                // 网格写出时第二维是格子（`lat*lon`），向量是单元，单点是 patch。
                 let columns = match (grid.as_ref(), vector.as_ref()) {
                     (Some(grid), _) => grid.lat.len() * grid.lon.len(),
                     (None, Some(vector)) => vector.elmindex.len(),
@@ -4607,17 +4768,13 @@ impl HistorySession {
                 }
                 let file_variable = &mut variables[index];
                 if let Some(vector) = vector.as_ref() {
-                    // `MOD_Material_Hist` 的 `Vector` 支（`write_history_material_vector_2d/3d` 与
-                    // `aggregate_to_vector_and_write_2d`）：比值/δ 先在单元里对材料量与水量各做
-                    // `sum(subfrc*x, mask)` 再相除；均值类按 `subfrc` 加权平均。`filter` 是变量自己的。
-                    let track = |patch: usize| -> Result<&colm_core::material::PatchMaterialState> {
-                        states[patch]
-                            .material
-                            .as_deref()
-                            .map(|track| &track.state)
-                            .context("a material history needs every patch to carry material state")
-                    };
-                    let tracks = (0..patches).map(track).collect::<Result<Vec<_>>>()?;
+                    let tracks = views
+                        .iter()
+                        .map(|v| {
+                            v.state
+                                .context("a material history needs every patch to carry material state")
+                        })
+                        .collect::<Result<Vec<_>>>()?;
                     let keep = |p: usize| {
                         variable
                             .patch_filter
@@ -4631,7 +4788,6 @@ impl HistorySession {
                             .iter()
                             .map(|state| hist::soisno_layer_pairs(itrc, state))
                             .collect();
-                        // `layer` 索引的是每个 patch 的内层，不是 `pairs` 本身。
                         #[allow(clippy::needless_range_loop)]
                         for layer in 0..width {
                             let sums = vector.pair_sums(
@@ -4716,12 +4872,9 @@ impl HistorySession {
                     continue;
                 }
                 if let Some(grid) = grid.as_ref() {
-                    // `mt_hist_out` 的网格支：`sumarea` 用陆面 `filter`（`patchtype < 99`，
-                    // `patchmask` 在 Rust 空间运行里恒真），分子按各变量自己的 `filter`，
-                    // `pset2grid` 按 patch 序、再按份序累加。
                     let mut cells = vec![hist::GridCell::default(); columns * width];
-                    for (patch, state) in states.iter().enumerate() {
-                        let track = state.material.as_deref().context(
+                    for (patch, view) in views.iter().enumerate() {
+                        let st = view.state.context(
                             "a material history needs every patch to carry material state",
                         )?;
                         let patch_type = material.patch_types[patch];
@@ -4731,9 +4884,9 @@ impl HistorySession {
                             variable
                                 .patch_filter
                                 .admits(patch_type, forcmask_ok(patch), true);
-                        let pairs = layered.then(|| hist::soisno_layer_pairs(itrc, &track.state));
+                        let pairs = layered.then(|| hist::soisno_layer_pairs(itrc, st));
                         let term = (!layered).then(|| {
-                            hist::patch_term(variable, descriptor, itrc, &track.state, nac)
+                            hist::patch_term(variable, descriptor, itrc, st, nac)
                         });
                         for &(cell, area) in &grid.parts[patch] {
                             for layer in 0..width {
@@ -4764,10 +4917,9 @@ impl HistorySession {
                     index += 1;
                     continue;
                 }
-                for (patch, state) in states.iter().enumerate() {
-                    let track = state
-                        .material
-                        .as_deref()
+                for (patch, view) in views.iter().enumerate() {
+                    let st = view
+                        .state
                         .context("a material history needs every patch to carry material state")?;
                     let patch_ok = variable.patch_filter.admits(
                         material.patch_types[patch],
@@ -4775,7 +4927,7 @@ impl HistorySession {
                         true,
                     );
                     if layered {
-                        let values = hist::single_point_soisno(itrc, &track.state, nac, patch_ok);
+                        let values = hist::single_point_soisno(itrc, st, nac, patch_ok);
                         let base =
                             (record.record * patches + patch) * colm_core::material::SOISNO_LAYERS;
                         file_variable.values[base..base + colm_core::material::SOISNO_LAYERS]
@@ -4786,7 +4938,7 @@ impl HistorySession {
                                 variable,
                                 descriptor,
                                 itrc,
-                                &track.state,
+                                st,
                                 nac,
                                 patch_ok,
                             );
@@ -4795,18 +4947,10 @@ impl HistorySession {
                 index += 1;
             }
         }
-        // CH4 `core` 变量（`methane_reactive_history`，排在材料变量之后）：单点 patch 维。
-        let has_methane = methane_core
-            && states.iter().any(|state| {
-                state
-                    .bgc
-                    .as_deref()
-                    .is_some_and(|bgc| bgc.methane.is_some())
-            });
+        let has_methane = methane_core && views.iter().any(|v| v.methane.is_some());
         if has_methane {
             let template = colm_core::methane::driver::CoreAccumulator::default()
                 .core_values(false, false, false);
-            // 网格写出时第二维是格子（`lat*lon`），向量是单元，单点是 patch。
             let columns = match (grid.as_ref(), vector.as_ref()) {
                 (Some(grid), _) => grid.lat.len() * grid.lon.len(),
                 (None, Some(vector)) => vector.elmindex.len(),
@@ -4823,46 +4967,26 @@ impl HistorySession {
                     });
                 }
             }
-            // 每个 patch 的 `core` 值：不在该变量 `filter` 里的已是 `spval`（`core_values` 的
-            // `with_filter`），与 `pset2grid(msk = filter)` 跳过它们等价。
             let mut per_patch = Vec::with_capacity(patches);
-            for (patch, state) in states.iter().enumerate() {
+            for (patch, view) in views.iter().enumerate() {
                 let patch_type = material.patch_types[patch];
-                // `methane_patch_active_mask`：湿地、（非 `only_wetland` 时的）土壤与有稻田的土壤。
-                let active = state
-                    .bgc
-                    .as_deref()
-                    .and_then(|bgc| bgc.methane.as_deref())
-                    .map_or(patch_type == 0 || patch_type == 2, |methane| {
-                        methane.history_active_or_default(patch_type)
-                    });
-                let land = patch_type < 99;
-                let acc = state
-                    .bgc
-                    .as_deref()
-                    .map(|bgc| bgc.methane_acc)
-                    .unwrap_or_default();
-                // 湖只有开了 `allowlakeprod` 才跑甲烷（跑过就有 `last`）。
-                let lake = patch_type == 4
-                    && state
-                        .bgc
-                        .as_deref()
-                        .and_then(|bgc| bgc.methane.as_deref())
-                        .is_some_and(|methane| methane.last.is_some());
+                let (active, land, lake, acc) = view.methane.unwrap_or_else(|| {
+                    (
+                        patch_type == 0 || patch_type == 2,
+                        patch_type < 99,
+                        false,
+                        colm_core::methane::driver::CoreAccumulator::default(),
+                    )
+                });
                 per_patch.push((active, land, acc.core_values(active, land, lake)));
             }
             if let Some(vector) = vector.as_ref() {
-                // 向量支：`write_history_variable_2d` → `aggregate_to_vector_and_write_2d`（平均）。
-                // 不在各变量 `filter` 里的 patch 值已是 `spval`，聚合时跳过。
                 for k in 0..template.len() {
                     let values = vector.aggregate(|p| per_patch[p].2[k].3, |_| true, false);
                     let base = record.record * columns;
                     variables[index + k].values[base..base + columns].copy_from_slice(&values);
                 }
             } else if let Some(grid) = grid.as_ref() {
-                // `methane_reactive_history` 的网格支：前 9 个变量（活跃面积均值）的 `sumarea`
-                // 取活跃掩膜（`get_sumarea(sumarea, filter)`），其后 10 个陆面面积均值换成
-                // `filter_all_land`（`:821`）。两组都按 patch 序、再按份序累加（`pset2grid`）。
                 const ACTIVE_MEAN: usize = 9;
                 for k in 0..template.len() {
                     let mut cells = vec![hist::GridCell::default(); columns];
@@ -4886,32 +5010,6 @@ impl HistorySession {
                         variables[index + k].values[record.record * patches + patch] = *value;
                     }
                 }
-            }
-        }
-        // 运行终点不在自然边界上：上游先存原始窗口再写这一条（`MOD_Hist.F90:270`）。
-        if !record.natural_boundary {
-            let raw = states
-                .iter()
-                .map(|state| crate::material_sidecar::RawMaterials {
-                    material: state
-                        .material
-                        .as_deref()
-                        .map(|track| crate::material_sidecar::PatchAccumulators::of(&track.state)),
-                    methane: state
-                        .bgc
-                        .as_deref()
-                        .filter(|bgc| bgc.methane.is_some())
-                        .map(|bgc| bgc.methane_acc),
-                })
-                .collect();
-            *self.material_raw_at_end.lock().expect("material raw lock") = Some(raw);
-        }
-        for state in states.iter_mut() {
-            if let Some(track) = state.material.as_deref_mut() {
-                track.state.flush_accumulators();
-            }
-            if let Some(bgc) = state.bgc.as_deref_mut() {
-                bgc.methane_acc = colm_core::methane::driver::CoreAccumulator::default();
             }
         }
         material.cursor += 1;
@@ -5007,16 +5105,153 @@ impl HistorySession {
                 accumulate_one(accumulator, overrides, job)
             })
             .and_then(|()| self.finish_step(end));
+        self.refresh_window_snapshot();
+        pushed
+    }
+
+    /// 空间运行步的直接并行 history 累加：不分配逐 patch 闭包 `Box<dyn FnOnce>`，
+    /// 逐 patch 直接在 Rayon 线程池内累加并判断写记录。
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_spatial_step(
+        &mut self,
+        end: CalendarTime,
+        templates: &[StandardLctRestartTemplate],
+        states: &[StandardLctSnowSoilState],
+        outputs: &[Option<crate::PatchOutput>],
+        element_of_patch: &[usize],
+        element_surfaces: &[Option<colm_core::HistoryDiagnostics>],
+        reference_of: &(dyn Fn(usize) -> HistoryReferenceState + Sync),
+        overrides_of: &(dyn Fn(usize) -> Option<HistoryOverrides> + Sync),
+    ) -> Result<Option<PathBuf>> {
+        use rayon::prelude::*;
+        let n = self.accumulators.len();
+        ensure!(
+            self.patch_cursor == 0
+                && templates.len() == n
+                && states.len() == n
+                && outputs.len() == n
+                && element_of_patch.len() == n,
+            "a spatial history step needs one entry per patch ({n} accumulators)"
+        );
+        for (template, output) in templates.iter().zip(outputs.iter()) {
+            match output {
+                Some(crate::PatchOutput::Soil(_) | crate::PatchOutput::DryLakeSubstep { .. }) => {
+                    self.plant_hydraulics = template.plant_hydraulics();
+                    self.variably_saturated = template.physics.variably_saturated_flow;
+                    self.bgc = template.bgc.as_ref().map(|bgc| bgc.switches);
+                    self.dynamic_wetland = template.physics.dynamic_wetland;
+                    if template.patch_type == 4 {
+                        self.dynamic_lake = template.physics.dynamic_lake;
+                    }
+                }
+                Some(crate::PatchOutput::Glacier(_)) => {
+                    self.plant_hydraulics = template.plant_hydraulics();
+                    self.variably_saturated = template.physics.variably_saturated_flow;
+                    self.bgc = template.bgc.as_ref().map(|bgc| bgc.switches);
+                }
+                Some(crate::PatchOutput::Lake(_)) => {
+                    self.plant_hydraulics = template.plant_hydraulics();
+                    self.variably_saturated = template.physics.variably_saturated_flow;
+                    self.bgc = template.bgc.as_ref().map(|bgc| bgc.switches);
+                    self.dynamic_lake = template.physics.dynamic_lake;
+                }
+                Some(crate::PatchOutput::Urban(_)) => {
+                    self.plant_hydraulics = false;
+                    self.variably_saturated = template.physics.variably_saturated_flow;
+                    self.urban = true;
+                }
+                None => {
+                    ensure!(
+                        matches!(template.patch_type, 0..=4),
+                        "patch {} has an unknown patchtype {}",
+                        template.patch,
+                        template.patch_type
+                    );
+                    self.plant_hydraulics = template.plant_hydraulics();
+                    self.variably_saturated = template.physics.variably_saturated_flow;
+                    self.dynamic_wetland = template.physics.dynamic_wetland;
+                    self.bgc = template.bgc.as_ref().map(|bgc| bgc.switches);
+                }
+            }
+        }
+        let pushed = self
+            .accumulators
+            .par_iter_mut()
+            .enumerate()
+            .try_for_each(|(index, accumulator)| -> Result<()> {
+                let template = &templates[index];
+                let state = &states[index];
+                let element_surface = element_surfaces[element_of_patch[index]];
+                let overrides = overrides_of(index);
+                accumulate_one(accumulator, overrides, |acc| match &outputs[index] {
+                    None => accumulate_masked_patch(acc, template, state, element_surface),
+                    Some(crate::PatchOutput::Soil(output)) => accumulate_lct_snow_patch(
+                        acc,
+                        template,
+                        state,
+                        output,
+                        reference_of(index),
+                        element_surface,
+                    ),
+                    Some(crate::PatchOutput::DryLakeSubstep {
+                        output,
+                        initial_total_water_mm,
+                        time_step_seconds,
+                    }) => {
+                        let mut reference = reference_of(index);
+                        reference.initial_total_water_mm = *initial_total_water_mm;
+                        reference.time_step_seconds = *time_step_seconds;
+                        accumulate_lct_snow_patch(
+                            acc,
+                            template,
+                            state,
+                            output,
+                            reference,
+                            element_surface,
+                        )
+                    }
+                    Some(crate::PatchOutput::Glacier(output)) => accumulate_glacier_patch(
+                        acc,
+                        template,
+                        state,
+                        output,
+                        reference_of(index),
+                        element_surface,
+                    ),
+                    Some(crate::PatchOutput::Lake(output)) => accumulate_lake_patch(
+                        acc,
+                        template,
+                        state,
+                        output,
+                        reference_of(index),
+                        element_surface,
+                    ),
+                    Some(crate::PatchOutput::Urban(output)) => accumulate_urban_patch(
+                        acc,
+                        template,
+                        state,
+                        output,
+                        reference_of(index),
+                        element_surface,
+                    ),
+                })
+            })
+            .and_then(|()| self.finish_step(end));
+        self.refresh_window_snapshot();
+        pushed
+    }
+
+    fn refresh_window_snapshot(&mut self) {
         if self.snapshot_this_step || self.raw_at_end.is_some() {
+            use rayon::prelude::*;
             let windows = self.raw_at_end.take().unwrap_or_else(|| {
                 self.accumulators
-                    .iter()
+                    .par_iter()
                     .map(HistoryAccumulator::window)
                     .collect()
             });
             *self.window.lock().expect("history window lock") = windows;
         }
-        pushed
     }
 
     /// 为一个记录分组准备 [`HistoryBuffers`]：按会话开关声明本层能负责的变量。
@@ -5071,19 +5306,19 @@ impl HistorySession {
         // `IF (DEF_USE_BGC)` 段里（`:2357-2362`），不开 BGC 时只累加进旁车。
         if means
             .iter()
-            .any(|means| means.offered.contains("o3uptakesun"))
+            .any(|means| means.has_offered("o3uptakesun"))
         {
             buffer.declare(&["o3uptakesun", "o3uptakesha"])?;
             if self.bgc.is_some() {
                 buffer.declare(&["xy_ozone"])?;
             }
         }
-        if means.iter().any(|means| means.offered.contains("xy_hpbl")) {
+        if means.iter().any(|means| means.has_offered("xy_hpbl")) {
             buffer.declare(&["xy_hpbl"])?;
         }
         // `CatchLateralFlow`（`MOD_Hist.F90:670-722`）：写 `f_xwsur`/`f_xwsub`/`f_fldarea`，
         // 不写 `f_rsur_se`/`f_rsur_ie`。
-        if means.iter().any(|means| means.offered.contains("fldarea")) {
+        if means.iter().any(|means| means.has_offered("fldarea")) {
             buffer.declare(&["xwsur", "xwsub", "fldarea"])?;
             buffer.undeclare("rsur_se");
             buffer.undeclare("rsur_ie");
@@ -5110,11 +5345,12 @@ impl HistorySession {
         }
 
         if self.external {
+            use rayon::prelude::*;
             // 多进程：本 rank 不写文件，只把原始累加器导出给 root。
             if !record.natural_boundary {
                 self.raw_at_end = Some(
                     self.accumulators
-                        .iter()
+                        .par_iter()
                         .map(HistoryAccumulator::window)
                         .collect(),
                 );
@@ -5130,9 +5366,10 @@ impl HistorySession {
         // 3. 到期：取平均、写记录、把累加器清零（`mem::take` 就是清零）。
         //    运行终点不在自然边界上时，上游先把原始窗口存进旁车再写这一条。
         if !record.natural_boundary {
+            use rayon::prelude::*;
             self.raw_at_end = Some(
                 self.accumulators
-                    .iter()
+                    .par_iter()
                     .map(HistoryAccumulator::window)
                     .collect(),
             );
@@ -5324,6 +5561,682 @@ impl HistorySession {
             )?;
         }
         Ok(path)
+    }
+}
+
+fn masked_restart_fields(
+    template: &StandardLctRestartTemplate,
+) -> Result<(f64, f64, f64, f64, f64)> {
+    let restart = |name: &str| {
+        template.restart_diagnostic(name).with_context(|| {
+            format!(
+                "the restart has no {name} for masked patch {}",
+                template.patch
+            )
+        })
+    };
+    Ok((
+        restart("tref")?,
+        restart("qref")?,
+        restart("z0m")?,
+        restart("emis")?,
+        restart("coszen")?,
+    ))
+}
+
+fn accumulate_masked_patch(
+    accumulator: &mut HistoryAccumulator,
+    template: &StandardLctRestartTemplate,
+    state: &StandardLctSnowSoilState,
+    element_surface: Option<colm_core::HistoryDiagnostics>,
+) -> Result<()> {
+    let (tref, qref, z0m, emis, coszen) = masked_restart_fields(template)?;
+    let ground = state.surface_temperature_k();
+    let snow_temperature = template.restart_snow_temperature()?;
+    set_lct_snow_state_with(accumulator, 0, template, state, ground, snow_temperature)?;
+    for (name, value) in [
+        ("ldew", state.energy.leaf.canopy_water.total_mm),
+        ("sigf", state.energy.canopy.vegetation_free_fraction),
+        ("green", template.vegetation_greenness),
+        ("tref", tref),
+        ("qref", qref),
+        ("z0m", z0m),
+        ("emis", emis),
+        ("xy_rain", 0.0),
+        ("xy_snow", 0.0),
+    ] {
+        accumulator.scalar(name, 0, value)?;
+    }
+    set_lct_albedo(accumulator, 0, &state.energy, coszen)?;
+    if let Some(element) = element_surface.as_ref() {
+        for (name, value) in [
+            ("zol", element.zol),
+            ("rib", element.bulk_richardson),
+            ("ustar", element.friction_velocity_m_s),
+            ("qstar", element.humidity_scale),
+            ("tstar", element.temperature_scale_k),
+            ("fm", element.momentum_similarity),
+            ("fh", element.heat_similarity),
+            ("fq", element.moisture_similarity),
+            ("us10m", element.wind_10m_eastward_m_s),
+            ("vs10m", element.wind_10m_northward_m_s),
+            ("fm10m", element.momentum_at_10m),
+            ("ustar2", element.similarity_friction_velocity_m_s),
+        ] {
+            accumulator.scalar(name, 0, value)?;
+        }
+    }
+    if let Some(urban) = state.urban.as_ref() {
+        for (name, value) in [
+            ("t_room", urban.t_room),
+            ("tafu", urban.tafu),
+            ("fhac", urban.fhac),
+            ("fwst", urban.fwst),
+            ("fach", urban.fach),
+            ("fhah", urban.fhah),
+            ("fahe", urban.fahe),
+            ("fvehc", urban.vehc),
+            ("fmeta", urban.meta),
+            ("t_roof", urban.t_roof),
+            ("t_wall", urban.t_wall),
+        ] {
+            accumulator.scalar(name, 0, value)?;
+        }
+    }
+    if let Some(lake) = state.lake.as_ref().filter(|_| template.patch_type == 4) {
+        accumulator.layer("t_lake", 0, &lake.column.temperature_k)?;
+        accumulator.layer("lake_icefrac", 0, &lake.column.ice_fraction)?;
+    }
+    if let (Some(runtime), Some(bgc)) = (&template.bgc, &state.bgc) {
+        let first_pft_class = state
+            .energy
+            .pft
+            .as_ref()
+            .and_then(|pft| pft.parameters.first())
+            .map(|parameters| parameters.class);
+        set_bgc_history(
+            &mut MaskedBgcSink {
+                inner: accumulator,
+                soil: template.patch_type == 0,
+            },
+            0,
+            runtime,
+            bgc,
+            first_pft_class,
+            state.irrigation.as_deref(),
+            template.patch_type == 0,
+        )?;
+    }
+    set_ozone_history(accumulator, state.energy.leaf.ozone.as_ref())?;
+    set_sidecar_only(
+        accumulator,
+        template,
+        &state.soil_water,
+        state.lake.as_ref(),
+        tref,
+        state.energy.leaf.canopy_water.rain_mm,
+        state.energy.leaf.canopy_water.snow_mm,
+        None,
+    )
+}
+
+fn accumulate_glacier_patch(
+    accumulator: &mut HistoryAccumulator,
+    template: &StandardLctRestartTemplate,
+    state: &StandardLctSnowSoilState,
+    output: &colm_core::GlacierStepOutput,
+    reference: HistoryReferenceState,
+    element_surface: Option<colm_core::HistoryDiagnostics>,
+) -> Result<()> {
+    let water_balance_error = if template.physics.variably_saturated_flow {
+        output.water_balance_error_mm_s
+    } else {
+        0.0
+    };
+    accumulate_non_soil_patch(
+        accumulator,
+        template,
+        state,
+        NonSoilStep {
+            precipitation: &output.precipitation,
+            shortwave: &output.shortwave,
+            thermal: output.thermal,
+            surface_runoff_mm_s: output.surface_runoff_mm_s,
+            total_runoff_mm_s: output.total_runoff_mm_s,
+            water_balance_error_mm_s: water_balance_error,
+            writes_runoff_split: template.physics.variably_saturated_flow,
+        },
+        reference,
+        &VEGETATED_ONLY_VARIABLES,
+        &[],
+        element_surface,
+    )
+}
+
+fn accumulate_lake_patch(
+    accumulator: &mut HistoryAccumulator,
+    template: &StandardLctRestartTemplate,
+    state: &StandardLctSnowSoilState,
+    output: &colm_core::LakeStepOutput,
+    reference: HistoryReferenceState,
+    element_surface: Option<colm_core::HistoryDiagnostics>,
+) -> Result<()> {
+    let lake = state
+        .lake
+        .as_ref()
+        .context("a lake history record needs the lake state")?;
+    let thermal = output.thermal;
+    let dynamic = template.physics.dynamic_lake;
+    let water_balance_error = if dynamic {
+        output.water_balance_error_mm / template.colmmain_step_seconds()
+    } else {
+        0.0
+    };
+    let extra = [
+        if dynamic {
+            LakeLayers::Layers("dz_lake", &lake.column.thickness_m)
+        } else {
+            LakeLayers::Scalar("lake_deficit", output.lake_deficit_mm_s)
+        },
+        LakeLayers::Layers("t_lake", &lake.column.temperature_k),
+        LakeLayers::Layers("lake_icefrac", &lake.column.ice_fraction),
+    ];
+    accumulate_non_soil_patch(
+        accumulator,
+        template,
+        state,
+        NonSoilStep {
+            precipitation: &output.precipitation,
+            shortwave: &output.shortwave,
+            thermal: colm_core::GlacierThermalFluxes {
+                taux: thermal.taux,
+                tauy: thermal.tauy,
+                fsena: thermal.fsena,
+                fevpa: thermal.fevpa,
+                lfevpa: thermal.lfevpa,
+                fseng: thermal.fseng,
+                fevpg: thermal.fevpg,
+                olrg: thermal.olrg,
+                fgrnd: thermal.fgrnd,
+                qseva: thermal.qseva,
+                qsdew: thermal.qsdew,
+                qsubl: thermal.qsubl,
+                qfros: thermal.qfros,
+                sm: thermal.sm,
+                tref: thermal.tref,
+                qref: thermal.qref,
+                trad: thermal.trad,
+                errore: 0.0,
+                emis: thermal.emis,
+                z0m: thermal.z0m,
+                zol: thermal.zol,
+                rib: thermal.rib,
+                ustar: thermal.ustar,
+                qstar: thermal.qstar,
+                tstar: thermal.tstar,
+                fm: thermal.fm,
+                fh: thermal.fh,
+                fq: thermal.fq,
+                xmf: 0.0,
+            },
+            surface_runoff_mm_s: output.surface_runoff_mm_s,
+            total_runoff_mm_s: output.total_runoff_mm_s,
+            water_balance_error_mm_s: water_balance_error,
+            writes_runoff_split: true,
+        },
+        reference,
+        &LAKE_FILTERED_VARIABLES,
+        &extra,
+        element_surface,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_non_soil_patch(
+    accumulator: &mut HistoryAccumulator,
+    template: &StandardLctRestartTemplate,
+    state: &StandardLctSnowSoilState,
+    output: NonSoilStep<'_>,
+    reference: HistoryReferenceState,
+    skipped: &'static [&'static str],
+    extra: &[LakeLayers<'_>],
+    element_surface: Option<colm_core::HistoryDiagnostics>,
+) -> Result<()> {
+    let ground = state.surface_temperature_k();
+    let thermal = output.thermal;
+    let shortwave = output.shortwave;
+    let accumulator = &mut PatchFilteredSink {
+        inner: accumulator,
+        skipped,
+    };
+    set_lct_snow_state(accumulator, 0, template, state, ground)?;
+    if let (Some(runtime), Some(bgc)) = (&template.bgc, &state.bgc) {
+        set_bgc_history(
+            accumulator,
+            0,
+            runtime,
+            bgc,
+            None,
+            state.irrigation.as_deref(),
+            false,
+        )?;
+    }
+    let net_radiation = shortwave.ground_absorbed_w_m2
+        + shortwave.sunlit_absorbed_w_m2
+        + shortwave.shaded_absorbed_w_m2
+        - thermal.olrg
+        + reference.downward_longwave_w_m2;
+    let water_balance_error = output.water_balance_error_mm_s;
+    let base_fluxes = [
+        ("qinfl", 0.0),
+        ("rnof", output.total_runoff_mm_s),
+        ("rsub", 0.0),
+        ("rsur", output.surface_runoff_mm_s),
+        ("frcsat", 1.0),
+    ];
+    let split_fluxes = [
+        ("rsur_se", output.surface_runoff_mm_s),
+        ("rsur_ie", 0.0),
+    ];
+    let split_slice: &[(&str, f64)] = if output.writes_runoff_split {
+        &split_fluxes
+    } else {
+        &[]
+    };
+    for (name, value) in base_fluxes
+        .into_iter()
+        .chain(split_slice.iter().copied())
+        .chain([
+            ("fsena", thermal.fsena),
+            ("fevpa", thermal.fevpa),
+            ("etr", 0.0),
+            ("sabg", shortwave.ground_absorbed_w_m2),
+            ("fsenl", 0.0),
+            ("fseng", thermal.fseng),
+            ("fevpl", 0.0),
+            ("fevpg", thermal.fevpg),
+            ("sabvsun", shortwave.sunlit_absorbed_w_m2),
+            ("sabvsha", shortwave.shaded_absorbed_w_m2),
+            ("rnet", net_radiation),
+            ("olrg", thermal.olrg),
+            ("emis", thermal.emis),
+            ("trad", thermal.trad),
+            ("fgrnd", thermal.fgrnd),
+            ("lfevpa", thermal.lfevpa),
+            ("xerr", water_balance_error),
+            ("zerr", 0.0),
+            ("assim", 0.0),
+            ("assimsun", 0.0),
+            ("assimsha", 0.0),
+            ("respc", 0.0),
+            ("etrsun", 0.0),
+            ("etrsha", 0.0),
+            ("gssun", 0.0),
+            ("gssha", 0.0),
+            ("rstfacsun", 0.0),
+            ("rstfacsha", 0.0),
+            ("rss", state.energy.soil_surface_resistance_s_m),
+            ("ldew", 0.0),
+            ("qintr", 0.0),
+            (
+                "qdrip",
+                output.precipitation.convective_rain_kg_m2_s
+                    + output.precipitation.large_scale_rain_kg_m2_s
+                    + (output.precipitation.convective_snow_kg_m2_s
+                        + output.precipitation.large_scale_snow_kg_m2_s),
+            ),
+            ("sigf", 0.0),
+            ("green", 0.0),
+            ("laisun", 0.0),
+            ("laisha", 0.0),
+        ])
+    {
+        ensure!(
+            value.is_finite(),
+            "the non-soil history value for {name} is not finite"
+        );
+        accumulator.scalar(name, 0, value)?;
+    }
+    set_glacier_surface_diagnostics(
+        accumulator,
+        &thermal,
+        reference,
+        &template.physics,
+        element_surface.as_ref(),
+    )?;
+    set_lct_derived_soil(
+        accumulator,
+        0,
+        template.soil_layer_thickness_m(),
+        &state.soil_water,
+    )?;
+    let layers = template.soil_layer_thickness_m().len();
+    const ZEROS_16: [f64; 16] = [0.0; 16];
+    if layers + 1 <= ZEROS_16.len() {
+        accumulator.layer("qlayer", 0, &ZEROS_16[..layers + 1])?;
+        accumulator.layer("rootr", 0, &ZEROS_16[..layers])?;
+    } else {
+        accumulator.layer("qlayer", 0, &vec![0.0; layers + 1])?;
+        accumulator.layer("rootr", 0, &vec![0.0; layers])?;
+    }
+    set_ozone_history(accumulator, state.energy.leaf.ozone.as_ref())?;
+    set_sidecar_only(
+        accumulator,
+        template,
+        &state.soil_water,
+        state.lake.as_ref(),
+        thermal.tref,
+        0.0,
+        0.0,
+        (!template.physics.variably_saturated_flow).then_some(0.0),
+    )?;
+    set_shortwave_bands(accumulator, 0, shortwave)?;
+    set_lct_water_storage(
+        accumulator,
+        0,
+        &state.soil_water,
+        0.0,
+        state.snow.water_equivalent_kg_m2,
+        template.water_storage_tail_mm(&state.soil_water),
+    )?;
+    set_lct_albedo(
+        accumulator,
+        0,
+        &state.energy,
+        reference.surface_cosine_zenith,
+    )?;
+    set_lct_forcing_mirrors(accumulator, 0, reference, output.precipitation)?;
+    for entry in extra {
+        match entry {
+            LakeLayers::Scalar(name, value) => accumulator.scalar(name, 0, *value)?,
+            LakeLayers::Layers(name, values) => accumulator.layer(name, 0, values)?,
+        }
+    }
+    Ok(())
+}
+
+fn accumulate_urban_patch(
+    accumulator: &mut HistoryAccumulator,
+    template: &StandardLctRestartTemplate,
+    state: &StandardLctSnowSoilState,
+    output: &colm_core::UrbanStepOutput,
+    reference: HistoryReferenceState,
+    element_surface: Option<colm_core::HistoryDiagnostics>,
+) -> Result<()> {
+    let urban = state
+        .urban
+        .as_ref()
+        .context("an urban history record needs the urban state")?;
+    let ground = state.surface_temperature_k();
+    let thermal = &output.thermal;
+    let shortwave = &output.shortwave;
+    set_lct_snow_state(accumulator, 0, template, state, ground)?;
+    set_ozone_history(accumulator, state.energy.leaf.ozone.as_ref())?;
+    set_sidecar_only(
+        accumulator,
+        template,
+        &state.soil_water,
+        state.lake.as_ref(),
+        thermal.tref,
+        state.energy.leaf.canopy_water.rain_mm,
+        state.energy.leaf.canopy_water.snow_mm,
+        (!template.physics.variably_saturated_flow).then_some(output.qcharge),
+    )?;
+    let net_radiation =
+        thermal.sabg + output.sabvsun + 0.0 - thermal.olrg + reference.downward_longwave_w_m2;
+    for (name, value) in [
+        ("rsur", output.rsur),
+        ("rnof", output.rnof),
+        ("rsub", output.rnof - output.rsur),
+        ("qinfl", output.qinfl),
+        ("qintr", output.qintr),
+        ("qdrip", output.qdrip),
+        ("fsena", thermal.fsena),
+        ("fevpa", thermal.fevpa),
+        ("lfevpa", thermal.lfevpa),
+        ("fsenl", thermal.fsenl),
+        ("fevpl", thermal.fevpl),
+        ("etr", thermal.etr),
+        ("fseng", thermal.fseng),
+        ("fevpg", thermal.fevpg),
+        ("fgrnd", thermal.fgrnd),
+        ("sabvsun", output.sabvsun),
+        ("sabvsha", 0.0),
+        ("sabg", thermal.sabg),
+        ("olrg", thermal.olrg),
+        ("rnet", net_radiation),
+        ("emis", thermal.emis),
+        ("trad", thermal.trad),
+        ("xerr", output.xerr),
+        ("zerr", output.zerr),
+        ("assim", thermal.assim),
+        ("respc", thermal.respc),
+        ("rss", state.energy.soil_surface_resistance_s_m),
+        ("rstfacsun", thermal.rstfac),
+        ("ldew", state.energy.leaf.canopy_water.total_mm),
+        ("sigf", state.energy.canopy.vegetation_free_fraction),
+        ("green", 1.0),
+        ("laisun", state.energy.canopy.leaf_area_index),
+        ("laisha", 0.0),
+        ("t_room", urban.t_room),
+        ("tafu", urban.tafu),
+        ("fhac", urban.fhac),
+        ("fwst", urban.fwst),
+        ("fach", urban.fach),
+        ("fhah", urban.fhah),
+        ("fahe", urban.fahe),
+        ("fvehc", urban.vehc),
+        ("fmeta", urban.meta),
+        ("fsenroof", thermal.fsen_roof),
+        ("fsenwsun", thermal.fsen_wsun),
+        ("fsenwsha", thermal.fsen_wsha),
+        ("fsengimp", thermal.fsen_gimp),
+        ("fsengper", thermal.fsen_gper),
+        ("lfevproof", thermal.lfevp_roof),
+        ("lfevpgimp", thermal.lfevp_gimp),
+        ("lfevpgper", thermal.lfevp_gper),
+        ("t_roof", urban.t_roof),
+        ("t_wall", urban.t_wall),
+    ] {
+        ensure!(
+            value.is_finite(),
+            "the urban history value for {name} is not finite"
+        );
+        accumulator.scalar(name, 0, value)?;
+    }
+    for name in [
+        "assimsun",
+        "assimsha",
+        "etrsun",
+        "etrsha",
+        "gssun",
+        "gssha",
+        "rstfacsha",
+        "frcsat",
+        "rsur_se",
+        "rsur_ie",
+    ] {
+        accumulator.scalar(name, 0, colm_core::MISSING)?;
+    }
+    let layers = template.soil_layer_thickness_m().len();
+    const MISSING_16: [f64; 16] = [colm_core::MISSING; 16];
+    if layers + 1 <= MISSING_16.len() {
+        accumulator.layer("qlayer", 0, &MISSING_16[..layers + 1])?;
+        accumulator.layer("rootr", 0, &MISSING_16[..layers])?;
+    } else {
+        accumulator.layer("qlayer", 0, &vec![colm_core::MISSING; layers + 1])?;
+        accumulator.layer("rootr", 0, &vec![colm_core::MISSING; layers])?;
+    }
+    for (name, value) in [
+        ("fsenurbl", urban.fsen_urbl),
+        ("lfevpurbl", urban.lfevp_urbl),
+    ] {
+        if let Some(value) = value {
+            accumulator.scalar(name, 0, value)?;
+        }
+    }
+    let surface = urban_surface_fluxes(output);
+    set_glacier_surface_diagnostics(
+        accumulator,
+        &surface,
+        reference,
+        &template.physics,
+        element_surface.as_ref(),
+    )?;
+    set_urban_shortwave_bands(accumulator, 0, shortwave, reference)?;
+    set_lct_derived_soil(
+        accumulator,
+        0,
+        template.soil_layer_thickness_m(),
+        &state.soil_water,
+    )?;
+    set_water_storage_with_total(accumulator, 0, &state.soil_water, output.wat)?;
+    set_lct_albedo(
+        accumulator,
+        0,
+        &state.energy,
+        reference.surface_cosine_zenith,
+    )?;
+    set_lct_forcing_mirrors(accumulator, 0, reference, &output.precipitation)
+}
+
+fn accumulate_lct_snow_patch(
+    accumulator: &mut HistoryAccumulator,
+    template: &StandardLctRestartTemplate,
+    state: &StandardLctSnowSoilState,
+    output: &colm_core::StandardLctSnowSoilOutput,
+    reference: HistoryReferenceState,
+    element_surface: Option<colm_core::HistoryDiagnostics>,
+) -> Result<()> {
+    let ground = state.surface_temperature_k();
+    let variably_saturated = template.physics.variably_saturated_flow;
+    let dry_lake = template.patch_type == 4;
+    let lake_filter: &'static [&'static str] = if dry_lake {
+        &LAKE_FILTERED_VARIABLES
+    } else {
+        &[]
+    };
+    let accumulator = &mut PatchFilteredSink {
+        inner: accumulator,
+        skipped: lake_filter,
+    };
+    if let Some(lake) = state.lake.as_ref().filter(|_| dry_lake) {
+        accumulator.layer("dz_lake", 0, &lake.column.thickness_m)?;
+        accumulator.layer("t_lake", 0, &lake.column.temperature_k)?;
+        accumulator.layer("lake_icefrac", 0, &lake.column.ice_fraction)?;
+    }
+    if let (Some(runtime), Some(bgc)) = (&template.bgc, &state.bgc) {
+        let first_pft_class = state
+            .energy
+            .pft
+            .as_ref()
+            .and_then(|pft| pft.parameters.first())
+            .map(|parameters| parameters.class);
+        set_bgc_history(
+            accumulator,
+            0,
+            runtime,
+            bgc,
+            first_pft_class,
+            state.irrigation.as_deref(),
+            template.patch_type == 0,
+        )?;
+    }
+    set_lct_snow_state(accumulator, 0, template, state, ground)?;
+    set_lct_fluxes(accumulator, 0, &output.water.soil, variably_saturated)?;
+    set_lct_energy_fluxes_parts(accumulator, 0, &output.energy)?;
+    set_lct_surface_budget_parts(accumulator, 0, &output.energy)?;
+    set_lct_surface_diagnostics_with(
+        accumulator,
+        0,
+        &output.energy,
+        reference,
+        &template.physics,
+        element_surface.as_ref(),
+    )?;
+    set_lct_stomatal_diagnostics(accumulator, 0, &output.energy)?;
+    set_lct_radiation_bands(accumulator, 0, &output.energy)?;
+    set_lct_canopy_geometry(accumulator, 0, &state.energy, &output.energy, template)?;
+    let main_water = output
+        .irrigation_balance
+        .as_ref()
+        .map_or(&state.soil_water, |balance| &balance.soil_water);
+    set_lct_derived_soil(
+        accumulator,
+        0,
+        template.soil_layer_thickness_m(),
+        main_water,
+    )?;
+    let total = lct_water_total(
+        main_water,
+        state.energy.leaf.canopy_water.total_mm,
+        state.snow.water_equivalent_kg_m2,
+        template.water_storage_tail_mm(main_water),
+    )?;
+    set_water_storage_with_total(accumulator, 0, &state.soil_water, total)?;
+    set_lct_canopy_water(accumulator, 0, &state.energy, &output.energy)?;
+    set_lct_soil_resistance(accumulator, 0, &output.energy)?;
+    set_lct_albedo(
+        accumulator,
+        0,
+        &state.energy,
+        reference.surface_cosine_zenith,
+    )?;
+    set_lct_forcing_mirrors(accumulator, 0, reference, &output.energy.precipitation)?;
+    let wetland = template.patch_type == 2;
+    set_ozone_history(accumulator, state.energy.leaf.ozone.as_ref())?;
+    set_sidecar_only(
+        accumulator,
+        template,
+        &state.soil_water,
+        state.lake.as_ref(),
+        output.energy.leaf.air_temperature_2m_k,
+        state.energy.leaf.canopy_water.rain_mm,
+        state.energy.leaf.canopy_water.snow_mm,
+        (!variably_saturated).then_some(output.water.soil.recharge_mm_s),
+    )?;
+    let pre_lateral = accumulator
+        .inner
+        .overrides
+        .as_mut()
+        .and_then(|overrides| overrides.balance_water.take());
+    let (balance_water, irrigation_storage) = match &output.irrigation_balance {
+        Some(balance) => (&balance.soil_water, Some(balance.storage_mm)),
+        None => (pre_lateral.as_ref().unwrap_or(&state.soil_water), None),
+    };
+    let mut end_water = colm_core::total_water_storage_mm(
+        balance_water,
+        state.energy.leaf.canopy_water.total_mm,
+        state.snow.water_equivalent_kg_m2,
+        irrigation_storage,
+    );
+    if wetland && variably_saturated {
+        end_water += balance_water.wetland_water_mm;
+    }
+    if wetland && !variably_saturated {
+        set_lct_balance_errors_parts(
+            &mut DroppedSink {
+                inner: &mut *accumulator,
+                dropped: &["xerr"],
+            },
+            0,
+            &output.energy,
+            output.water.soil.flood_infiltration_mm_s,
+            output.water.soil.total_runoff_mm_s,
+            end_water,
+            reference,
+        )?;
+        accumulator.scalar("xerr", 0, 0.0)
+    } else {
+        set_lct_balance_errors_parts(
+            accumulator,
+            0,
+            &output.energy,
+            output.water.soil.flood_infiltration_mm_s,
+            output.water.soil.total_runoff_mm_s,
+            end_water,
+            reference,
+        )
     }
 }
 

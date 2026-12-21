@@ -2200,6 +2200,11 @@ fn read_mesh_tiled_raster_pft_at_times(
         "5 degree tiling requires a global grid divisible by 72x36"
     );
     ensure!(!suffix.is_empty(), "5 degree tile suffix must not be empty");
+    ensure!(
+        directory.is_dir(),
+        "5 degree tile directory does not exist: {}",
+        directory.display()
+    );
     let tile_nlon = raw_grid.nlon / 72;
     let tile_nlat = raw_grid.nlat / 36;
     let pixel_window = pixel.window_for_mesh(mesh)?;
@@ -2219,9 +2224,15 @@ fn read_mesh_tiled_raster_pft_at_times(
     // 逐时次读整片完全相同。
     let mut files = TiledRasterFiles::default();
     let mut jobs = Vec::new();
+    let mut missing_pixels = 0usize;
     for (&tile_y, rows) in &y_tiles {
         for (&tile_x, columns) in &x_tiles {
             let path = directory.join(tile_filename(tile_x, tile_y, suffix));
+            if !path.exists() {
+                // Upstream MOD_5x5DataReadin.F90 skips absent pure-ocean 5-degree tiles (zero-filled).
+                missing_pixels += rows.len() * columns.len();
+                continue;
+            }
             let file = files.open(&path)?;
             let source = file
                 .variable(variable)
@@ -2312,7 +2323,7 @@ fn read_mesh_tiled_raster_pft_at_times(
                 filled += block;
             }
             ensure!(
-                filled == pixel_count,
+                filled + missing_pixels == pixel_count,
                 "5 degree PFT tiles did not cover the spatial pixel window"
             );
             mesh_order_window(mesh, &pixel_window, &grid)
@@ -3602,7 +3613,7 @@ fn read_region_layers_innermost(
     Ok(region)
 }
 
-fn read_mesh_tiled_raster<T: NcTypeDescriptor + Copy>(
+fn read_mesh_tiled_raster<T: NcTypeDescriptor + Copy + Default>(
     directory: &Path,
     suffix: &str,
     variable: &str,
@@ -3617,7 +3628,7 @@ fn read_mesh_tiled_raster<T: NcTypeDescriptor + Copy>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn read_mesh_tiled_raster_at_time<T: NcTypeDescriptor + Copy>(
+fn read_mesh_tiled_raster_at_time<T: NcTypeDescriptor + Copy + Default>(
     files: &mut TiledRasterFiles,
     directory: &Path,
     suffix: &str,
@@ -3633,6 +3644,11 @@ fn read_mesh_tiled_raster_at_time<T: NcTypeDescriptor + Copy>(
         "5 degree tiling requires a global grid divisible by 72x36"
     );
     ensure!(!suffix.is_empty(), "5 degree tile suffix must not be empty");
+    ensure!(
+        directory.is_dir(),
+        "5 degree tile directory does not exist: {}",
+        directory.display()
+    );
     let tile_nlon = raw_grid.nlon / 72;
     let tile_nlat = raw_grid.nlat / 36;
     let pixel_window = pixel.window_for_mesh(mesh)?;
@@ -3648,6 +3664,15 @@ fn read_mesh_tiled_raster_at_time<T: NcTypeDescriptor + Copy>(
     for (&tile_y, rows) in &y_tiles {
         for (&tile_x, columns) in &x_tiles {
             let path = directory.join(tile_filename(tile_x, tile_y, suffix));
+            if !path.exists() {
+                // Upstream MOD_5x5DataReadin.F90 skips absent pure-ocean 5-degree tiles (zero-filled).
+                for &(local_y, _) in rows {
+                    for &(local_x, _) in columns {
+                        pixels[local_y * pixel.lon_w.len() + local_x] = Some(T::default());
+                    }
+                }
+                continue;
+            }
             let file = files.open(&path)?;
             let source = file
                 .variable(variable)

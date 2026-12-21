@@ -65,7 +65,7 @@ type RestartCacheKey = (std::path::PathBuf, Option<std::time::SystemTime>, u64);
 /// 最近读过的几份重启（按插入顺序淘汰）。
 static RESTART_CACHE: std::sync::Mutex<Vec<(RestartCacheKey, RestartFile)>> =
     std::sync::Mutex::new(Vec::new());
-const RESTART_CACHE_CAPACITY: usize = 16;
+const RESTART_CACHE_CAPACITY: usize = 32;
 
 fn restart_cache_key(path: &Path) -> Option<RestartCacheKey> {
     let metadata = std::fs::metadata(path).ok()?;
@@ -87,6 +87,11 @@ pub enum RestartValueType {
 }
 
 impl RestartFile {
+    /// Drop all cached block restart files after runtime assembly completes.
+    pub fn clear_cache() {
+        RESTART_CACHE.lock().expect("restart cache lock").clear();
+    }
+
     /// 只按路径查缓存，不 `stat` 文件。仅供**同一段只读装配**使用：调用方保证文件在
     /// 这段装配期间不会被改写；否则会拿到旧的 `RestartFile`。
     ///

@@ -570,6 +570,82 @@ pub struct BalanceReport {
 }
 
 impl BalanceTracker {
+    /// Return true when no balance, signature, or residual violations have been recorded.
+    #[inline]
+    pub fn is_clean(&self) -> bool {
+        self.balance_nbad == 0
+            && self.signature_nbad == 0
+            && self.resid_nbad == 0
+            && self.resid_hard_nbad == 0
+    }
+
+    /// Merge another [`BalanceTracker`] into `self`, aggregating counts and keeping the worst
+    /// entry per category (breaking exact ties deterministically by smaller `(ipatch, itrc)`).
+    pub fn merge(&mut self, other: &Self) {
+        if other.is_clean() {
+            return;
+        }
+        if other.signature_nbad > 0 {
+            let take_worst = self.signature_nbad == 0
+                || other.signature_worst_abs > self.signature_worst_abs
+                || (other.signature_worst_abs == self.signature_worst_abs
+                    && (other.signature_worst_ipatch < self.signature_worst_ipatch
+                        || (other.signature_worst_ipatch == self.signature_worst_ipatch
+                            && other.signature_worst_itrc < self.signature_worst_itrc)));
+            if take_worst {
+                self.signature_worst_abs = other.signature_worst_abs;
+                self.signature_worst_tol = other.signature_worst_tol;
+                self.signature_worst_terms = other.signature_worst_terms;
+                self.signature_worst_ipatch = other.signature_worst_ipatch;
+                self.signature_worst_itrc = other.signature_worst_itrc;
+                self.signature_worst_ptype = other.signature_worst_ptype;
+            }
+            self.signature_nbad += other.signature_nbad;
+        }
+        if other.balance_nbad > 0 {
+            let other_abs = other.balance_worst_err.abs();
+            let self_abs = self.balance_worst_err.abs();
+            let take_worst = self.balance_nbad == 0
+                || other_abs > self_abs
+                || (other_abs == self_abs
+                    && (other.balance_worst_ipatch < self.balance_worst_ipatch
+                        || (other.balance_worst_ipatch == self.balance_worst_ipatch
+                            && other.balance_worst_itrc < self.balance_worst_itrc)));
+            if take_worst {
+                self.balance_worst_err = other.balance_worst_err;
+                self.balance_worst_diag = other.balance_worst_diag;
+                self.balance_worst_sbeg = other.balance_worst_sbeg;
+                self.balance_worst_send = other.balance_worst_send;
+                self.balance_worst_sds = other.balance_worst_sds;
+                self.balance_worst_fcomp = other.balance_worst_fcomp;
+                self.balance_worst_ipatch = other.balance_worst_ipatch;
+                self.balance_worst_itrc = other.balance_worst_itrc;
+                self.balance_worst_ptype = other.balance_worst_ptype;
+            }
+            self.balance_nbad += other.balance_nbad;
+        }
+        if other.resid_nbad > 0 {
+            self.resid_nbad += other.resid_nbad;
+            self.resid_worst_abs = self.resid_worst_abs.max(other.resid_worst_abs);
+        }
+        if other.resid_hard_nbad > 0 {
+            let take_worst = self.resid_hard_nbad == 0
+                || other.resid_hard_worst_abs > self.resid_hard_worst_abs
+                || (other.resid_hard_worst_abs == self.resid_hard_worst_abs
+                    && (other.resid_hard_worst_ipatch < self.resid_hard_worst_ipatch
+                        || (other.resid_hard_worst_ipatch == self.resid_hard_worst_ipatch
+                            && other.resid_hard_worst_itrc < self.resid_hard_worst_itrc)));
+            if take_worst {
+                self.resid_hard_worst_abs = other.resid_hard_worst_abs;
+                self.resid_hard_worst_tol = other.resid_hard_worst_tol;
+                self.resid_hard_worst_ipatch = other.resid_hard_worst_ipatch;
+                self.resid_hard_worst_itrc = other.resid_hard_worst_itrc;
+                self.resid_hard_worst_ptype = other.resid_hard_worst_ptype;
+            }
+            self.resid_hard_nbad += other.resid_hard_nbad;
+        }
+    }
+
     /// `material_balance_report`（单进程，`print_me = .true.`，`owner = 0`）。
     ///
     /// `balance_abort_nbad`/`resid_abort_nbad` 是 `DEF_MT_BALANCE_ABORT_NBAD`、
@@ -718,6 +794,134 @@ impl BalanceTracker {
         }
         *self = Self::default();
         out
+    }
+
+    /// Encode `BalanceTracker` in fixed little-endian binary format for SPMD cross-rank reduction.
+    /// A clean tracker encodes to a single `[0u8]` byte.
+    pub fn encode(&self) -> Vec<u8> {
+        if self.is_clean() {
+            return vec![0];
+        }
+        let mut out = Vec::with_capacity(
+            1 + (1 + N_BALANCE_DIAG + 3 * N_STORAGE_DIAG + N_FLUX_DIAG + 8) * 8 + 13 * 4,
+        );
+        out.push(1);
+        let push_f64 = |buf: &mut Vec<u8>, v: f64| buf.extend_from_slice(&v.to_le_bytes());
+        let push_i32 = |buf: &mut Vec<u8>, v: i32| buf.extend_from_slice(&v.to_le_bytes());
+        push_f64(&mut out, self.balance_worst_err);
+        for &v in &self.balance_worst_diag {
+            push_f64(&mut out, v);
+        }
+        for &v in &self.balance_worst_sbeg {
+            push_f64(&mut out, v);
+        }
+        for &v in &self.balance_worst_send {
+            push_f64(&mut out, v);
+        }
+        for &v in &self.balance_worst_sds {
+            push_f64(&mut out, v);
+        }
+        for &v in &self.balance_worst_fcomp {
+            push_f64(&mut out, v);
+        }
+        push_i32(&mut out, self.balance_worst_ipatch);
+        push_i32(&mut out, self.balance_worst_itrc);
+        push_i32(&mut out, self.balance_worst_ptype);
+        push_i32(&mut out, self.balance_nbad);
+        push_f64(&mut out, self.signature_worst_abs);
+        push_f64(&mut out, self.signature_worst_tol);
+        for &v in &self.signature_worst_terms {
+            push_f64(&mut out, v);
+        }
+        push_i32(&mut out, self.signature_worst_ipatch);
+        push_i32(&mut out, self.signature_worst_itrc);
+        push_i32(&mut out, self.signature_worst_ptype);
+        push_i32(&mut out, self.signature_nbad);
+        push_f64(&mut out, self.resid_worst_abs);
+        push_f64(&mut out, self.resid_hard_worst_abs);
+        push_f64(&mut out, self.resid_hard_worst_tol);
+        push_i32(&mut out, self.resid_hard_worst_ipatch);
+        push_i32(&mut out, self.resid_hard_worst_itrc);
+        push_i32(&mut out, self.resid_hard_worst_ptype);
+        push_i32(&mut out, self.resid_nbad);
+        push_i32(&mut out, self.resid_hard_nbad);
+        out
+    }
+
+    /// Decode a `BalanceTracker` previously produced by [`BalanceTracker::encode`].
+    pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
+        anyhow::ensure!(!bytes.is_empty(), "empty BalanceTracker payload");
+        match bytes[0] {
+            0 => {
+                anyhow::ensure!(
+                    bytes.len() == 1,
+                    "clean BalanceTracker payload has {} trailing bytes",
+                    bytes.len() - 1
+                );
+                Ok(Self::default())
+            }
+            1 => {
+                const EXPECTED_LEN: usize =
+                    1 + (1 + N_BALANCE_DIAG + 3 * N_STORAGE_DIAG + N_FLUX_DIAG + 8) * 8 + 13 * 4;
+                anyhow::ensure!(
+                    bytes.len() == EXPECTED_LEN,
+                    "BalanceTracker payload length {} != expected {EXPECTED_LEN}",
+                    bytes.len()
+                );
+                let mut pos = 1;
+                let read_f64 = |pos: &mut usize| -> f64 {
+                    let arr: [u8; 8] = bytes[*pos..*pos + 8].try_into().expect("8 bytes");
+                    *pos += 8;
+                    f64::from_le_bytes(arr)
+                };
+                let read_i32 = |pos: &mut usize| -> i32 {
+                    let arr: [u8; 4] = bytes[*pos..*pos + 4].try_into().expect("4 bytes");
+                    *pos += 4;
+                    i32::from_le_bytes(arr)
+                };
+                let mut tracker = Self::default();
+                tracker.balance_worst_err = read_f64(&mut pos);
+                for slot in &mut tracker.balance_worst_diag {
+                    *slot = read_f64(&mut pos);
+                }
+                for slot in &mut tracker.balance_worst_sbeg {
+                    *slot = read_f64(&mut pos);
+                }
+                for slot in &mut tracker.balance_worst_send {
+                    *slot = read_f64(&mut pos);
+                }
+                for slot in &mut tracker.balance_worst_sds {
+                    *slot = read_f64(&mut pos);
+                }
+                for slot in &mut tracker.balance_worst_fcomp {
+                    *slot = read_f64(&mut pos);
+                }
+                tracker.balance_worst_ipatch = read_i32(&mut pos);
+                tracker.balance_worst_itrc = read_i32(&mut pos);
+                tracker.balance_worst_ptype = read_i32(&mut pos);
+                tracker.balance_nbad = read_i32(&mut pos);
+                tracker.signature_worst_abs = read_f64(&mut pos);
+                tracker.signature_worst_tol = read_f64(&mut pos);
+                for slot in &mut tracker.signature_worst_terms {
+                    *slot = read_f64(&mut pos);
+                }
+                tracker.signature_worst_ipatch = read_i32(&mut pos);
+                tracker.signature_worst_itrc = read_i32(&mut pos);
+                tracker.signature_worst_ptype = read_i32(&mut pos);
+                tracker.signature_nbad = read_i32(&mut pos);
+                tracker.resid_worst_abs = read_f64(&mut pos);
+                tracker.resid_hard_worst_abs = read_f64(&mut pos);
+                tracker.resid_hard_worst_tol = read_f64(&mut pos);
+                tracker.resid_hard_worst_ipatch = read_i32(&mut pos);
+                tracker.resid_hard_worst_itrc = read_i32(&mut pos);
+                tracker.resid_hard_worst_ptype = read_i32(&mut pos);
+                tracker.resid_nbad = read_i32(&mut pos);
+                tracker.resid_hard_nbad = read_i32(&mut pos);
+                debug_assert_eq!(pos, EXPECTED_LEN);
+                Ok(tracker)
+            }
+            tag => anyhow::bail!("unknown BalanceTracker encoding tag {tag}"),
+        }
     }
 }
 
