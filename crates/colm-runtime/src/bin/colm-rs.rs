@@ -7468,51 +7468,58 @@ fn prepare_restart_dir_for_read(dir: &Path) -> Result<CheckpointReadGuard> {
                     return Ok(CheckpointReadGuard { _lock: sh_lock });
                 }
                 drop(sh_lock);
-                match try_acquire_checkpoint_publish_lock(
-                    dir,
-                    std::time::Duration::from_millis(100),
-                ) {
-                    Ok(ex_lock) => {
-                        let probe_path = dir.join(format!(
-                            "{CDR_RESTORE_TMP_PREFIX}probe-{}",
-                            colm_runtime::cdr_io::new_cdr_checkpoint_id()
-                        ));
-                        match std::fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(&probe_path)
-                        {
-                            Ok(_) => {
-                                let _ = std::fs::remove_file(&probe_path);
-                                let _ = recover_incomplete_checkpoint_publish_locked(dir)?;
-                                drop(ex_lock);
-                            }
-                            Err(probe_err) => {
-                                let wrapped = anyhow::Error::new(probe_err).context(format!(
-                                    "cannot write recovery probe in restart directory {}",
-                                    dir.display()
-                                ));
-                                if is_read_only_io_err(&wrapped) {
+                for _ in 0..64 {
+                    match try_acquire_checkpoint_publish_lock(
+                        dir,
+                        std::time::Duration::from_millis(50),
+                    ) {
+                        Ok(ex_lock) => {
+                            let probe_path = dir.join(format!(
+                                "{CDR_RESTORE_TMP_PREFIX}probe-{}",
+                                colm_runtime::cdr_io::new_cdr_checkpoint_id()
+                            ));
+                            match std::fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&probe_path)
+                            {
+                                Ok(_) => {
+                                    let _ = std::fs::remove_file(&probe_path);
+                                    let _ = recover_incomplete_checkpoint_publish_locked(dir)?;
                                     drop(ex_lock);
-                                    let sh_lock = colm_case::file_lock::shared_readonly(&lock_path)
-                                        .with_context(|| {
-                                            format!("cannot lock {}", lock_path.display())
-                                        })?;
-                                    verify_clean_readonly_restart_dir(dir)?;
-                                    return Ok(CheckpointReadGuard { _lock: sh_lock });
+                                    break;
                                 }
-                                return Err(wrapped);
+                                Err(probe_err) => {
+                                    let wrapped = anyhow::Error::new(probe_err).context(format!(
+                                        "cannot write recovery probe in restart directory {}",
+                                        dir.display()
+                                    ));
+                                    if is_read_only_io_err(&wrapped) {
+                                        drop(ex_lock);
+                                        let sh_lock =
+                                            colm_case::file_lock::shared_readonly(&lock_path)
+                                                .with_context(|| {
+                                                    format!("cannot lock {}", lock_path.display())
+                                                })?;
+                                        verify_clean_readonly_restart_dir(dir)?;
+                                        return Ok(CheckpointReadGuard { _lock: sh_lock });
+                                    }
+                                    return Err(wrapped);
+                                }
                             }
                         }
+                        Err(err) if is_lock_timeout_err(&err) => {
+                            // If another rank already recovered and holds LOCK_SH (e.g. at an
+                            // SPMD barrier), break back to acquire LOCK_SH immediately; while
+                            // the directory is still dirty, stay out of LOCK_SH to avoid
+                            // livelocking the rank trying to upgrade to LOCK_EX.
+                            if !dir_needs_checkpoint_recovery_or_sweep(dir)? {
+                                break;
+                            }
+                            std::thread::yield_now();
+                        }
+                        Err(err) => return Err(err),
                     }
-                    Err(err) if is_lock_timeout_err(&err) => {
-                        // Another rank/reader already owns LOCK_EX to recover or already
-                        // transitioned back to LOCK_SH (e.g. SPMD barrier): re-enter the shared
-                        // lock path instead of deadlocking on a blocking LOCK_EX upgrade.
-                        std::thread::yield_now();
-                        continue;
-                    }
-                    Err(err) => return Err(err),
                 }
             }
             Err(err) if is_read_only_io_err(&err) => match std::fs::symlink_metadata(&lock_path) {

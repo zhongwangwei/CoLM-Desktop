@@ -3608,8 +3608,13 @@ mod tests {
         };
         std::fs::write(src.join("cdr.toml"), cfg.to_toml_string().unwrap()).unwrap();
 
+        fn path_prefix(p: &Path) -> Option<std::path::Component<'_>> {
+            p.components()
+                .find(|c| matches!(c, std::path::Component::Prefix(_)))
+        }
         let rel_dst = std::env::current_dir()
             .ok()
+            .filter(|cwd| path_prefix(cwd) == path_prefix(&dst))
             .map(|cwd| {
                 let mut rel = PathBuf::new();
                 for c in cwd.components() {

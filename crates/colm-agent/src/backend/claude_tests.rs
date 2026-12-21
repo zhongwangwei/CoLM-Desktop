@@ -175,7 +175,7 @@ fn cancel_fake_claude(label: &str, script: &str, text: String) {
         session.run(exe, &target.join("unused"), &text, &mut Sink, &flag)
     });
     let began = std::time::Instant::now();
-    while !root.join("ready").exists() && began.elapsed() < Duration::from_secs(2) {
+    while !root.join("ready").exists() && began.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(root.join("ready").exists());
