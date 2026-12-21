@@ -2630,8 +2630,8 @@ impl CdrHistoryAccumulator {
         if self.write_layered_diagnostics {
             let active_layered = |buf: &[f64], scale: f64| -> Vec<f64> {
                 let mut out = vec![CDR_FILL_VALUE; np * SOIL_LAYERS];
-                for p in 0..np {
-                    if !self.active_patch_mask[p] {
+                for (p, &active) in self.active_patch_mask.iter().enumerate().take(np) {
+                    if !active {
                         continue;
                     }
                     for j in 0..SOIL_LAYERS {
