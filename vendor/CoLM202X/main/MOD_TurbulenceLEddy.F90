@@ -11,7 +11,7 @@ MODULE MOD_TurbulenceLEddy
 
 
 ! PRIVATE MEMBER FUNCTIONS:
-   PRIVATE :: psi
+   PRIVATE :: psi, psi_m_stable, psi_h_stable, phi_h_stable
 
 
 !-----------------------------------------------------------------------
@@ -110,11 +110,8 @@ CONTAINS
       ELSEIF (zeta < 0.)THEN          ! zetam2 <= zeta < 0
          fm    = log(zldis/z0m) - psi(1,zeta) + psi(1,z0m/obu)
          ustar = vonkar*um / fm
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         fm    = log(zldis/z0m) + 5.*zeta - 5.*z0m/obu
-         ustar = vonkar*um / fm
-      ELSE                            !  1 < zeta, phi=5+zeta
-         fm    = log(obu/z0m) + 5. - 5.*z0m/obu + (5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fm    = max(log(zldis/z0m) - psi_m_stable(zeta) + psi_m_stable(z0m/obu), 1.e-6_r8)
          ustar = vonkar*um / fm
       ENDIF
 
@@ -132,10 +129,8 @@ CONTAINS
 !
       ELSEIF (zeta < 0.)THEN          ! zetam2 <= zeta < 0
          fm10m  = log(zldis/z0m) - psi(1,zeta) + psi(1,z0m/obu)
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         fm10m  = log(zldis/z0m) + 5.*zeta - 5.*z0m/obu
-      ELSE                            !  1 < zeta, phi=5+zeta
-         fm10m  = log(obu/z0m) + 5. - 5.*z0m/obu + (5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fm10m  = max(log(zldis/z0m) - psi_m_stable(zeta) + psi_m_stable(z0m/obu), 1.e-6_r8)
       ENDIF
 
 ! temperature profile
@@ -147,10 +142,8 @@ CONTAINS
             + psi(2,z0h/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fh = log(zldis/z0h) - psi(2,zeta) + psi(2,z0h/obu)
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         fh = log(zldis/z0h) + 5.*zeta - 5.*z0h/obu
-      ELSE                            !  1 < zeta, phi=5+zeta
-         fh = log(obu/z0h) + 5. - 5.*z0h/obu + (5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fh = max(log(zldis/z0h) - psi_h_stable(zeta) + psi_h_stable(z0h/obu), 1.e-6_r8)
       ENDIF
 
 ! for 2 meter screen temperature
@@ -162,10 +155,8 @@ CONTAINS
               + psi(2,z0h/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fh2m = log(zldis/z0h) - psi(2,zeta) + psi(2,z0h/obu)
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         fh2m = log(zldis/z0h) + 5.*zeta - 5.*z0h/obu
-      ELSE                            !  1 < zeta, phi=5+zeta
-         fh2m = log(obu/z0h) + 5. - 5.*z0h/obu + (5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fh2m = max(log(zldis/z0h) - psi_h_stable(zeta) + psi_h_stable(z0h/obu), 1.e-6_r8)
       ENDIF
 
 ! humidity profile
@@ -177,10 +168,8 @@ CONTAINS
              + psi(2,z0q/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fq  = log(zldis/z0q) - psi(2,zeta) + psi(2,z0q/obu)
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         fq  = log(zldis/z0q) + 5.*zeta - 5.*z0q/obu
-      ELSE                            !  1 < zeta, phi=5+zeta
-         fq  = log(obu/z0q) + 5. - 5.*z0q/obu + (5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fq  = max(log(zldis/z0q) - psi_h_stable(zeta) + psi_h_stable(z0q/obu), 1.e-6_r8)
       ENDIF
 
 ! for 2 meter screen humidity
@@ -192,10 +181,8 @@ CONTAINS
               + psi(2,z0q/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.) THEN         ! -1 <= zeta < 0
          fq2m = log(zldis/z0q)-psi(2,zeta)+psi(2,z0q/obu)
-      ELSEIF (zeta <= 1.) THEN        !  0 <= zeta <= 1
-         fq2m = log(zldis/z0q)+5.*zeta-5.*z0q/obu
-      ELSE                            ! 1 < zeta, phi=5+zeta
-         fq2m = log(obu/z0q)+5.-5.*z0q/obu+(5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fq2m = max(log(zldis/z0q) - psi_h_stable(zeta) + psi_h_stable(z0q/obu), 1.e-6_r8)
       ENDIF
 
    END SUBROUTINE moninobuk_leddy
@@ -300,11 +287,8 @@ CONTAINS
       ELSEIF (zeta < 0.)THEN          ! zetam2 <= zeta < 0
          fm    = log(zldis/z0m) - psi(1,zeta) + psi(1,z0m/obu)
          ustar = vonkar*um / fm
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         fm    = log(zldis/z0m) + 5.*zeta - 5.*z0m/obu
-         ustar = vonkar*um / fm
-      ELSE                            !  1 < zeta, phi=5+zeta
-         fm    = log(obu/z0m) + 5. - 5.*z0m/obu + (5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fm    = max(log(zldis/z0m) - psi_m_stable(zeta) + psi_m_stable(z0m/obu), 1.e-6_r8)
          ustar = vonkar*um / fm
       ENDIF
 
@@ -324,10 +308,8 @@ CONTAINS
 !
       ELSEIF (zeta < 0.)THEN          ! zetam2 <= zeta < 0
          fmtop  = log(zldis/z0m) - psi(1,zeta) + psi(1,z0m/obu)
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         fmtop  = log(zldis/z0m) + 5.*zeta - 5.*z0m/obu
-      ELSE                            !  1 < zeta, phi=5+zeta
-         fmtop  = log(obu/z0m) + 5. - 5.*z0m/obu + (5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fmtop  = max(log(zldis/z0m) - psi_m_stable(zeta) + psi_m_stable(z0m/obu), 1.e-6_r8)
       ENDIF
 
 ! temperature profile
@@ -339,10 +321,8 @@ CONTAINS
                + psi(2,z0h/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fh    = log(zldis/z0h) - psi(2,zeta) + psi(2,z0h/obu)
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         fh    = log(zldis/z0h) + 5.*zeta - 5.*z0h/obu
-      ELSE                            !  1 < zeta, phi=5+zeta
-         fh    = log(obu/z0h) + 5. - 5.*z0h/obu + (5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fh    = max(log(zldis/z0h) - psi_h_stable(zeta) + psi_h_stable(z0h/obu), 1.e-6_r8)
       ENDIF
 
 ! for 2 meter screen temperature
@@ -354,10 +334,8 @@ CONTAINS
               + psi(2,z0h/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fh2m = log(zldis/z0h) - psi(2,zeta) + psi(2,z0h/obu)
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         fh2m = log(zldis/z0h) + 5.*zeta - 5.*z0h/obu
-      ELSE                            !  1 < zeta, phi=5+zeta
-         fh2m = log(obu/z0h) + 5. - 5.*z0h/obu + (5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fh2m = max(log(zldis/z0h) - psi_h_stable(zeta) + psi_h_stable(z0h/obu), 1.e-6_r8)
       ENDIF
 
 ! for top layer temperature
@@ -369,10 +347,8 @@ CONTAINS
              + psi(2,z0h/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fht = log(zldis/z0h) - psi(2,zeta) + psi(2,z0h/obu)
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         fht = log(zldis/z0h) + 5.*zeta - 5.*z0h/obu
-      ELSE                            !  1 < zeta, phi=5+zeta
-         fht = log(obu/z0h) + 5. - 5.*z0h/obu + (5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fht = max(log(zldis/z0h) - psi_h_stable(zeta) + psi_h_stable(z0h/obu), 1.e-6_r8)
       ENDIF
 
 ! for canopy top phi(h)
@@ -384,10 +360,8 @@ CONTAINS
          phih = 0.9*vonkar**(1.333)*(-zeta)**(-0.333)
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          phih = (1. - 16.*zeta)**(-0.5)
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         phih = 1. + 5.*zeta
-      ELSE                            !  1 < zeta, phi=5+zeta
-         phih = 5. + zeta
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         phih = phi_h_stable(zeta)
       ENDIF
 
 ! humidity profile
@@ -399,10 +373,8 @@ CONTAINS
                + psi(2,z0q/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fq    = log(zldis/z0q) - psi(2,zeta) + psi(2,z0q/obu)
-      ELSEIF (zeta <= 1.)THEN         !  0 <= zeta <= 1
-         fq    = log(zldis/z0q) + 5.*zeta - 5.*z0q/obu
-      ELSE                            !  1 < zeta, phi=5+zeta
-         fq    = log(obu/z0q) + 5. - 5.*z0q/obu + (5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fq    = max(log(zldis/z0q) - psi_h_stable(zeta) + psi_h_stable(z0q/obu), 1.e-6_r8)
       ENDIF
 
 ! for 2 meter screen humidity
@@ -414,10 +386,8 @@ CONTAINS
               + psi(2,z0q/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.) THEN         ! -1 <= zeta < 0
          fq2m = log(zldis/z0q)-psi(2,zeta)+psi(2,z0q/obu)
-      ELSEIF (zeta <= 1.) THEN        !  0 <= zeta <= 1
-         fq2m = log(zldis/z0q)+5.*zeta-5.*z0q/obu
-      ELSE                            ! 1 < zeta, phi=5+zeta
-         fq2m = log(obu/z0q)+5.-5.*z0q/obu+(5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fq2m = max(log(zldis/z0q) - psi_h_stable(zeta) + psi_h_stable(z0q/obu), 1.e-6_r8)
       ENDIF
 
 ! for top layer humidity
@@ -429,10 +399,8 @@ CONTAINS
              + psi(2,z0q/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.) THEN         ! -1 <= zeta < 0
          fqt = log(zldis/z0q)-psi(2,zeta)+psi(2,z0q/obu)
-      ELSEIF (zeta <= 1.) THEN        !  0 <= zeta <= 1
-         fqt = log(zldis/z0q)+5.*zeta-5.*z0q/obu
-      ELSE                            ! 1 < zeta, phi=5+zeta
-         fqt = log(obu/z0q)+5.-5.*z0q/obu+(5.*log(zeta)+zeta-1.)
+      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+         fqt = max(log(zldis/z0q) - psi_h_stable(zeta) + psi_h_stable(z0q/obu), 1.e-6_r8)
       ENDIF
 
    END SUBROUTINE moninobukm_leddy
@@ -459,6 +427,42 @@ CONTAINS
       ENDIF
 
    END FUNCTION psi
+
+
+   pure real(r8) FUNCTION psi_m_stable(zeta)
+   ! Beljaars & Holtslag (1991) integrated momentum stability function (zeta >= 0)
+   USE MOD_Precision
+   IMPLICIT NONE
+   real(r8), intent(in) :: zeta
+   real(r8), parameter :: a = 1.0_r8, b = 2.0_r8/3.0_r8, c = 5.0_r8, d = 0.35_r8
+   real(r8) :: z
+      z = max(zeta, 0._r8)
+      psi_m_stable = -(a*z + b*(z - c/d)*exp(-min(d*z, 50._r8)) + b*c/d)
+   END FUNCTION psi_m_stable
+
+
+   pure real(r8) FUNCTION psi_h_stable(zeta)
+   ! Beljaars & Holtslag (1991) integrated heat/moisture stability function (zeta >= 0)
+   USE MOD_Precision
+   IMPLICIT NONE
+   real(r8), intent(in) :: zeta
+   real(r8), parameter :: a = 1.0_r8, b = 2.0_r8/3.0_r8, c = 5.0_r8, d = 0.35_r8
+   real(r8) :: z
+      z = max(zeta, 0._r8)
+      psi_h_stable = -((1._r8 + (2._r8/3._r8)*a*z)**1.5_r8 + b*(z - c/d)*exp(-min(d*z, 50._r8)) + b*c/d - 1._r8)
+   END FUNCTION psi_h_stable
+
+
+   pure real(r8) FUNCTION phi_h_stable(zeta)
+   ! Beljaars & Holtslag (1991) differential heat stability function (zeta >= 0)
+   USE MOD_Precision
+   IMPLICIT NONE
+   real(r8), intent(in) :: zeta
+   real(r8), parameter :: a = 1.0_r8, b = 2.0_r8/3.0_r8, c = 5.0_r8, d = 0.35_r8
+   real(r8) :: z
+      z = max(zeta, 0._r8)
+      phi_h_stable = 1._r8 + z*(a*sqrt(1._r8 + (2._r8/3._r8)*a*z) + b*(1._r8 + c - d*z)*exp(-min(d*z, 50._r8)))
+   END FUNCTION phi_h_stable
 
 
 END MODULE MOD_TurbulenceLEddy

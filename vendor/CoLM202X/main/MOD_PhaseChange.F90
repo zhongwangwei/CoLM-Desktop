@@ -137,7 +137,7 @@ CONTAINS
                   IF (DEF_USE_Campbell_SOIL_MODEL) THEN
                      supercool(j) = porsl(j)*(smp/psi0(j))**(-1.0/bsw(j))
                   ELSE
-                     supercool(j) = soil_vliq_from_psi(smp, porsl(j), theta_r(j), -10.0, 5, &
+                     supercool(j) = soil_vliq_from_psi(smp, porsl(j), 0._r8, -10.0_r8, 5, &
                         (/alpha_vgm(j), n_vgm(j), L_vgm(j), sc_vgm(j), fc_vgm(j)/))
                   ENDIF
                ELSE
@@ -443,7 +443,7 @@ CONTAINS
                   IF (DEF_USE_Campbell_SOIL_MODEL) THEN
                      supercool(j) = porsl(j)*(smp/psi0(j))**(-1.0/bsw(j))
                   ELSE
-                     supercool(j) = soil_vliq_from_psi(smp, porsl(j), theta_r(j), -10.0, 5, &
+                     supercool(j) = soil_vliq_from_psi(smp, porsl(j), 0._r8, -10.0_r8, 5, &
                         (/alpha_vgm(j), n_vgm(j), L_vgm(j), sc_vgm(j), fc_vgm(j)/))
                   ENDIF
                ELSE

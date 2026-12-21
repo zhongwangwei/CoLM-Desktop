@@ -225,22 +225,10 @@ CONTAINS
          ENDDO
       ENDIF
 
-! Thermal conductivity at the layer interface
+! Thermal conductivity at the layer interface (exact series harmonic mean)
       DO i = lb, nl_soil-1
-
-! the following consideration is try to avoid the snow conductivity
-! to be dominant in the thermal conductivity of the interface.
-! Because when the distance of bottom snow node to the interface
-! is larger than that of interface to top soil node,
-! the snow thermal conductivity will be dominant, and the result is that
-! lees heat transfer between snow and soil
-         IF((i==0) .and. (z_soisno(i+1)-zi_soisno(i)<zi_soisno(i)-z_soisno(i)))THEN
-            tk(i) = 2.*thk(i)*thk(i+1)/(thk(i)+thk(i+1))
-            tk(i) = max(0.5*thk(i+1),tk(i))
-         ELSE
-            tk(i) = thk(i)*thk(i+1)*(z_soisno(i+1)-z_soisno(i)) &
-                  /(thk(i)*(z_soisno(i+1)-zi_soisno(i))+thk(i+1)*(zi_soisno(i)-z_soisno(i)))
-         ENDIF
+         tk(i) = thk(i)*thk(i+1)*(z_soisno(i+1)-z_soisno(i)) &
+               /(thk(i)*(z_soisno(i+1)-zi_soisno(i))+thk(i+1)*(zi_soisno(i)-z_soisno(i)))
       ENDDO
       tk(nl_soil) = 0.
 

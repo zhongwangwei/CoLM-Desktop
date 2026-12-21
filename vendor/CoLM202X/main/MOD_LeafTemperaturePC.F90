@@ -1745,7 +1745,7 @@ ENDIF
          thvstar = tstar*(1.+0.61*qm)+0.61*th*qstar
          zeta = zldis*vonkar*grav*thvstar / (ustar**2*thv)
          IF(zeta .ge. 0.)THEN                             !stable
-            zeta = min(2.,max(zeta,1.e-6))
+            zeta = min(10._r8,max(zeta,1.e-6_r8))
          ELSE                                             !unstable
             zeta = max(-100.,min(zeta,-1.e-6))
          ENDIF

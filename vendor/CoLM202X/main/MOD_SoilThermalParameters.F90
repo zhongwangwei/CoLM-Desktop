@@ -206,13 +206,8 @@ CONTAINS
 
 ! modified by Nan Wei, 08/25/2014
          IF (patchtype<=3) THEN                                       ! soil ground and wetland
-            IF((i==0) .and. (z_soisno(i+1)-zi_soisno(i)<zi_soisno(i)-z_soisno(i)))THEN
-               tk(i) = 2.*thk(i)*thk(i+1)/(thk(i)+thk(i+1))
-               tk(i) = max(0.5*thk(i+1),tk(i))
-            ELSE
-               tk(i) = thk(i)*thk(i+1)*(z_soisno(i+1)-z_soisno(i)) &
-                     /(thk(i)*(z_soisno(i+1)-zi_soisno(i))+thk(i+1)*(zi_soisno(i)-z_soisno(i)))
-            ENDIF
+            tk(i) = thk(i)*thk(i+1)*(z_soisno(i+1)-z_soisno(i)) &
+                  /(thk(i)*(z_soisno(i+1)-zi_soisno(i))+thk(i+1)*(zi_soisno(i)-z_soisno(i)))
          ELSE                                                          ! lake
             IF (i /= 0) THEN
                tk(i) = thk(i)*thk(i+1)*(z_soisno(i+1)-z_soisno(i)) &
@@ -286,6 +281,7 @@ CONTAINS
 
    real(r8) sr ! wetness or degree of saturation = (vf_water+vf_ice)/vf_pores_s
    real(r8) ke ! Kersten number or normalized thermal conductivity
+   real(r8) ke_u, ke_f, f_ice, ksat, thk_u, thk_f
    real(r8) k_air,k_water,k_ice
 
 ! =========================================================================================
@@ -311,6 +307,12 @@ CONTAINS
 !      sr = max(1.0e-6, sr)
       sr = min(1.0, sr)
 
+      IF (vf_water + vf_ice > 1.e-10_r8) THEN
+         f_ice = max(0._r8, min(1._r8, vf_ice / (vf_water + vf_ice)))
+      ELSE
+         f_ice = 0._r8
+      ENDIF
+
       IF(sr >= 1.0e-10) THEN
          select CASE (DEF_THERMAL_CONDUCTIVITY_SCHEME)
          CASE (1)
@@ -318,11 +320,8 @@ CONTAINS
 ! [1] Oleson et al., 2013: Technical Description of version 4.5 of the Community Land Model
 !     (CLM). NCAR/TN-503+STR (Section 6.3: Soil and Snow Thermal Properties)
 ! -----------------------------------------------------------------------------------------
-            IF(temperature > tfrz)THEN ! Unfrozen soil
-               ke = log10(sr) + 1.0
-            ELSE                         ! Fozen or partially frozen soils
-               ke = sr
-            ENDIF
+            ke_u = log10(sr) + 1.0
+            ke_f = sr
 
          CASE (2)
 ! -----------------------------------------------------------------------------------------
@@ -330,54 +329,39 @@ CONTAINS
 !     University of Trondheim. US army Crops of Engineerings,
 !     CRREL English Translation 637.
 ! -----------------------------------------------------------------------------------------
-            IF(temperature > tfrz)THEN ! Unfrozen soils
-               IF(a > 0.4)THEN ! coarse-grained
-                  ke = 0.7*log10(max(sr,0.05)) + 1.0
-               ELSE            ! Fine-grained
-                  ke = log10(max(sr,0.1)) + 1.0
-               ENDIF
-            ELSE                         ! Frozen or partially frozen soils
-               ke = sr
+            IF(a > 0.4)THEN ! coarse-grained
+               ke_u = 0.7*log10(max(sr,0.05)) + 1.0
+            ELSE            ! Fine-grained
+               ke_u = log10(max(sr,0.1)) + 1.0
             ENDIF
+            ke_f = sr
 
          CASE (3)
 ! -----------------------------------------------------------------------------------------
 ! [3] Cote, J., and J.-M. Konrad (2005), A generalized thermal conductivity model for soils
 !     and construction materials. Canadian Geotechnical Journal, 42(2): 443-458.
 ! -----------------------------------------------------------------------------------------
-            IF(temperature > tfrz)THEN ! Unfrozen soils
-!              kappa =                       Unfrozen
-!              /gravels and coarse sand     /4.60/
-!              /medium and fine sands       /3.55/
-!              /silty and clayey soils      /1.90/
-!              /organic fibrous soils (peat)/0.60/
-               IF(a > 0.40)THEN
-                  kappa = 4.60
-               ELSEIF(a > 0.25)THEN
-                  kappa = 3.55
-               ELSEIF(a > 0.01)THEN
-                  kappa = 1.90
-               ELSE
-                  kappa = 0.60
-               ENDIF
-
-            ELSE                         ! Frozen or partially frozen soils
-!              kappa =                      Frozen
-!              /gravels and coarse sand     /1.70/
-!              /medium and fine sands       /0.95/
-!              /silty and clayey soils      /0.85/
-!              /organic fibrous soils (peat)/0.25/
-               IF(a > 0.40)THEN
-                  kappa = 1.70
-               ELSEIF(a > 0.25)THEN
-                  kappa = 0.95
-               ELSEIF(a > 0.01)THEN
-                  kappa = 0.85
-               ELSE
-                  kappa = 0.25
-               ENDIF
+            IF(a > 0.40)THEN
+               kappa = 4.60
+            ELSEIF(a > 0.25)THEN
+               kappa = 3.55
+            ELSEIF(a > 0.01)THEN
+               kappa = 1.90
+            ELSE
+               kappa = 0.60
             ENDIF
-            ke = kappa*sr/(1.0+(kappa-1.0)*sr)
+            ke_u = kappa*sr/(1.0+(kappa-1.0)*sr)
+
+            IF(a > 0.40)THEN
+               kappa = 1.70
+            ELSEIF(a > 0.25)THEN
+               kappa = 0.95
+            ELSEIF(a > 0.01)THEN
+               kappa = 0.85
+            ELSE
+               kappa = 0.25
+            ENDIF
+            ke_f = kappa*sr/(1.0+(kappa-1.0)*sr)
 
          CASE (4)
 ! -----------------------------------------------------------------------------------------
@@ -386,15 +370,9 @@ CONTAINS
 ! be careful in specifying all k affecting fractions as VOLUME FRACTION,
 ! whether these fractions are part of the bulk volume, the pore space, or the solid space.
 ! -----------------------------------------------------------------------------------------
-            IF(temperature > tfrz)THEN ! Unfrozen soil
-!              alpha = 0.24 ! adjustable parameter
-!              beta = 18.1  ! adjustable parameter
-
-               ke = sr**(0.5*(1.0+vf_om_s-BA_alpha*vf_sand_s-vf_gravels_s)) &
-                      * ((1.0/(1.0+exp(-BA_beta*sr)))**3-((1.0-sr)/2.0)**3)**(1.0-vf_om_s)
-            ELSE                         ! Frozen or partially frozen soils
-               ke = sr**(1.0+vf_om_s)
-            ENDIF
+            ke_u = sr**(0.5*(1.0+vf_om_s-BA_alpha*vf_sand_s-vf_gravels_s)) &
+                   * ((1.0/(1.0+exp(-BA_beta*sr)))**3-((1.0-sr)/2.0)**3)**(1.0-vf_om_s)
+            ke_f = sr**(1.0+vf_om_s)
 
          CASE (5)
 ! -----------------------------------------------------------------------------------------
@@ -408,25 +386,32 @@ CONTAINS
                alpha = 0.37
                beta = 1.29
             ENDIF
-
-            IF(temperature > tfrz)THEN ! Unfrozen soils
-               ke = exp(alpha*(1.0-sr**(alpha-beta)))
-            ELSE                         ! Frozen or partially frozen soils
-               ke = sr
-            ENDIF
+            ke_u = exp(alpha*(1.0-sr**(alpha-beta)))
+            ke_f = sr
          END select
       ELSE
-         ke = 0.0
+         ke_u = 0.0_r8
+         ke_f = 0.0_r8
       ENDIF
 
       IF (DEF_THERMAL_CONDUCTIVITY_SCHEME >= 1 .and. DEF_THERMAL_CONDUCTIVITY_SCHEME <=5) THEN
-         ke = max(ke, 0.0)
-         ke = min(ke, 1.0)
-         IF(temperature > tfrz)THEN ! Unfrozen soil
-            thk = (ksat_u-kdry)*ke + kdry
-         ELSE                         ! Frozen or partially frozen soils
-            thk = (ksat_f-kdry)*ke + kdry
+         ke_u = max(0.0_r8, min(1.0_r8, ke_u))
+         ke_f = max(0.0_r8, min(1.0_r8, ke_f))
+         IF (f_ice <= 0._r8) THEN
+            ke   = ke_u
+            ksat = ksat_u
+         ELSEIF (f_ice >= 1._r8) THEN
+            ke   = ke_f
+            ksat = ksat_f
+         ELSE
+            ke   = (1._r8 - f_ice)*ke_u + f_ice*ke_f
+            IF (ksat_u > 0._r8 .and. ksat_f > 0._r8) THEN
+               ksat = ksat_u * (ksat_f / ksat_u)**f_ice
+            ELSE
+               ksat = (1._r8 - f_ice)*ksat_u + f_ice*ksat_f
+            ENDIF
          ENDIF
+         thk = (ksat - kdry)*ke + kdry
       ENDIF
 
       IF(DEF_THERMAL_CONDUCTIVITY_SCHEME == 6) THEN
@@ -450,16 +435,20 @@ CONTAINS
             nw_nwm = exp(1.0-sr**(-x))
          ENDIF
 
-         IF(temperature > tfrz)THEN ! Unfrozen soil
-            thk = k_solids*aa + (1.0-vf_pores_s-aa+nwm)**2 &
-                / ((1.0-vf_pores_s-aa)/k_solids+nwm/(k_water*nw_nwm+k_air*(1.0-nw_nwm))) &
-                + k_water*(vf_pores_s*sr-nwm*nw_nwm) &
-                + k_air*(vf_pores_s*(1.0-sr)-nwm*(1.0-nw_nwm))
+         thk_u = k_solids*aa + (1.0-vf_pores_s-aa+nwm)**2 &
+               / ((1.0-vf_pores_s-aa)/k_solids+nwm/(k_water*nw_nwm+k_air*(1.0-nw_nwm))) &
+               + k_water*(vf_pores_s*sr-nwm*nw_nwm) &
+               + k_air*(vf_pores_s*(1.0-sr)-nwm*(1.0-nw_nwm))
+         thk_f = k_solids*aa + (1.0-vf_pores_s-aa+nwm)**2 &
+               / ((1.0-vf_pores_s-aa)/k_solids+nwm/(k_ice*nw_nwm+k_air*(1.0-nw_nwm))) &
+               + k_ice*(vf_pores_s*sr-nwm*nw_nwm) &
+               + k_air*(vf_pores_s*(1.0-sr)-nwm*(1.0-nw_nwm))
+         IF (f_ice <= 0._r8) THEN
+            thk = thk_u
+         ELSEIF (f_ice >= 1._r8) THEN
+            thk = thk_f
          ELSE
-            thk = k_solids*aa + (1.0-vf_pores_s-aa+nwm)**2 &
-                / ((1.0-vf_pores_s-aa)/k_solids+nwm/(k_ice*nw_nwm+k_air*(1.0-nw_nwm))) &
-                + k_ice*(vf_pores_s*sr-nwm*nw_nwm) &
-                + k_air*(vf_pores_s*(1.0-sr)-nwm*(1.0-nw_nwm))
+            thk = (1._r8 - f_ice)*thk_u + f_ice*thk_f
          ENDIF
       ENDIF
 
@@ -475,24 +464,28 @@ CONTAINS
          ENDIF
             gc = 1.0-2.0*ga
 
-         IF(temperature > tfrz)THEN ! Unfrozen soil
-            aa  = (2.0/(1.0+(k_air/k_water-1.0)*ga) &    ! the shape factor
-                +  1.0/(1.0+(k_air/k_water-1.0)*gc))/3.0
-            aaa = (2.0/(1.0+(k_solids/k_water-1.0)*0.125) &    ! the shape factor
-                +  1.0/(1.0+(k_solids/k_water-1.0)*(1.0-2.0*0.125)))/3.0
+         aa  = (2.0/(1.0+(k_air/k_water-1.0)*ga) &    ! the shape factor
+             +  1.0/(1.0+(k_air/k_water-1.0)*gc))/3.0
+         aaa = (2.0/(1.0+(k_solids/k_water-1.0)*0.125) &    ! the shape factor
+             +  1.0/(1.0+(k_solids/k_water-1.0)*(1.0-2.0*0.125)))/3.0
+         thk_u = (sr*vf_pores_s*k_water + (1.-sr)*vf_pores_s*aa*k_air + &
+                 (1.-vf_pores_s)*aaa*k_solids) &
+               / (sr*vf_pores_s + (1.-sr)*vf_pores_s*aa + (1.-vf_pores_s)*aaa)
 
-            thk = (sr*vf_pores_s*k_water + (1.-sr)*vf_pores_s*aa*k_air + &
-                  (1.-vf_pores_s)*aaa*k_solids) &
-                / (sr*vf_pores_s + (1.-sr)*vf_pores_s*aa + (1.-vf_pores_s)*aaa)
+         aa  = (2.0/(1.0+(k_air/k_ice-1.0)*ga) &    ! the shape factor
+             +  1.0/(1.0+(k_air/k_ice-1.0)*gc))/3.0
+         aaa = (2.0/(1.0+(k_solids/k_ice-1.0)*0.125) &    ! the shape factor
+             +  1.0/(1.0+(k_solids/k_ice-1.0)*(1.0-2.0*0.125)))/3.0
+         thk_f = (sr*vf_pores_s*k_ice + (1.-sr)*vf_pores_s*aa*k_air + &
+                 (1.-vf_pores_s)*aaa*k_solids) &
+               / (sr*vf_pores_s + (1.-sr)*vf_pores_s*aa + (1.-vf_pores_s)*aaa)
+
+         IF (f_ice <= 0._r8) THEN
+            thk = thk_u
+         ELSEIF (f_ice >= 1._r8) THEN
+            thk = thk_f
          ELSE
-            aa  = (2.0/(1.0+(k_air/k_ice-1.0)*ga) &    ! the shape factor
-                +  1.0/(1.0+(k_air/k_ice-1.0)*gc))/3.0
-            aaa = (2.0/(1.0+(k_solids/k_ice-1.0)*0.125) &    ! the shape factor
-                +  1.0/(1.0+(k_solids/k_ice-1.0)*(1.0-2.0*0.125)))/3.0
-
-            thk = (sr*vf_pores_s*k_ice + (1.-sr)*vf_pores_s*aa*k_air + &
-                  (1.-vf_pores_s)*aaa*k_solids) &
-                / (sr*vf_pores_s + (1.-sr)*vf_pores_s*aa + (1.-vf_pores_s)*aaa)
+            thk = (1._r8 - f_ice)*thk_u + f_ice*thk_f
          ENDIF
       ENDIF
 
@@ -508,14 +501,18 @@ CONTAINS
             ke = 0.0
          ENDIF
 
-         ke = max(ke, 0.0)
-         ke = min(ke, 1.0)
+         ke = max(0.0_r8, min(1.0_r8, ke))
 
-         IF(temperature > tfrz)THEN ! Unfrozen soil
-            thk = (ksat_u-kdry)*ke + kdry
-         ELSE                         ! Frozen or partially frozen soils
-            thk = (ksat_f-kdry)*ke + kdry
+         IF (f_ice <= 0._r8) THEN
+            ksat = ksat_u
+         ELSEIF (f_ice >= 1._r8) THEN
+            ksat = ksat_f
+         ELSEIF (ksat_u > 0._r8 .and. ksat_f > 0._r8) THEN
+            ksat = ksat_u * (ksat_f / ksat_u)**f_ice
+         ELSE
+            ksat = (1._r8 - f_ice)*ksat_u + f_ice*ksat_f
          ENDIF
+         thk = (ksat - kdry)*ke + kdry
       ENDIF
 
    END SUBROUTINE soil_hcap_cond
