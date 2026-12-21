@@ -463,6 +463,24 @@ pub fn render_case_nml(
 
     // Physics switches.
     let phys = &cfg.case.physics;
+    let has_override = |key: &str| {
+        cfg.case
+            .namelist_overrides
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(key))
+    };
+    if !phys.lateral_flow {
+        let runoff_scheme = phys.runoff_scheme.unwrap_or(0);
+        if !has_override("DEF_Runoff_SCHEME") {
+            push("DEF_Runoff_SCHEME", runoff_scheme.to_string());
+        }
+        if runoff_scheme == 0 && !has_override("DEF_TOPMOD_method") {
+            push(
+                "DEF_TOPMOD_method",
+                phys.topmodel_method.unwrap_or(0).to_string(),
+            );
+        }
+    }
     if let Some(bgc) = &phys.bgc {
         push("DEF_USE_BGC", nml_bool(bgc.enabled));
         if let Some(v) = bgc.nitrif {

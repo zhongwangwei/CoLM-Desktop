@@ -258,6 +258,10 @@ pub struct LaiConfig {
 #[serde(deny_unknown_fields)]
 pub struct PhysicsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runoff_scheme: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topmodel_method: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bgc: Option<BgcConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soil_init: Option<String>,

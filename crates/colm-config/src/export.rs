@@ -235,7 +235,11 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
         }
     });
 
+    let runoff_scheme = get_i64("DEF_Runoff_SCHEME", &mut consumed).map(|v| v as i32);
+    let topmodel_method = get_i64("DEF_TOPMOD_method", &mut consumed).map(|v| v as i32);
     let physics = PhysicsConfig {
+        runoff_scheme,
+        topmodel_method,
         bgc,
         soil_init,
         riverlake,

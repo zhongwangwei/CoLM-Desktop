@@ -290,3 +290,85 @@ execution:
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+#[test]
+fn runoff_scheme_defaults_to_topmodel_and_round_trips() {
+    let root = temp_dir("runoff-default");
+    let yaml_default = r#"
+api_version: colm/v1
+name: runoff_default
+paths: { root: /tmp/runoff_default }
+case:
+  kind: latlon
+  latlon:
+    domain: { south: 20.0, north: 40.0, west: 100.0, east: 120.0 }
+    resolution: { dlon: 0.25, dlat: 0.25 }
+forcing:
+  preset: CMFDv2
+  dir: /tmp/cmfd
+time:
+  run: { start: 2015-01-01, end: 2015-12-31 }
+"#;
+    let loaded = parse_config_str(yaml_default).unwrap();
+    assert!(validate_config(&loaded, false).ok);
+    let nml = crate::render_case_nml(
+        &loaded.config,
+        &root,
+        "2015-01-01",
+        "2015-12-31",
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(nml.contains("DEF_Runoff_SCHEME = 0"), "{nml}");
+    assert!(nml.contains("DEF_TOPMOD_method = 0"), "{nml}");
+
+    let yaml_vic = r#"
+api_version: colm/v1
+name: runoff_vic
+paths: { root: /tmp/runoff_vic }
+case:
+  kind: latlon
+  latlon:
+    domain: { south: 20.0, north: 40.0, west: 100.0, east: 120.0 }
+    resolution: { dlon: 0.25, dlat: 0.25 }
+  physics:
+    runoff_scheme: 1
+forcing:
+  preset: CMFDv2
+  dir: /tmp/cmfd
+time:
+  run: { start: 2015-01-01, end: 2015-12-31 }
+"#;
+    let vic = parse_config_str(yaml_vic).unwrap();
+    assert!(validate_config(&vic, false).ok);
+    let vic_nml = crate::render_case_nml(
+        &vic.config,
+        &root,
+        "2015-01-01",
+        "2015-12-31",
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(vic_nml.contains("DEF_Runoff_SCHEME = 1"), "{vic_nml}");
+    assert!(!vic_nml.contains("DEF_TOPMOD_method"), "{vic_nml}");
+
+    let yaml_bad = yaml_vic.replace("runoff_scheme: 1", "runoff_scheme: 4");
+    let bad = parse_config_str(&yaml_bad).unwrap();
+    assert!(!validate_config(&bad, false).ok);
+
+    // Export round-trip check with explicit runoff_scheme = 0 and topmodel_method = 2.
+    let yaml_rt = yaml_vic.replace(
+        "runoff_scheme: 1",
+        "runoff_scheme: 0\n    topmodel_method: 2",
+    );
+    let rt = parse_config_str(&yaml_rt).unwrap();
+    let res = render_project(&rt, Some(&root)).unwrap();
+    let exported = export_case(&res.cases[0].dir).unwrap();
+    let re = parse_config_str(&exported).unwrap();
+    assert_eq!(re.config.case.physics.runoff_scheme, Some(0));
+    assert_eq!(re.config.case.physics.topmodel_method, Some(2));
+
+    let _ = std::fs::remove_dir_all(&root);
+}

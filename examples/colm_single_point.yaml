@@ -22,6 +22,9 @@ case:
   # `colm-cli config init` 生成完整注释模板。
   land_cover: igbp
   subgrid: lct
+  physics:
+    runoff_scheme: 0                    # 0: TOPMODEL [默认/推荐，含地下径流与溶质淋溶], 1: VIC, 2: XinAnJiang, 3: SimpleVIC [注意: VSF 下无地下径流]
+    topmodel_method: 0                  # 仅 runoff_scheme=0 使用（0/1/2）
   output:
     hist_freq: hourly
 

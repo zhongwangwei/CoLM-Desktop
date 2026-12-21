@@ -303,6 +303,21 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
         }
     }
 
+    if let Some(scheme) = c.physics.runoff_scheme {
+        if !(0..=3).contains(&scheme) {
+            errors.push(format!(
+                "case.physics.runoff_scheme must be in 0..=3, got {scheme}"
+            ));
+        }
+    }
+    if let Some(method) = c.physics.topmodel_method {
+        if !(0..=2).contains(&method) {
+            errors.push(format!(
+                "case.physics.topmodel_method must be in 0..=2, got {method}"
+            ));
+        }
+    }
+
     // Forcing checks.
     match &cfg.forcing {
         None => {

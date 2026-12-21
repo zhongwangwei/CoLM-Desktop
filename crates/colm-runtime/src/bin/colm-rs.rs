@@ -837,6 +837,15 @@ fn run_spatial(
         );
         ensure!(!lulcc, "CDR ERW does not support DEF_USE_LULCC yet");
         let _ = colm_runtime::material::MaterialRuntime::from_document_with_cdr(&document, true)?;
+        let runoff_scheme = integer_field(&document, "DEF_Runoff_SCHEME")?;
+        if physics.variably_saturated_flow && matches!(runoff_scheme, 2 | 3) {
+            eprintln!(
+                "WARNING: CDR ERW is enabled with DEF_Runoff_SCHEME = {runoff_scheme} under \
+                 variably saturated flow (VSF), which produces zero subsurface runoff (rsub = 0) \
+                 and strongly suppresses ERW soil alkalinity/DIC leaching. \
+                 Recommend DEF_Runoff_SCHEME = 0 (TOPMODEL) or 1 (VIC)."
+            );
+        }
     }
     if lulcc {
         check_spatial_lulcc(&document, &config, arguments.land_cover)?;
