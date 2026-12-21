@@ -303,7 +303,7 @@ CONTAINS
                file_hist, 'mask_complete_upstream_regird', ghist, -1, allups_mask_grid, compress = 1,   &
                longname = 'Mask of grids with all upstream located in simulation region', units = '100%')
 #ifdef UNSTRUCTURED
-         ELSE
+         ELSEIF (trim(histform) == 'Vector') THEN
             CALL aggregate_to_vector_and_write_2d ( &
                allups_mask_pch, file_hist, 'mask_complete_upstream_regird', -1, filter_ucat,            &
                longname = 'Mask of grids with all upstream located in simulation region', units = '100%')

@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 
 /// `forc_aerdep(1:14)` 的读入顺序（`MOD_Aerosol.F90:369-411`）。
 pub const AEROSOL_VARIABLES: [&str; colm_core::AEROSOL_DEPOSITION_FIELDS] = [
@@ -24,8 +24,7 @@ type MonthCache = Option<((i32, u8), [f64; colm_core::AEROSOL_DEPOSITION_FIELDS]
 #[derive(Debug)]
 pub struct AerosolSource {
     path: PathBuf,
-    lat: usize,
-    lon: usize,
+    footprint: crate::bgc_step::Footprint,
     /// `DEF_Aerosol_Clim`：2000 年均气候态（12 个月）。
     climatology: bool,
     cache: Mutex<MonthCache>,
@@ -34,10 +33,11 @@ pub struct AerosolSource {
 impl AerosolSource {
     /// `AerosolDepInit`：气候态 `aerosol/aerosoldep_monthly_2000_mean_0.9x1.25_c090529.nc`，
     /// 否则 `aerosol/aerosoldep_monthly_1849-2001_0.9x1.25_c090529.nc`。
+    /// 单点按站点所在格取值，空间按斑块与气溶胶源格的重叠面积加权（与 `MOD_Aerosol` 一致），
+    /// 并共享全局缓存的坐标轴与按月 2D 场切片，避免多 patch 重复打开 NetCDF。
     pub fn open(
         runtime_dir: &Path,
-        latitude_deg: f64,
-        longitude_deg: f64,
+        locator: crate::bgc_step::Locator<'_>,
         climatology: bool,
     ) -> Result<Self> {
         let path = runtime_dir.join(if climatology {
@@ -45,21 +45,11 @@ impl AerosolSource {
         } else {
             "aerosol/aerosoldep_monthly_1849-2001_0.9x1.25_c090529.nc"
         });
-        let file = netcdf::open(&path).with_context(|| {
-            format!("cannot open the aerosol deposition file {}", path.display())
-        })?;
-        let axis = |name: &str| -> Result<Vec<f64>> {
-            file.variable(name)
-                .with_context(|| format!("{} has no {name}", path.display()))?
-                .get_values::<f64, _>(..)
-                .with_context(|| format!("cannot read {name} from {}", path.display()))
-        };
-        let lat = crate::bgc_step::containing_cell(&axis("lat")?, latitude_deg, false)?;
-        let lon = crate::bgc_step::containing_cell(&axis("lon")?, longitude_deg, true)?;
+        let axes = crate::bgc_step::cached_lat_lon(&path, false, "the aerosol deposition file")?;
+        let footprint = locator.footprint_from_axes(&axes)?;
         Ok(Self {
             path,
-            lat,
-            lon,
+            footprint,
             climatology,
             cache: Mutex::new(None),
         })
@@ -91,15 +81,10 @@ impl AerosolSource {
         } else {
             usize::try_from(year - START_YEAR).expect("clamped") * 12 + usize::from(month - 1)
         };
-        let file = netcdf::open(&self.path)
-            .with_context(|| format!("cannot open {}", self.path.display()))?;
         let mut values = [0.0_f64; colm_core::AEROSOL_DEPOSITION_FIELDS];
         for (value, name) in values.iter_mut().zip(AEROSOL_VARIABLES) {
-            *value = file
-                .variable(name)
-                .with_context(|| format!("the aerosol deposition file has no {name}"))?
-                .get_value([itime, self.lat, self.lon])
-                .with_context(|| format!("cannot read {name} month {itime}"))?;
+            let slice = crate::bgc_step::cached_grid_slice(&self.path, name, Some(itime), false)?;
+            *value = self.footprint.sample(|lat, lon| slice.get(lat, lon))?;
             ensure!(value.is_finite(), "aerosol deposition {name} is not finite");
         }
         *cache = Some(((year, month), values));

@@ -1147,6 +1147,7 @@ fn surface_budget_bulk_emissivity_stays_bounded_under_surface_cooling() {
         bgc: None,
         snicar: None,
         material: None,
+        cdr: None,
     };
 
     let mut bare_energy_in = input(forcing);

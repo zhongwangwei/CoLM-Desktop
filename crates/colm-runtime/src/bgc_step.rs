@@ -277,7 +277,7 @@ impl Locator<'_> {
         }
     }
 
-    fn footprint_from_axes(&self, axes: &AxesData) -> Result<Footprint> {
+    pub(crate) fn footprint_from_axes(&self, axes: &AxesData) -> Result<Footprint> {
         match *self {
             Locator::Site { .. } => self.footprint_with_grid(&axes.lat, &axes.lon, None),
             Locator::Patch { .. } => {
@@ -339,14 +339,14 @@ struct SliceKey {
 }
 
 #[derive(Debug, Clone)]
-struct GridSlice {
+pub(crate) struct GridSlice {
     nlat: usize,
     nlon: usize,
     values: Vec<f64>,
 }
 
 impl GridSlice {
-    fn get(&self, lat: usize, lon: usize) -> Result<f64> {
+    pub(crate) fn get(&self, lat: usize, lon: usize) -> Result<f64> {
         ensure!(
             lat < self.nlat && lon < self.nlon,
             "grid index ({lat}, {lon}) out of bounds ({}, {})",
@@ -357,7 +357,7 @@ impl GridSlice {
     }
 }
 
-struct AxesData {
+pub(crate) struct AxesData {
     lat: Vec<f64>,
     lon: Vec<f64>,
     grid: OnceLock<std::result::Result<Arc<crate::spatial::grid::LatLonGrid>, String>>,
@@ -426,7 +426,7 @@ fn read_lat_lon_uncached(path: &Path, f32_axes: bool, open_label: &str) -> Resul
     Ok(Arc::new(AxesData::new(axis("lat")?, axis("lon")?)))
 }
 
-fn cached_lat_lon(path: &Path, f32_axes: bool, open_label: &str) -> Result<CachedAxes> {
+pub(crate) fn cached_lat_lon(path: &Path, f32_axes: bool, open_label: &str) -> Result<CachedAxes> {
     let Some(file_key) = FileKey::from_path(path) else {
         return read_lat_lon_uncached(path, f32_axes, open_label);
     };
@@ -508,7 +508,7 @@ fn read_grid_slice_uncached(
     Ok(Arc::new(GridSlice { nlat, nlon, values }))
 }
 
-fn cached_grid_slice(
+pub(crate) fn cached_grid_slice(
     path: &Path,
     variable: &str,
     leading: Option<usize>,
