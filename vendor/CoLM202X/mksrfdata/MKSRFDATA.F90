@@ -483,11 +483,6 @@ PROGRAM MKSRFDATA
          CALL pixelset_save_to_file  (dir_landdata, 'landurban', landurban, lc_year)
       ENDIF
 
-      ! vendor 扩展：区域单元流域构建，与城市无关，不能落在上面那个 IF 里
-      IF (DEF_UnitCatchment_regional) THEN
-         CALL unitcatchment_regional_build (dir_landdata, lc_year, lc_year)
-      ENDIF
-
 ! ................................................................
 ! 3. Mapping land characteristic parameters to the model grids
 ! ................................................................
@@ -576,6 +571,16 @@ ENDIF
 
       ! deallocate 2m WMO log array
       CALL land2mwmo_final
+
+      ! vendor 扩展：区域单元流域构建；必须在全部 Aggregation_* 完成后，先释放
+      ! mesh/landelm/landpatch，避免 unitcatchment_regional_build 内部
+      ! mesh_load_from_file 重复分配 mesh 并提前释放后续聚合所需内存。
+      IF (DEF_UnitCatchment_regional) THEN
+         CALL mesh_free_mem
+         CALL landelm%forc_free_mem
+         CALL landpatch%forc_free_mem
+         CALL unitcatchment_regional_build (dir_landdata, lc_year, lc_year)
+      ENDIF
 
 ! ................................................................
 ! 4. Write out time info.
