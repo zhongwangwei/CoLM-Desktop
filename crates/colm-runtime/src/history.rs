@@ -907,8 +907,8 @@ fn intern_var(name: &str) -> (u16, u8) {
         if let Some(existing) = reg.map.get(name).copied() {
             existing
         } else {
-            let id = u16::try_from(reg.entries.len())
-                .expect("history variable count exceeded u16::MAX");
+            let id =
+                u16::try_from(reg.entries.len()).expect("history variable count exceeded u16::MAX");
             let flags = compute_var_flags(name);
             reg.entries.push(VarEntry {
                 name: name.to_owned(),
@@ -1148,8 +1148,8 @@ impl HistoryAccumulator {
                         .context("history accumulator column length does not fit in usize")?;
                     let offset = u32::try_from(acc.col_data.len())
                         .context("history accumulator column buffer overflow")?;
-                    let len_u16 = u16::try_from(len)
-                        .context("history accumulator column width overflow")?;
+                    let len_u16 =
+                        u16::try_from(len).context("history accumulator column width overflow")?;
                     acc.col_data.reserve(len);
                     for _ in 0..len {
                         acc.col_data.push(reader.f64()?);
@@ -1329,12 +1329,11 @@ impl HistoryAccumulator {
         if !buffer.declares("wetwat") || self.is_filtered("wetwat") {
             return Ok(());
         }
-        let value = match lookup_var("wdsrf")
-            .and_then(|(id, _)| self.slots.get(id as usize).copied())
-        {
-            Some(AccumSlot::Scalar { sum, count }) if count > 0 => sum / self.steps as f64,
-            _ => colm_core::MISSING,
-        };
+        let value =
+            match lookup_var("wdsrf").and_then(|(id, _)| self.slots.get(id as usize).copied()) {
+                Some(AccumSlot::Scalar { sum, count }) if count > 0 => sum / self.steps as f64,
+                _ => colm_core::MISSING,
+            };
         buffer.include("wetwat", record)?;
         buffer
             .set_patch_scalar("wetwat", record, value)
@@ -3504,12 +3503,22 @@ pub struct HistorySession {
 #[derive(Debug, Clone)]
 pub struct MaterialPatchExport {
     pub state: Option<colm_core::material::PatchMaterialState>,
-    pub methane: Option<(bool, bool, bool, colm_core::methane::driver::CoreAccumulator)>,
+    pub methane: Option<(
+        bool,
+        bool,
+        bool,
+        colm_core::methane::driver::CoreAccumulator,
+    )>,
 }
 
 struct MaterialPatchView<'a> {
     state: Option<&'a colm_core::material::PatchMaterialState>,
-    methane: Option<(bool, bool, bool, colm_core::methane::driver::CoreAccumulator)>,
+    methane: Option<(
+        bool,
+        bool,
+        bool,
+        colm_core::methane::driver::CoreAccumulator,
+    )>,
 }
 
 fn write_mat_acc(out: &mut Vec<u8>, acc: &colm_core::material::MaterialAccumulators) {
@@ -3560,41 +3569,43 @@ fn write_mat_acc(out: &mut Vec<u8>, acc: &colm_core::material::MaterialAccumulat
 }
 
 fn read_mat_acc(r: &mut ByteReader<'_>) -> Result<colm_core::material::MaterialAccumulators> {
-    let mut acc = colm_core::material::MaterialAccumulators::default();
-    acc.precip = r.f64()?;
-    acc.vapor_exchange = r.f64()?;
-    acc.water_precip = r.f64()?;
-    acc.evap = r.f64()?;
-    acc.water_evap_gross = r.f64()?;
-    acc.transp = r.f64()?;
-    acc.transp_src = r.f64()?;
-    acc.water_transp = r.f64()?;
-    acc.soilevap = r.f64()?;
-    acc.water_soilevap = r.f64()?;
-    acc.canopyevap = r.f64()?;
-    acc.water_canopyevap = r.f64()?;
-    acc.subl = r.f64()?;
-    acc.water_subl = r.f64()?;
-    acc.wetland_evap = r.f64()?;
-    acc.water_wetland_evap = r.f64()?;
-    acc.rsur = r.f64()?;
-    acc.rsub = r.f64()?;
-    acc.rnof = r.f64()?;
-    acc.water_rnof = r.f64()?;
-    acc.bgc_leach = r.f64()?;
-    acc.qinfl = r.f64()?;
-    acc.qcharge = r.f64()?;
-    acc.ldew_mass = r.f64()?;
-    acc.wa_mass = r.f64()?;
-    acc.wa_debt_mass = r.f64()?;
-    acc.aquifer_actual_mass = r.f64()?;
-    acc.wdsrf_mass = r.f64()?;
-    acc.wetwat_mass = r.f64()?;
-    acc.surface_residue_mass = r.f64()?;
-    acc.subsurface_residue_mass = r.f64()?;
-    acc.layer_dry_mass = r.f64()?;
-    acc.solid_mass = r.f64()?;
-    acc.scv_mass = r.f64()?;
+    let mut acc = colm_core::material::MaterialAccumulators {
+        precip: r.f64()?,
+        vapor_exchange: r.f64()?,
+        water_precip: r.f64()?,
+        evap: r.f64()?,
+        water_evap_gross: r.f64()?,
+        transp: r.f64()?,
+        transp_src: r.f64()?,
+        water_transp: r.f64()?,
+        soilevap: r.f64()?,
+        water_soilevap: r.f64()?,
+        canopyevap: r.f64()?,
+        water_canopyevap: r.f64()?,
+        subl: r.f64()?,
+        water_subl: r.f64()?,
+        wetland_evap: r.f64()?,
+        water_wetland_evap: r.f64()?,
+        rsur: r.f64()?,
+        rsub: r.f64()?,
+        rnof: r.f64()?,
+        water_rnof: r.f64()?,
+        bgc_leach: r.f64()?,
+        qinfl: r.f64()?,
+        qcharge: r.f64()?,
+        ldew_mass: r.f64()?,
+        wa_mass: r.f64()?,
+        wa_debt_mass: r.f64()?,
+        aquifer_actual_mass: r.f64()?,
+        wdsrf_mass: r.f64()?,
+        wetwat_mass: r.f64()?,
+        surface_residue_mass: r.f64()?,
+        subsurface_residue_mass: r.f64()?,
+        layer_dry_mass: r.f64()?,
+        solid_mass: r.f64()?,
+        scv_mass: r.f64()?,
+        ..Default::default()
+    };
     for s in &mut acc.soil_mass {
         *s = r.f64()?;
     }
@@ -3625,14 +3636,16 @@ fn write_water_acc(out: &mut Vec<u8>, w: &colm_core::material::WaterAccumulators
 }
 
 fn read_water_acc(r: &mut ByteReader<'_>) -> Result<colm_core::material::WaterAccumulators> {
-    let mut w = colm_core::material::WaterAccumulators::default();
-    w.ldew = r.f64()?;
-    w.wa = r.f64()?;
-    w.wa_debt = r.f64()?;
-    w.aquifer_actual = r.f64()?;
-    w.wdsrf = r.f64()?;
-    w.wetwat = r.f64()?;
-    w.scv = r.f64()?;
+    let mut w = colm_core::material::WaterAccumulators {
+        ldew: r.f64()?,
+        wa: r.f64()?,
+        wa_debt: r.f64()?,
+        aquifer_actual: r.f64()?,
+        wdsrf: r.f64()?,
+        wetwat: r.f64()?,
+        scv: r.f64()?,
+        ..Default::default()
+    };
     for s in &mut w.soil {
         *s = r.f64()?;
     }
@@ -3742,10 +3755,7 @@ pub fn parse_material_exports(
     let mut all_patches = Vec::new();
     for _ in 0..ranks {
         let tag = r.u8()?;
-        ensure!(
-            tag <= 1,
-            "unknown material history export tag {tag}"
-        );
+        ensure!(tag <= 1, "unknown material history export tag {tag}");
         let due = tag == 1;
         if let Some(prev) = first_due {
             ensure!(
@@ -4075,7 +4085,9 @@ impl HistorySession {
     }
 
     /// Take the most recent due material-history patch export (when `external == true`).
-    pub fn take_material_export(&mut self) -> Option<(ScheduledRecord, f64, Vec<MaterialPatchExport>)> {
+    pub fn take_material_export(
+        &mut self,
+    ) -> Option<(ScheduledRecord, f64, Vec<MaterialPatchExport>)> {
         self.exported_material.take()
     }
 
@@ -4363,7 +4375,14 @@ impl HistorySession {
         self.bgc = template.bgc.as_ref().map(|bgc| bgc.switches);
         let element_surface = self.element_surface;
         Ok(Box::new(move |accumulator: &mut HistoryAccumulator| {
-            accumulate_glacier_patch(accumulator, template, state, output, reference, element_surface)
+            accumulate_glacier_patch(
+                accumulator,
+                template,
+                state,
+                output,
+                reference,
+                element_surface,
+            )
         }))
     }
 
@@ -4399,7 +4418,14 @@ impl HistorySession {
         self.dynamic_lake = template.physics.dynamic_lake;
         let element_surface = self.element_surface;
         Ok(Box::new(move |accumulator: &mut HistoryAccumulator| {
-            accumulate_lake_patch(accumulator, template, state, output, reference, element_surface)
+            accumulate_lake_patch(
+                accumulator,
+                template,
+                state,
+                output,
+                reference,
+                element_surface,
+            )
         }))
     }
 
@@ -4433,7 +4459,14 @@ impl HistorySession {
         self.urban = true;
         let element_surface = self.element_surface;
         Ok(Box::new(move |accumulator: &mut HistoryAccumulator| {
-            accumulate_urban_patch(accumulator, template, state, output, reference, element_surface)
+            accumulate_urban_patch(
+                accumulator,
+                template,
+                state,
+                output,
+                reference,
+                element_surface,
+            )
         }))
     }
 
@@ -4585,18 +4618,17 @@ impl HistorySession {
             return Ok(None);
         }
         let nac = material.steps as f64;
-        let methane_tuple =
-            |state: &colm_core::StandardLctSnowSoilState, patch_type: i32| {
-                if !methane_core {
-                    return None;
-                }
-                let bgc = state.bgc.as_deref()?;
-                let methane = bgc.methane.as_deref()?;
-                let active = methane.history_active_or_default(patch_type);
-                let land = patch_type < 99;
-                let lake = patch_type == 4 && methane.last.is_some();
-                Some((active, land, lake, bgc.methane_acc))
-            };
+        let methane_tuple = |state: &colm_core::StandardLctSnowSoilState, patch_type: i32| {
+            if !methane_core {
+                return None;
+            }
+            let bgc = state.bgc.as_deref()?;
+            let methane = bgc.methane.as_deref()?;
+            let active = methane.history_active_or_default(patch_type);
+            let land = patch_type < 99;
+            let lake = patch_type == 4 && methane.last.is_some();
+            Some((active, land, lake, bgc.methane_acc))
+        };
         let out = if self.external {
             let exported = states
                 .iter()
@@ -4770,8 +4802,9 @@ impl HistorySession {
                     let tracks = views
                         .iter()
                         .map(|v| {
-                            v.state
-                                .context("a material history needs every patch to carry material state")
+                            v.state.context(
+                                "a material history needs every patch to carry material state",
+                            )
                         })
                         .collect::<Result<Vec<_>>>()?;
                     let keep = |p: usize| {
@@ -4884,9 +4917,8 @@ impl HistorySession {
                                 .patch_filter
                                 .admits(patch_type, forcmask_ok(patch), true);
                         let pairs = layered.then(|| hist::soisno_layer_pairs(itrc, st));
-                        let term = (!layered).then(|| {
-                            hist::patch_term(variable, descriptor, itrc, st, nac)
-                        });
+                        let term = (!layered)
+                            .then(|| hist::patch_term(variable, descriptor, itrc, st, nac));
                         for &(cell, area) in &grid.parts[patch] {
                             for layer in 0..width {
                                 let target = &mut cells[layer * columns + cell];
@@ -4933,14 +4965,7 @@ impl HistorySession {
                             .copy_from_slice(&values);
                     } else {
                         file_variable.values[record.record * patches + patch] =
-                            hist::single_point_value(
-                                variable,
-                                descriptor,
-                                itrc,
-                                st,
-                                nac,
-                                patch_ok,
-                            );
+                            hist::single_point_value(variable, descriptor, itrc, st, nac, patch_ok);
                     }
                 }
                 index += 1;
@@ -5303,10 +5328,7 @@ impl HistorySession {
         // `DEF_USE_CBL_HEIGHT`：`acc1d (forc_hpbl, a_hpbl)` → `f_xy_hpbl`（`MOD_Hist.F90:538`）。
         // `DEF_USE_OZONESTRESS`：`f_o3uptakesun/sha`（`MOD_Hist.F90:545-553`）；`f_xy_ozone` 写在
         // `IF (DEF_USE_BGC)` 段里（`:2357-2362`），不开 BGC 时只累加进旁车。
-        if means
-            .iter()
-            .any(|means| means.has_offered("o3uptakesun"))
-        {
+        if means.iter().any(|means| means.has_offered("o3uptakesun")) {
             buffer.declare(&["o3uptakesun", "o3uptakesha"])?;
             if self.bgc.is_some() {
                 buffer.declare(&["xy_ozone"])?;
@@ -5833,10 +5855,7 @@ fn accumulate_non_soil_patch(
         ("rsur", output.surface_runoff_mm_s),
         ("frcsat", 1.0),
     ];
-    let split_fluxes = [
-        ("rsur_se", output.surface_runoff_mm_s),
-        ("rsur_ie", 0.0),
-    ];
+    let split_fluxes = [("rsur_se", output.surface_runoff_mm_s), ("rsur_ie", 0.0)];
     let split_slice: &[(&str, f64)] = if output.writes_runoff_split {
         &split_fluxes
     } else {
@@ -5911,7 +5930,7 @@ fn accumulate_non_soil_patch(
     )?;
     let layers = template.soil_layer_thickness_m().len();
     const ZEROS_16: [f64; 16] = [0.0; 16];
-    if layers + 1 <= ZEROS_16.len() {
+    if layers < ZEROS_16.len() {
         accumulator.layer("qlayer", 0, &ZEROS_16[..layers + 1])?;
         accumulator.layer("rootr", 0, &ZEROS_16[..layers])?;
     } else {
@@ -6059,7 +6078,7 @@ fn accumulate_urban_patch(
     }
     let layers = template.soil_layer_thickness_m().len();
     const MISSING_16: [f64; 16] = [colm_core::MISSING; 16];
-    if layers + 1 <= MISSING_16.len() {
+    if layers < MISSING_16.len() {
         accumulator.layer("qlayer", 0, &MISSING_16[..layers + 1])?;
         accumulator.layer("rootr", 0, &MISSING_16[..layers])?;
     } else {

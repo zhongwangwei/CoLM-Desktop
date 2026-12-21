@@ -118,10 +118,10 @@ export default function CasesPage() {
   async function handleInitYamlTemplate() {
     setYamlNotice(null);
     try {
-      const res = await invoke<{ cancelled: boolean; path?: string | null }>(
-        'init_yaml_template',
-        { kind: 'latlon', outPath: null },
-      );
+      const res = await invoke<{ cancelled: boolean; path?: string | null }>('init_yaml_template', {
+        kind: 'latlon',
+        outPath: null,
+      });
       if (res.cancelled) return;
       const msg = t(
         `已保存注释版 YAML 模板到：${res.path ?? ''}`,

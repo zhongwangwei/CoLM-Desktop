@@ -213,8 +213,8 @@ fn single_patch_small_batch_mapping_matches_bulk_precomputed_bits() {
     };
 
     let target = vec![(37, 42), (38, 42), (37, 43)];
-    let fast = AreaWeightedMapping::build(&grid, &pixel, std::slice::from_ref(&target), &[0.65])
-        .unwrap();
+    let fast =
+        AreaWeightedMapping::build(&grid, &pixel, std::slice::from_ref(&target), &[0.65]).unwrap();
 
     let mut bulk_cells = vec![target];
     bulk_cells.push((1..=nlon as i32).map(|i| (i, 1)).collect());

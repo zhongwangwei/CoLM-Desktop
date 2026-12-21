@@ -1703,8 +1703,7 @@ fn run_spatial_segment(
                         .as_ref()
                         .and_then(|pft| pft.initial.parameters.first())
                         .is_some_and(|first| {
-                            first.class >= colm_core::bgc_driver::NPCROPMIN
-                                && first.class % 2 == 0
+                            first.class >= colm_core::bgc_driver::NPCROPMIN && first.class % 2 == 0
                         })
             })
             .collect::<Vec<_>>()
@@ -1813,41 +1812,52 @@ fn run_spatial_segment(
     let needs_global_metadata = catchment
         || logical_field(document, "DEF_USE_GridRiverLakeFlow")?
         || (writes_history && spmd.is_some());
-    let (global_patch_types, global_patch_mask, global_forcing_mask, global_crop_classes, global_irrigated) =
-        match exchange.as_deref_mut() {
-            Some(exchange) if needs_global_metadata => {
-                let local_types = templates
-                    .iter()
-                    .map(|template| f64::from(template.patch_type))
-                    .collect::<Vec<_>>();
-                let types = exchange
-                    .all_gather_f64(&local_types)?
-                    .into_iter()
-                    .map(|value| value as i32)
-                    .collect::<Vec<_>>();
-                let mask = exchange.all_gather_bools(&patch_mask)?;
-                let forcing = exchange.all_gather_bools(&forcing_mask)?;
-                let crop_classes = if let Some(local_crop) = local_crop_classes.as_deref() {
-                    let local_f64: Vec<f64> = local_crop.iter().map(|&c| c as f64).collect();
-                    Some(
-                        exchange
-                            .all_gather_f64(&local_f64)?
-                            .into_iter()
-                            .map(|v| v as usize)
-                            .collect::<Vec<_>>(),
-                    )
-                } else {
-                    None
-                };
-                let irrigated = if let Some(local_irr) = local_irrigated.as_deref() {
-                    Some(exchange.all_gather_bools(local_irr)?)
-                } else {
-                    None
-                };
-                (Some(types), Some(mask), Some(forcing), crop_classes, irrigated)
-            }
-            _ => (None, None, None, None, None),
-        };
+    let (
+        global_patch_types,
+        global_patch_mask,
+        global_forcing_mask,
+        global_crop_classes,
+        global_irrigated,
+    ) = match exchange.as_deref_mut() {
+        Some(exchange) if needs_global_metadata => {
+            let local_types = templates
+                .iter()
+                .map(|template| f64::from(template.patch_type))
+                .collect::<Vec<_>>();
+            let types = exchange
+                .all_gather_f64(&local_types)?
+                .into_iter()
+                .map(|value| value as i32)
+                .collect::<Vec<_>>();
+            let mask = exchange.all_gather_bools(&patch_mask)?;
+            let forcing = exchange.all_gather_bools(&forcing_mask)?;
+            let crop_classes = if let Some(local_crop) = local_crop_classes.as_deref() {
+                let local_f64: Vec<f64> = local_crop.iter().map(|&c| c as f64).collect();
+                Some(
+                    exchange
+                        .all_gather_f64(&local_f64)?
+                        .into_iter()
+                        .map(|v| v as usize)
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                None
+            };
+            let irrigated = if let Some(local_irr) = local_irrigated.as_deref() {
+                Some(exchange.all_gather_bools(local_irr)?)
+            } else {
+                None
+            };
+            (
+                Some(types),
+                Some(mask),
+                Some(forcing),
+                crop_classes,
+                irrigated,
+            )
+        }
+        _ => (None, None, None, None, None),
+    };
     // 多进程 history：root 用全局 topology + 全局 patch 元数据建一份全局网格；worker 不建。
     let global_topology = match spmd {
         Some(_) if needs_global_metadata => Some(SpatialTopology::read(&landdata, year_i32)?),
@@ -3063,8 +3073,8 @@ fn run_spatial_segment(
                     framed.extend_from_slice(&encoded);
                     let gathered = ex.gather_bytes(&framed)?;
                     if ex.is_root() {
-                        let gathered = gathered
-                            .context("root did not receive CDR history patch gather")?;
+                        let gathered =
+                            gathered.context("root did not receive CDR history patch gather")?;
                         let parts = decode_cdr_patch_window_gather(&gathered, ex.size())?;
                         let global_payload =
                             colm_runtime::cdr_io::CdrPatchWindowPayload::concat(parts)?;
@@ -3079,7 +3089,8 @@ fn run_spatial_segment(
             }
             if let Some(snapshots) = &snapshots {
                 if step.clock.write_restart && normalized_day_end(step.clock.end_time) != end_time {
-                    let river_has_cdr = write_river_restart && river.is_some_and(|r| r.cdr.is_some());
+                    let river_has_cdr =
+                        write_river_restart && river.is_some_and(|r| r.cdr.is_some());
                     let _ = publish_spatial_checkpoint(
                         &SpatialCheckpointContext {
                             spmd,
@@ -5743,7 +5754,9 @@ fn assemble_bgc(
     // 各份 BGC 重启切出本 patch 与它的 PFT 区间（`colm_runtime::pft::open_patch`）。
     let pft_constant = colm_runtime::pft::pft_restart_path(&files.constant)?;
     let (patches, pfts) = {
-        colm_runtime::pft::patch_and_pft_counts(&colm_init::RestartFile::open_cached(&pft_constant)?)?
+        colm_runtime::pft::patch_and_pft_counts(&colm_init::RestartFile::open_cached(
+            &pft_constant,
+        )?)?
     };
     let pft_time = colm_runtime::pft::pft_restart_path(&files.time)?;
     let mut initial = colm_runtime::bgc::BgcTemplate::read(
@@ -6307,24 +6320,26 @@ fn attach_land_cdr(
     );
     let erw_states: Vec<Option<colm_core::cdr::ErwPatchState>> = templates
         .par_iter_mut()
-        .map(|template| -> Result<Option<colm_core::cdr::ErwPatchState>> {
-            if template.patch_type != 0 {
-                return Ok(None);
-            }
-            let (mat_rt, mut mat_state) = template
-                .material
-                .take()
-                .context("CDR patch needs attached material state")?;
-            let res = colm_runtime::cdr::init_patch_cdr_and_seed_material(
-                cdr_runtime,
-                template,
-                &mut mat_state,
-                atm_pco2_atm,
-                seed_aqueous_pools,
-            );
-            template.material = Some((mat_rt, mat_state));
-            Ok(Some(res?))
-        })
+        .map(
+            |template| -> Result<Option<colm_core::cdr::ErwPatchState>> {
+                if template.patch_type != 0 {
+                    return Ok(None);
+                }
+                let (mat_rt, mut mat_state) = template
+                    .material
+                    .take()
+                    .context("CDR patch needs attached material state")?;
+                let res = colm_runtime::cdr::init_patch_cdr_and_seed_material(
+                    cdr_runtime,
+                    template,
+                    &mut mat_state,
+                    atm_pco2_atm,
+                    seed_aqueous_pools,
+                );
+                template.material = Some((mat_rt, mat_state));
+                Ok(Some(res?))
+            },
+        )
         .collect::<Result<Vec<_>>>()?;
 
     templates
@@ -6434,9 +6449,7 @@ fn decode_cdr_provisional_header(bytes: &[u8]) -> Result<Option<(String, i32)>> 
             let suffix = std::str::from_utf8(&bytes[5..5 + slen])
                 .context("provisional suffix is not UTF-8")?
                 .to_owned();
-            let label = i32::from_le_bytes(
-                bytes[5 + slen..9 + slen].try_into().expect("4 bytes"),
-            );
+            let label = i32::from_le_bytes(bytes[5 + slen..9 + slen].try_into().expect("4 bytes"));
             Ok(Some((suffix, label)))
         }
         other => anyhow::bail!("unknown CDR provisional header tag {other}"),
@@ -6452,15 +6465,16 @@ fn sync_validate_cdr_checkpoint_spmd(
     let shared_id = components.first().and_then(|c| c.checkpoint_id.clone());
     let win_open = components.iter().find_map(|c| c.hist_window_open);
 
-    let mut local_buf = Vec::new();
-    local_buf.push(u8::from(any_restored));
-    local_buf.push(u8::from(all_restored));
-    local_buf.push(u8::from(!components.is_empty()));
-    local_buf.push(match win_open {
-        None => 0,
-        Some(false) => 1,
-        Some(true) => 2,
-    });
+    let mut local_buf = vec![
+        u8::from(any_restored),
+        u8::from(all_restored),
+        u8::from(!components.is_empty()),
+        match win_open {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        },
+    ];
     match shared_id.as_deref() {
         Some(id) => {
             let b = id.as_bytes();
@@ -6490,8 +6504,8 @@ fn sync_validate_cdr_checkpoint_spmd(
                     2 => Some(true),
                     other => anyhow::bail!("invalid window_open tag {other}"),
                 };
-                let id_len = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().expect("4 bytes"))
-                    as usize;
+                let id_len =
+                    u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().expect("4 bytes")) as usize;
                 pos += 8;
                 ensure!(pos + id_len <= raw.len(), "CDR checkpoint id truncated");
                 let r_id = if id_len > 0 {
@@ -6570,11 +6584,17 @@ fn sync_validate_cdr_checkpoint_spmd(
     };
 
     let bcast = exchange.comms_mut().broadcast(reply.as_deref())?;
-    ensure!(!bcast.is_empty(), "empty CDR checkpoint agreement broadcast");
+    ensure!(
+        !bcast.is_empty(),
+        "empty CDR checkpoint agreement broadcast"
+    );
     if bcast[0] != 0 {
         anyhow::bail!("{}", String::from_utf8_lossy(&bcast[1..]));
     }
-    ensure!(bcast.len() >= 6, "truncated CDR checkpoint agreement broadcast");
+    ensure!(
+        bcast.len() >= 6,
+        "truncated CDR checkpoint agreement broadcast"
+    );
     let agreed_open = match bcast[1] {
         0 => None,
         1 => Some(false),
@@ -6604,9 +6624,7 @@ fn publish_spatial_checkpoint(
 ) -> Result<Vec<PathBuf>> {
     let local_cdr_active = ctx.states.iter().any(|s| s.cdr.is_some()) || ctx.river_has_cdr;
     let (cdr_hist_snap, cdr_ckpt, hist_window_open) = if let Some(ex) = exchange.as_deref_mut() {
-        let local_has_steps = ctx
-            .local_cdr_history
-            .is_some_and(|h| h.has_open_steps())
+        let local_has_steps = ctx.local_cdr_history.is_some_and(|h| h.has_open_steps())
             || (ex.is_root() && ctx.global_cdr_history.is_some_and(|g| g.has_open_steps()));
         let sync_bytes = [u8::from(local_cdr_active), u8::from(local_has_steps)];
         let gathered_sync = ex.gather_bytes(&sync_bytes)?;
@@ -6676,9 +6694,7 @@ fn publish_spatial_checkpoint(
         };
         (gathered_snap, ckpt_id, win_open)
     } else {
-        let snap = ctx
-            .single_cdr_history
-            .and_then(|h| h.snapshot_window());
+        let snap = ctx.single_cdr_history.and_then(|h| h.snapshot_window());
         let ckpt = local_cdr_active.then(colm_runtime::cdr_io::new_cdr_checkpoint_id);
         let win_open = snap.is_some();
         (snap, ckpt, win_open)

@@ -1702,7 +1702,8 @@ fn interned_accumulator_roundtrips_encode_window_and_column_means() {
     restored.scalar("wat_inst", 0, 102.0).unwrap();
 
     let mut buf = HistoryBuffers::new(dimensions(), site(), 1);
-    buf.declare(&["fsena", "wat_inst", "solvdln", "t_soisno"]).unwrap();
+    buf.declare(&["fsena", "wat_inst", "solvdln", "t_soisno"])
+        .unwrap();
     decoded.write_means(&mut buf, 0).unwrap();
     buf.set_time(0, 56_802_270).unwrap();
     let root = temp_dir("interned-roundtrip");
@@ -1806,8 +1807,12 @@ fn spmd_material_history_export_matches_single_rank_bit_for_bit() {
     .with_patches(3)
     .unwrap()
     .with_material_variables(set.clone(), vec![0, 0, 0], false);
-    single_sess.push_material(end1, false, &mut single_states).unwrap();
-    single_sess.push_material(end2, false, &mut single_states).unwrap();
+    single_sess
+        .push_material(end1, false, &mut single_states)
+        .unwrap();
+    single_sess
+        .push_material(end2, false, &mut single_states)
+        .unwrap();
     single_sess.finish().unwrap();
 
     // Two SPMD ranks owning patches 0..2 and 2..3 respectively.
@@ -1856,8 +1861,12 @@ fn spmd_material_history_export_matches_single_rank_bit_for_bit() {
     .with_material_variables(set.clone(), vec![0, 0, 0], false);
 
     for step_end in [end1, end2] {
-        local0.push_material(step_end, false, &mut rank0_states).unwrap();
-        local1.push_material(step_end, false, &mut rank1_states).unwrap();
+        local0
+            .push_material(step_end, false, &mut rank0_states)
+            .unwrap();
+        local1
+            .push_material(step_end, false, &mut rank1_states)
+            .unwrap();
         let e0 = local0.take_material_export();
         let e1 = local1.take_material_export();
         let mut raw = encode_material_export(e0.as_ref().map(|(_, n, p)| (*n, p.as_slice())));
@@ -1875,12 +1884,28 @@ fn spmd_material_history_export_matches_single_rank_bit_for_bit() {
 
     let nc_single = netcdf::open(single_dir.join("case_hist_material_2020.nc")).unwrap();
     let nc_spmd = netcdf::open(spmd_dir.join("case_hist_material_2020.nc")).unwrap();
-    for var_name in ["f_mt_conc_precip_ca", "f_mt_conc_runoff_ca", "f_mt_conc_soisno_ca"] {
-        let a = nc_single.variable(var_name).unwrap().get_values::<f64, _>(..).unwrap();
-        let b = nc_spmd.variable(var_name).unwrap().get_values::<f64, _>(..).unwrap();
+    for var_name in [
+        "f_mt_conc_precip_ca",
+        "f_mt_conc_runoff_ca",
+        "f_mt_conc_soisno_ca",
+    ] {
+        let a = nc_single
+            .variable(var_name)
+            .unwrap()
+            .get_values::<f64, _>(..)
+            .unwrap();
+        let b = nc_spmd
+            .variable(var_name)
+            .unwrap()
+            .get_values::<f64, _>(..)
+            .unwrap();
         assert_eq!(a.len(), b.len(), "{var_name} len mismatch");
         for (i, (x, y)) in a.iter().zip(&b).enumerate() {
-            assert_eq!(x.to_bits(), y.to_bits(), "{var_name}[{i}] bitwise mismatch: {x} vs {y}");
+            assert_eq!(
+                x.to_bits(),
+                y.to_bits(),
+                "{var_name}[{i}] bitwise mismatch: {x} vs {y}"
+            );
         }
     }
     crate::remove_test_tree(root);

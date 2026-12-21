@@ -557,9 +557,10 @@ impl SpatialRuntime {
                                         .collect::<Vec<_>>()
                                 })
                                 .collect();
-                            let local_air_temp: Option<Vec<f64>> = river.cdr.as_ref().map(|_| {
-                                patch_forcing.iter().map(|forcing| forcing.t).collect()
-                            });
+                            let local_air_temp: Option<Vec<f64>> = river
+                                .cdr
+                                .as_ref()
+                                .map(|_| patch_forcing.iter().map(|forcing| forcing.t).collect());
                             let mut batch: Vec<&[f64]> =
                                 Vec::with_capacity(1 + local_mat_arrays.len() + 1);
                             batch.push(&local_runoff);
@@ -883,13 +884,11 @@ impl SpatialRuntime {
                                     let writer = writer
                                         .as_deref_mut()
                                         .context("the root has no global history writer")?;
-                                    if let Some(path) =
-                                        writer.session.write_due_material_record(
-                                            clock.end_time,
-                                            nac,
-                                            &global_mat_patches,
-                                        )?
-                                    {
+                                    if let Some(path) = writer.session.write_due_material_record(
+                                        clock.end_time,
+                                        nac,
+                                        &global_mat_patches,
+                                    )? {
                                         writer.files.push(path);
                                     }
                                 }

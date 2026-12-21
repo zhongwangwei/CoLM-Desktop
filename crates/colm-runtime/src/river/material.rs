@@ -677,7 +677,10 @@ impl RiverMaterials {
                     .map(|&i| self.history.water_storage[i])
                     .collect(),
                 levsto_mass: gather_rows(&self.history.levsto_mass, cells),
-                levsto_water: cells.iter().map(|&i| self.history.levsto_water[i]).collect(),
+                levsto_water: cells
+                    .iter()
+                    .map(|&i| self.history.levsto_water[i])
+                    .collect(),
                 out: gather_rows(&self.history.out, cells),
                 bifout: gather_rows(&self.history.bifout, cells),
                 acctime: cells.iter().map(|&i| self.history.acctime[i]).collect(),
@@ -824,7 +827,10 @@ impl RiverMaterials {
         scatter_one(&local.history.out[0], &mut self.history.out[itrc]);
         scatter_one(&local.history.bifout[0], &mut self.history.bifout[itrc]);
         if write_water_hist {
-            scatter_one(&local.history.water_storage, &mut self.history.water_storage);
+            scatter_one(
+                &local.history.water_storage,
+                &mut self.history.water_storage,
+            );
             scatter_one(&local.history.levsto_water, &mut self.history.levsto_water);
             scatter_one(&local.history.acctime, &mut self.history.acctime);
         }
@@ -907,7 +913,7 @@ impl RiverMaterials {
             }
         }
         // Schedule largest basins/tracers first so multi-core load stays balanced.
-        tasks.sort_by(|a, b| b.size().cmp(&a.size()));
+        tasks.sort_by_key(|b| std::cmp::Reverse(b.size()));
 
         let completed: Vec<(ReplayTask, RiverMaterials)> = tasks
             .par_iter()
@@ -2011,8 +2017,7 @@ impl RiverMaterials {
                         0.0
                     };
                 }
-                let delivery =
-                    bif.dry_deliver(levee, layers, down_levee, &scratch.dry_coeff)?;
+                let delivery = bif.dry_deliver(levee, layers, down_levee, &scratch.dry_coeff)?;
                 for i in 0..n {
                     scratch.received_visible[i] += delivery.visible[i];
                     self.mass[itrc][i] += delivery.visible[i];
@@ -2335,7 +2340,7 @@ impl RiverMaterials {
         let idx_dic = cdr.solute_indices[colm_core::cdr::IDX_CDR_DIC];
         let mut summary = colm_core::cdr::RiverStepSummary::default();
 
-        let cell_outcomes: Vec<(
+        type CdrCellOutcome = (
             f64,
             f64,
             colm_core::cdr::RiverCellStepResult,
@@ -2343,7 +2348,8 @@ impl RiverMaterials {
             Option<colm_core::cdr::RiverAqueousPools>,
             f64,
             f64,
-        )> = (0..n)
+        );
+        let cell_outcomes: Vec<CdrCellOutcome> = (0..n)
             .into_par_iter()
             .map(|i| {
                 let built_resv = reservoir
@@ -2386,7 +2392,8 @@ impl RiverMaterials {
                 let air_t_k = cdr.air_temp_k.get(i).copied().unwrap_or(288.15);
                 let temp_k = colm_core::cdr::river_temp_k_from_air_k(air_t_k);
 
-                let mut forcing = colm_core::cdr::RiverCellForcing::from_config_defaults(&cdr.config);
+                let mut forcing =
+                    colm_core::cdr::RiverCellForcing::from_config_defaults(&cdr.config);
                 if let Some(bg) = cdr.cell_background.as_ref().and_then(|v| v.get(i)) {
                     forcing.bg_alk_mol_l = bg.alk_mol_l;
                     forcing.bg_dic_mol_l = bg.dic_mol_l;
@@ -2410,8 +2417,8 @@ impl RiverMaterials {
                 let mut d_ca_before = vis_pools.ca_mol;
                 let mut d_dic_before = vis_pools.dic_mol;
 
-                let mut prot_storage =
-                    (protected_vol_m3 > colm_core::cdr::RIVER_V_DRY_OFF_M3).then(|| {
+                let mut prot_storage = (protected_vol_m3 > colm_core::cdr::RIVER_V_DRY_OFF_M3)
+                    .then(|| {
                         let mut p_arr = [0.0_f64; 6];
                         for (k, &itrc) in cdr.solute_indices.iter().enumerate() {
                             p_arr[k] = self.levsto[itrc][i].max(0.0) * KMOL_TO_MOL;

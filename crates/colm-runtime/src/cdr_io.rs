@@ -1519,7 +1519,11 @@ impl CdrHistoryAccumulator {
         self.riv_baseline_set = true;
     }
 
-    fn ensure_patch_capacity_with(&mut self, n_patches: usize, active_at: impl Fn(usize) -> bool + Sync) {
+    fn ensure_patch_capacity_with(
+        &mut self,
+        n_patches: usize,
+        active_at: impl Fn(usize) -> bool + Sync,
+    ) {
         if self.n_patches != n_patches {
             self.n_patches = n_patches;
             let pl = n_patches * SOIL_LAYERS;
@@ -1947,7 +1951,14 @@ impl CdrHistoryAccumulator {
             .for_each(
                 |(
                     (
-                        (diss_rate, net_soil_co2, applied_rock_cum, leach_ta, leach_dic, nox_flux_col),
+                        (
+                            diss_rate,
+                            net_soil_co2,
+                            applied_rock_cum,
+                            leach_ta,
+                            leach_dic,
+                            nox_flux_col,
+                        ),
                         (
                             soil_ph_pw,
                             soil_ph_lab,
@@ -2072,7 +2083,14 @@ impl CdrHistoryAccumulator {
             .for_each(
                 |(
                     (
-                        (diss_rate, net_soil_co2, applied_rock_cum, leach_ta, leach_dic, nox_flux_col),
+                        (
+                            diss_rate,
+                            net_soil_co2,
+                            applied_rock_cum,
+                            leach_ta,
+                            leach_dic,
+                            nox_flux_col,
+                        ),
                         (
                             soil_ph_pw,
                             soil_ph_lab,
@@ -3439,9 +3457,15 @@ mod tests {
             elapsed_s: 21_600.0,
             n_patches: 5,
             active_patch_mask: vec![true, false, true, true, false],
-            soil_ph_pw: (0..5 * SOIL_LAYERS).map(|i| 6.0 + i as f64 * 0.01).collect(),
-            soil_ph_lab: (0..5 * SOIL_LAYERS).map(|i| 5.8 + i as f64 * 0.01).collect(),
-            soil_pco2: (0..5 * SOIL_LAYERS).map(|i| 0.004 + i as f64 * 1e-4).collect(),
+            soil_ph_pw: (0..5 * SOIL_LAYERS)
+                .map(|i| 6.0 + i as f64 * 0.01)
+                .collect(),
+            soil_ph_lab: (0..5 * SOIL_LAYERS)
+                .map(|i| 5.8 + i as f64 * 0.01)
+                .collect(),
+            soil_pco2: (0..5 * SOIL_LAYERS)
+                .map(|i| 0.004 + i as f64 * 1e-4)
+                .collect(),
             rock_mass: (0..5 * SOIL_LAYERS).map(|i| 0.5 + i as f64 * 0.1).collect(),
             applied_rock_cum: vec![1.0, 0.0, 2.0, 3.0, 0.0],
             soil_sic: (0..5 * SOIL_LAYERS).map(|i| i as f64 * 0.02).collect(),

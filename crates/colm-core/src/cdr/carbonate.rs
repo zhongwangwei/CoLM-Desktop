@@ -260,7 +260,11 @@ pub fn solve_closed(input: CarbonateInput, dic_mol_l: f64) -> CarbonateState {
 }
 
 /// Warm-started version of [`solve_closed`].
-pub fn solve_closed_with_hint(input: CarbonateInput, dic_mol_l: f64, ph_hint: f64) -> CarbonateState {
+pub fn solve_closed_with_hint(
+    input: CarbonateInput,
+    dic_mol_l: f64,
+    ph_hint: f64,
+) -> CarbonateState {
     let thermo = CarbonateThermo::from_temp(input.temp_k);
     solve_closed_thermo(&thermo, input, dic_mol_l, ph_hint)
 }

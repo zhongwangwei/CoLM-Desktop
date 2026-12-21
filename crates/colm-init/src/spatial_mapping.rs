@@ -118,54 +118,54 @@ impl AreaWeightedMapping {
         };
 
         let total_pixels: usize = cells.iter().map(Vec::len).sum();
-        let parts: Vec<Vec<MappingPart>> = if total_pixels * 2 < pixel.lat_s.len() + pixel.lon_w.len()
-        {
-            // Fast path for single-patch / small-batch lookups: compute bounds only for touched pixels
-            // instead of scanning all 43k x 86k global pixel axes on every call.
-            let bounds = |ilat: usize, ilon: usize| {
-                (
-                    find_nearest_south(pixel.lat_s[ilat], &grid.lat_s),
-                    find_nearest_north(pixel.lat_n[ilat], &grid.lat_n),
-                    find_nearest_west(pixel.lon_w[ilon], &grid.lon_w),
-                    find_nearest_east(pixel.lon_e[ilon], &grid.lon_e),
-                )
+        let parts: Vec<Vec<MappingPart>> =
+            if total_pixels * 2 < pixel.lat_s.len() + pixel.lon_w.len() {
+                // Fast path for single-patch / small-batch lookups: compute bounds only for touched pixels
+                // instead of scanning all 43k x 86k global pixel axes on every call.
+                let bounds = |ilat: usize, ilon: usize| {
+                    (
+                        find_nearest_south(pixel.lat_s[ilat], &grid.lat_s),
+                        find_nearest_north(pixel.lat_n[ilat], &grid.lat_n),
+                        find_nearest_west(pixel.lon_w[ilon], &grid.lon_w),
+                        find_nearest_east(pixel.lon_e[ilon], &grid.lon_e),
+                    )
+                };
+                cells
+                    .iter()
+                    .zip(shared_fraction.iter())
+                    .map(|(set_cells, &shared)| map_pixel_set(set_cells, shared, &bounds))
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                let ys = pixel
+                    .lat_s
+                    .iter()
+                    .map(|&lat| find_nearest_south(lat, &grid.lat_s))
+                    .collect::<Vec<_>>();
+                let yn = pixel
+                    .lat_n
+                    .iter()
+                    .map(|&lat| find_nearest_north(lat, &grid.lat_n))
+                    .collect::<Vec<_>>();
+                let xw = pixel
+                    .lon_w
+                    .iter()
+                    .map(|&lon| find_nearest_west(lon, &grid.lon_w))
+                    .collect::<Vec<_>>();
+                let xe = pixel
+                    .lon_e
+                    .iter()
+                    .map(|&lon| find_nearest_east(lon, &grid.lon_e))
+                    .collect::<Vec<_>>();
+                // 全球 0.1° 有约 5.7M patch；每 patch 的 raw 像素可能有几百个。串行 build 会
+                // 在启动阶段做十亿级面积计算（实测 V3 启动 >30 min 仍无第一步），按 patch 并行。
+                use rayon::prelude::*;
+                let bounds = |ilat: usize, ilon: usize| (ys[ilat], yn[ilat], xw[ilon], xe[ilon]);
+                cells
+                    .par_iter()
+                    .zip(shared_fraction.par_iter())
+                    .map(|(set_cells, &shared)| map_pixel_set(set_cells, shared, &bounds))
+                    .collect::<Result<Vec<_>>>()?
             };
-            cells
-                .iter()
-                .zip(shared_fraction.iter())
-                .map(|(set_cells, &shared)| map_pixel_set(set_cells, shared, &bounds))
-                .collect::<Result<Vec<_>>>()?
-        } else {
-            let ys = pixel
-                .lat_s
-                .iter()
-                .map(|&lat| find_nearest_south(lat, &grid.lat_s))
-                .collect::<Vec<_>>();
-            let yn = pixel
-                .lat_n
-                .iter()
-                .map(|&lat| find_nearest_north(lat, &grid.lat_n))
-                .collect::<Vec<_>>();
-            let xw = pixel
-                .lon_w
-                .iter()
-                .map(|&lon| find_nearest_west(lon, &grid.lon_w))
-                .collect::<Vec<_>>();
-            let xe = pixel
-                .lon_e
-                .iter()
-                .map(|&lon| find_nearest_east(lon, &grid.lon_e))
-                .collect::<Vec<_>>();
-            // 全球 0.1° 有约 5.7M patch；每 patch 的 raw 像素可能有几百个。串行 build 会
-            // 在启动阶段做十亿级面积计算（实测 V3 启动 >30 min 仍无第一步），按 patch 并行。
-            use rayon::prelude::*;
-            let bounds = |ilat: usize, ilon: usize| (ys[ilat], yn[ilat], xw[ilon], xe[ilon]);
-            cells
-                .par_iter()
-                .zip(shared_fraction.par_iter())
-                .map(|(set_cells, &shared)| map_pixel_set(set_cells, shared, &bounds))
-                .collect::<Result<Vec<_>>>()?
-        };
         // `areapset = sum(areapart)`：顺序累加。
         let area = parts
             .iter()

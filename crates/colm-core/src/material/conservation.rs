@@ -879,8 +879,10 @@ impl BalanceTracker {
                     *pos += 4;
                     i32::from_le_bytes(arr)
                 };
-                let mut tracker = Self::default();
-                tracker.balance_worst_err = read_f64(&mut pos);
+                let mut tracker = Self {
+                    balance_worst_err: read_f64(&mut pos),
+                    ..Self::default()
+                };
                 for slot in &mut tracker.balance_worst_diag {
                     *slot = read_f64(&mut pos);
                 }

@@ -59,15 +59,7 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
         let s_date = SimpleDate::parse(start_s)?;
         let e_date = SimpleDate::parse(end_s)?;
         spinup_years = (s_date.year..=e_date.year).collect();
-        let rendered = write_case_dir(
-            cfg,
-            &spinup_case_dir,
-            "spinup",
-            start_s,
-            end_s,
-            true,
-            true,
-        )?;
+        let rendered = write_case_dir(cfg, &spinup_case_dir, "spinup", start_s, end_s, true, true)?;
         cases.push(rendered);
     }
 
@@ -139,10 +131,7 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
         scripts.push(prep_path);
 
         let seg_path = scripts_dir.join(format!("run_segment.{ext}"));
-        std::fs::write(
-            &seg_path,
-            render_segment_script(cfg, &root_str),
-        )?;
+        std::fs::write(&seg_path, render_segment_script(cfg, &root_str))?;
         scripts.push(seg_path);
 
         if has_shared_spinup {
@@ -295,7 +284,10 @@ pub fn render_case_nml(
 
     let mut entries: Vec<(String, String)> = Vec::new();
     let mut push = |k: &str, v: String| {
-        if let Some(slot) = entries.iter_mut().find(|(key, _)| key.eq_ignore_ascii_case(k)) {
+        if let Some(slot) = entries
+            .iter_mut()
+            .find(|(key, _)| key.eq_ignore_ascii_case(k))
+        {
             slot.1 = v;
         } else {
             entries.push((k.to_owned(), v));
@@ -315,7 +307,9 @@ pub fn render_case_nml(
             push("DEF_domain%edgen", nml_real(ll.domain.north));
             push("DEF_domain%edgew", nml_real(ll.domain.west));
             push("DEF_domain%edgee", nml_real(ll.domain.east));
-            let blocks = ll.blocks.unwrap_or(crate::schema::Blocks { nx: 36, ny: 18 });
+            let blocks = ll
+                .blocks
+                .unwrap_or(crate::schema::Blocks { nx: 36, ny: 18 });
             push("DEF_nx_blocks", blocks.nx.to_string());
             push("DEF_ny_blocks", blocks.ny.to_string());
             push("DEF_GRIDBASED_lon_res", nml_real(ll.resolution.dlon));
@@ -358,7 +352,9 @@ pub fn render_case_nml(
                 push("DEF_domain%edgew", nml_real(dom.west));
                 push("DEF_domain%edgee", nml_real(dom.east));
             }
-            let blocks = un.blocks.unwrap_or(crate::schema::Blocks { nx: 36, ny: 18 });
+            let blocks = un
+                .blocks
+                .unwrap_or(crate::schema::Blocks { nx: 36, ny: 18 });
             push("DEF_nx_blocks", blocks.nx.to_string());
             push("DEF_ny_blocks", blocks.ny.to_string());
             if let Some(hr) = &un.hist_resolution {
@@ -385,7 +381,9 @@ pub fn render_case_nml(
                 push("DEF_domain%edgew", nml_real(dom.west));
                 push("DEF_domain%edgee", nml_real(dom.east));
             }
-            let blocks = cat.blocks.unwrap_or(crate::schema::Blocks { nx: 36, ny: 18 });
+            let blocks = cat
+                .blocks
+                .unwrap_or(crate::schema::Blocks { nx: 36, ny: 18 });
             push("DEF_nx_blocks", blocks.nx.to_string());
             push("DEF_ny_blocks", blocks.ny.to_string());
         }
@@ -599,8 +597,7 @@ pub fn render_forcing_nml(cfg: &ColmConfig) -> Result<Option<String>> {
     } else if let Some(custom) = &f.custom {
         render_custom_forcing_nml(custom)
     } else if let Some(file) = f.file.as_deref().filter(|s| !s.trim().is_empty()) {
-        std::fs::read_to_string(file)
-            .with_context(|| format!("cannot read forcing.file {file}"))?
+        std::fs::read_to_string(file).with_context(|| format!("cannot read forcing.file {file}"))?
     } else {
         return Ok(None);
     };
@@ -625,7 +622,10 @@ fn render_custom_forcing_nml(c: &crate::schema::CustomForcingConfig) -> String {
     let mut lines = vec![
         "&nl_colm_forcing".to_owned(),
         String::new(),
-        format!("   DEF_dir_forcing  = {}", nml_str(&ensure_trailing_slash(&c.dir))),
+        format!(
+            "   DEF_dir_forcing  = {}",
+            nml_str(&ensure_trailing_slash(&c.dir))
+        ),
         format!("   DEF_forcing%dataset = {}", nml_str(&c.dataset)),
         format!(
             "   DEF_forcing%solarin_all_band = {}",
@@ -696,17 +696,22 @@ fn render_custom_forcing_nml(c: &crate::schema::CustomForcingConfig) -> String {
         nml_str(c.groupby.as_deref().unwrap_or("month"))
     ));
     for (i, pref) in c.fprefix.iter().enumerate() {
-        lines.push(format!("   DEF_forcing%fprefix({}) = {}", i + 1, nml_str(pref)));
+        lines.push(format!(
+            "   DEF_forcing%fprefix({}) = {}",
+            i + 1,
+            nml_str(pref)
+        ));
     }
-    let quote_list = |xs: &[String]| {
-        xs.iter()
-            .map(|s| nml_str(s))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
+    let quote_list = |xs: &[String]| xs.iter().map(|s| nml_str(s)).collect::<Vec<_>>().join(" ");
     lines.push(format!("   DEF_forcing%vname = {}", quote_list(&c.vname)));
-    lines.push(format!("   DEF_forcing%timelog = {}", quote_list(&c.timelog)));
-    lines.push(format!("   DEF_forcing%tintalgo = {}", quote_list(&c.tintalgo)));
+    lines.push(format!(
+        "   DEF_forcing%timelog = {}",
+        quote_list(&c.timelog)
+    ));
+    lines.push(format!(
+        "   DEF_forcing%tintalgo = {}",
+        quote_list(&c.tintalgo)
+    ));
     lines.push(String::new());
     lines.push("/".to_owned());
     lines.push(String::new());
@@ -973,7 +978,13 @@ fn render_prep_script(
     let bin = bin_dir(cfg, root);
     let lc = cfg.case.land_cover.as_str();
     let sg = cfg.case.subgrid.as_str();
-    let river_flag = if cfg.case.physics.riverlake.as_ref().is_some_and(|r| r.enabled) {
+    let river_flag = if cfg
+        .case
+        .physics
+        .riverlake
+        .as_ref()
+        .is_some_and(|r| r.enabled)
+    {
         " --grid-river"
     } else {
         ""
@@ -1114,9 +1125,7 @@ fn render_submit_script(
                     .map(|p| format!(" -w \"done({p})\""))
                     .unwrap_or_default();
                 let n = name.map(|nm| format!(" -J {nm}")).unwrap_or_default();
-                format!(
-                    "bsub{d}{n} < {script} | sed -n 's/.*<\\([0-9][0-9]*\\)>.*/\\1/p'"
-                )
+                format!("bsub{d}{n} < {script} | sed -n 's/.*<\\([0-9][0-9]*\\)>.*/\\1/p'")
             }
             _ => {
                 let d = dep
@@ -1163,7 +1172,10 @@ fn render_submit_script(
         lines.push("PREV=\"$PREP_ID\"".to_owned());
         for y in spinup_years {
             let name = format!("spinup_y{y}");
-            lines.push(format!("JID=$({})", submit_seg("$PREV", &name, spinup_case, *y)));
+            lines.push(format!(
+                "JID=$({})",
+                submit_seg("$PREV", &name, spinup_case, *y)
+            ));
             lines.push(format!("echo \"SPINUP_{y}=$JID\""));
             lines.push("PREV=\"$JID\"".to_owned());
         }

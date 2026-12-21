@@ -481,15 +481,24 @@ fn replay_systems_parallel_matches_global_serial_across_differing_substeps() {
         substeps: vec![
             (
                 10.0,
-                vec![mk_cell(wet(20.0), wet(18.0), 1.5), mk_cell(wet(30.0), wet(32.0), -0.5)],
+                vec![
+                    mk_cell(wet(20.0), wet(18.0), 1.5),
+                    mk_cell(wet(30.0), wet(32.0), -0.5),
+                ],
             ),
             (
                 10.0,
-                vec![mk_cell(wet(18.0), dry(), 1.2), mk_cell(wet(32.0), wet(28.0), 2.0)],
+                vec![
+                    mk_cell(wet(18.0), dry(), 1.2),
+                    mk_cell(wet(32.0), wet(28.0), 2.0),
+                ],
             ),
             (
                 10.0,
-                vec![mk_cell(dry(), wet(4.0), -0.3), mk_cell(wet(28.0), wet(25.0), 1.0)],
+                vec![
+                    mk_cell(dry(), wet(4.0), -0.3),
+                    mk_cell(wet(28.0), wet(25.0), 1.0),
+                ],
             ),
         ],
         bif_hflux_lev: Vec::new(),
@@ -500,7 +509,10 @@ fn replay_systems_parallel_matches_global_serial_across_differing_substeps() {
         initial: vec![wet(15.0), wet(25.0)],
         substeps: vec![(
             30.0,
-            vec![mk_cell(wet(15.0), wet(12.0), 0.8), mk_cell(wet(25.0), wet(28.0), 1.1)],
+            vec![
+                mk_cell(wet(15.0), wet(12.0), 0.8),
+                mk_cell(wet(25.0), wet(28.0), 1.1),
+            ],
         )],
         bif_hflux_lev: Vec::new(),
     };
@@ -513,7 +525,9 @@ fn replay_systems_parallel_matches_global_serial_across_differing_substeps() {
     let mut parallel = serial.clone();
 
     let tapes = [tape0, tape1];
-    serial.replay_global_serial(&net, None, None, &tapes).unwrap();
+    serial
+        .replay_global_serial(&net, None, None, &tapes)
+        .unwrap();
     parallel.replay(&net, None, None, &tapes).unwrap();
 
     for i in 0..4 {
@@ -539,19 +553,11 @@ fn replay_systems_parallel_splits_large_basins_across_tracers_bit_for_bit() {
     let n = n_large + n_small;
     let mut next = vec![0i32; n];
     for i in 0..n_large {
-        next[i] = if i + 1 < n_large {
-            (i + 1) as i32
-        } else {
-            -9
-        };
+        next[i] = if i + 1 < n_large { (i + 1) as i32 } else { -9 };
     }
     for j in 0..n_small {
         let i = n_large + j;
-        next[i] = if j + 1 < n_small {
-            (i + 1) as i32
-        } else {
-            -9
-        };
+        next[i] = if j + 1 < n_small { (i + 1) as i32 } else { -9 };
     }
 
     let mut net = network(&next);
@@ -679,13 +685,19 @@ fn replay_systems_parallel_splits_large_basins_across_tracers_bit_for_bit() {
     for t in 0..3 {
         for i in 0..n {
             serial.mass[t][i] = ((i % 13) + 1) as f64 * (t + 1) as f64;
-            serial.inp_buf[t][i] = if i % 4 == 0 { 0.3 * (t + 1) as f64 } else { 0.0 };
+            serial.inp_buf[t][i] = if i % 4 == 0 {
+                0.3 * (t + 1) as f64
+            } else {
+                0.0
+            };
         }
     }
     let mut parallel = serial.clone();
     let tapes = [tape0, tape1];
 
-    serial.replay_global_serial(&net, None, None, &tapes).unwrap();
+    serial
+        .replay_global_serial(&net, None, None, &tapes)
+        .unwrap();
     parallel.replay(&net, None, None, &tapes).unwrap();
 
     // Per-system replay counts calls per (system, substep, tracer) rather than global rounds.

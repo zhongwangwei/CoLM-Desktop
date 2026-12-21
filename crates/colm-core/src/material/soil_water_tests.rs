@@ -510,7 +510,10 @@ fn nonvolatile_solute_stays_behind_when_water_evaporates() {
     );
     assert!(after.acc[0].water_evap_gross > 0.0);
     // 第 1 层的溶质原地浓缩；冰相整体升华耗尽后（N04），原滞留冰相的溶质并入液相。
-    assert_eq!(p1.wliq_soisno[s(1)], p0.wliq_soisno[s(1)] + p0.wice_soisno[s(1)]);
+    assert_eq!(
+        p1.wliq_soisno[s(1)],
+        p0.wliq_soisno[s(1)] + p0.wice_soisno[s(1)]
+    );
     assert!(p1.wliq_soisno[s(1)] / scen.wliq[s(1)] > 2.0);
     assert_eq!(p1.wice_soisno[s(1)], 0.0);
     assert_closed(&before, &after, 0, false);
@@ -1013,9 +1016,8 @@ fn matched_layer_residual_transfers_solute_when_reconcile_skips_tiny_negative_sh
     scen.qlayer[2] = -0.0004637917996488186;
     // Arrange layer 2's water_shadow to land at ~ -1e-15 (negative roundoff) so
     // reconcile_internal_soil_flow skips block 1..=3.
-    scen.qlayer[1] = -((scen.wliq_bef[s(2)] - scen.etroot_actual[1] - scen.qlayer[2] * DT)
-        + 1.0e-15)
-        / DT;
+    scen.qlayer[1] =
+        -((scen.wliq_bef[s(2)] - scen.etroot_actual[1] - scen.qlayer[2] * DT) + 1.0e-15) / DT;
     let sh = scen.shadow(0.0);
     assert!(
         sh[s(2)] < 0.0 && sh[s(2)] > -1.0e-12,
@@ -1030,9 +1032,7 @@ fn matched_layer_residual_transfers_solute_when_reconcile_skips_tiny_negative_sh
     let ratios = [0.05];
     let mut state = scen.state(&set, &ratios);
     let before = state.clone();
-    let permeable = [
-        true, true, true, false, false, true, true, true, true, true,
-    ];
+    let permeable = [true, true, true, false, false, true, true, true, true, true];
     let mut input = scen.input(&ratios);
     input.permeable_soil = Some(&permeable);
 

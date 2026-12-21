@@ -171,16 +171,19 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
     match c.kind {
         CaseKind::LatLon => {
             if c.single_point.is_some() {
-                errors.push("case.single_point must not be set when case.kind is latlon".to_owned());
+                errors
+                    .push("case.single_point must not be set when case.kind is latlon".to_owned());
             }
             if c.unstructured.is_some() {
-                errors.push("case.unstructured must not be set when case.kind is latlon".to_owned());
+                errors
+                    .push("case.unstructured must not be set when case.kind is latlon".to_owned());
             }
             if c.catchment.is_some() {
                 errors.push("case.catchment must not be set when case.kind is latlon".to_owned());
             }
             match &c.latlon {
-                None => errors.push("case.latlon section is required when case.kind is latlon".to_owned()),
+                None => errors
+                    .push("case.latlon section is required when case.kind is latlon".to_owned()),
                 Some(ll) => {
                     validate_domain("case.latlon.domain", &ll.domain, errors);
                     if !ll.resolution.dlon.is_finite() || ll.resolution.dlon <= 0.0 {
@@ -199,13 +202,18 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
         }
         CaseKind::SinglePoint => {
             if c.latlon.is_some() {
-                errors.push("case.latlon must not be set when case.kind is single_point".to_owned());
+                errors
+                    .push("case.latlon must not be set when case.kind is single_point".to_owned());
             }
             if c.unstructured.is_some() {
-                errors.push("case.unstructured must not be set when case.kind is single_point".to_owned());
+                errors.push(
+                    "case.unstructured must not be set when case.kind is single_point".to_owned(),
+                );
             }
             if c.catchment.is_some() {
-                errors.push("case.catchment must not be set when case.kind is single_point".to_owned());
+                errors.push(
+                    "case.catchment must not be set when case.kind is single_point".to_owned(),
+                );
             }
             match &c.single_point {
                 None => errors.push(
@@ -239,13 +247,18 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
         }
         CaseKind::Unstructured => {
             if c.latlon.is_some() {
-                errors.push("case.latlon must not be set when case.kind is unstructured".to_owned());
+                errors
+                    .push("case.latlon must not be set when case.kind is unstructured".to_owned());
             }
             if c.single_point.is_some() {
-                errors.push("case.single_point must not be set when case.kind is unstructured".to_owned());
+                errors.push(
+                    "case.single_point must not be set when case.kind is unstructured".to_owned(),
+                );
             }
             if c.catchment.is_some() {
-                errors.push("case.catchment must not be set when case.kind is unstructured".to_owned());
+                errors.push(
+                    "case.catchment must not be set when case.kind is unstructured".to_owned(),
+                );
             }
             match &c.unstructured {
                 None => errors.push(
@@ -260,13 +273,21 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
                         validate_domain("case.unstructured.domain", dom, errors);
                     }
                     if let Some(res) = &un.hist_resolution {
-                        if !res.dlon.is_finite() || res.dlon <= 0.0 || !res.dlat.is_finite() || res.dlat <= 0.0 {
-                            errors.push("case.unstructured.hist_resolution dlon/dlat must be positive".to_owned());
+                        if !res.dlon.is_finite()
+                            || res.dlon <= 0.0
+                            || !res.dlat.is_finite()
+                            || res.dlat <= 0.0
+                        {
+                            errors.push(
+                                "case.unstructured.hist_resolution dlon/dlat must be positive"
+                                    .to_owned(),
+                            );
                         }
                     }
                     if let Some(b) = un.blocks {
                         if b.nx == 0 || b.ny == 0 {
-                            errors.push("case.unstructured.blocks.nx and ny must be >= 1".to_owned());
+                            errors
+                                .push("case.unstructured.blocks.nx and ny must be >= 1".to_owned());
                         }
                     }
                 }
@@ -277,10 +298,14 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
                 errors.push("case.latlon must not be set when case.kind is catchment".to_owned());
             }
             if c.single_point.is_some() {
-                errors.push("case.single_point must not be set when case.kind is catchment".to_owned());
+                errors.push(
+                    "case.single_point must not be set when case.kind is catchment".to_owned(),
+                );
             }
             if c.unstructured.is_some() {
-                errors.push("case.unstructured must not be set when case.kind is catchment".to_owned());
+                errors.push(
+                    "case.unstructured must not be set when case.kind is catchment".to_owned(),
+                );
             }
             match &c.catchment {
                 None => errors.push(
@@ -413,7 +438,9 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
                     ));
                 }
                 if f.dir.as_deref().is_none_or(|s| s.trim().is_empty()) {
-                    errors.push("forcing.dir is required when forcing.preset is specified".to_owned());
+                    errors.push(
+                        "forcing.dir is required when forcing.preset is specified".to_owned(),
+                    );
                 }
             }
         }
@@ -463,17 +490,25 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
                 let sp_start = sp
                     .start
                     .as_deref()
-                    .ok_or_else(|| "time.spinup.start is required for shared_prefix mode".to_owned())
-                    .and_then(|s| SimpleDate::parse(s).map_err(|e| format!("time.spinup.start: {e}")));
+                    .ok_or_else(|| {
+                        "time.spinup.start is required for shared_prefix mode".to_owned()
+                    })
+                    .and_then(|s| {
+                        SimpleDate::parse(s).map_err(|e| format!("time.spinup.start: {e}"))
+                    });
                 let sp_end = sp
                     .end
                     .as_deref()
                     .ok_or_else(|| "time.spinup.end is required for shared_prefix mode".to_owned())
-                    .and_then(|s| SimpleDate::parse(s).map_err(|e| format!("time.spinup.end: {e}")));
+                    .and_then(|s| {
+                        SimpleDate::parse(s).map_err(|e| format!("time.spinup.end: {e}"))
+                    });
                 match (sp_start, sp_end) {
                     (Ok(ss), Ok(se)) => {
                         if ss.as_tuple() > se.as_tuple() {
-                            errors.push("time.spinup.start must not be after time.spinup.end".to_owned());
+                            errors.push(
+                                "time.spinup.start must not be after time.spinup.end".to_owned(),
+                            );
                         }
                         if let Some(rs) = run_start {
                             if se.as_tuple() >= rs.as_tuple() {
@@ -481,7 +516,10 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
                                     "time.spinup.end must be strictly before time.run.start"
                                         .to_owned(),
                                 );
-                            } else if se.month == 12 && se.day == 31 && (rs.year != se.year + 1 || rs.month != 1 || rs.day != 1) {
+                            } else if se.month == 12
+                                && se.day == 31
+                                && (rs.year != se.year + 1 || rs.month != 1 || rs.day != 1)
+                            {
                                 warnings.push(format!(
                                     "time.spinup.end ({}) and time.run.start ({}) are not contiguous",
                                     sp.end.as_deref().unwrap_or_default(),
@@ -506,7 +544,9 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
     // CDR module validation.
     if let Some(cdr) = &cfg.modules.cdr {
         if let Err(err) = render_cdr_toml(cdr) {
-            errors.push(format!("modules.cdr cannot be rendered to cdr.toml: {err:#}"));
+            errors.push(format!(
+                "modules.cdr cannot be rendered to cdr.toml: {err:#}"
+            ));
         }
     }
 
@@ -530,13 +570,23 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
 }
 
 fn validate_domain(label: &str, d: &DomainBounds, errors: &mut Vec<String>) {
-    if !d.south.is_finite() || !d.north.is_finite() || d.south < -90.0 || d.north > 90.0 || d.south >= d.north {
+    if !d.south.is_finite()
+        || !d.north.is_finite()
+        || d.south < -90.0
+        || d.north > 90.0
+        || d.south >= d.north
+    {
         errors.push(format!(
             "{label} latitude bounds invalid (need -90 <= south < north <= 90, got south={} north={})",
             d.south, d.north
         ));
     }
-    if !d.west.is_finite() || !d.east.is_finite() || d.west < -180.0 || d.east > 360.0 || d.west >= d.east {
+    if !d.west.is_finite()
+        || !d.east.is_finite()
+        || d.west < -180.0
+        || d.east > 360.0
+        || d.west >= d.east
+    {
         errors.push(format!(
             "{label} longitude bounds invalid (need -180 <= west < east <= 360, got west={} east={})",
             d.west, d.east
@@ -574,7 +624,11 @@ fn validate_paths(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Vec
     }
     if let Some(cat) = &cfg.case.catchment {
         check_file("case.catchment.mesh_file", &cat.mesh_file, errors);
-        if let Some(n) = cat.neighbour_file.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(n) = cat
+            .neighbour_file
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
             check_file("case.catchment.neighbour_file", n, errors);
         }
     }

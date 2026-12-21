@@ -8,8 +8,14 @@ pub mod template;
 pub mod validate;
 
 pub use export::export_case;
-pub use merge::{apply_overrides, deep_merge, load_config, load_yaml_value_with_extends, parse_config_str, LoadedConfig};
-pub use render::{render_cdr_toml, render_case_nml, render_forcing_nml, render_hybrid_toml, render_project, RenderResult, RenderedCase};
+pub use merge::{
+    apply_overrides, deep_merge, load_config, load_yaml_value_with_extends, parse_config_str,
+    LoadedConfig,
+};
+pub use render::{
+    render_case_nml, render_cdr_toml, render_forcing_nml, render_hybrid_toml, render_project,
+    RenderResult, RenderedCase,
+};
 pub use schema::*;
 pub use template::init_template;
 pub use validate::{validate_config, ValidationReport, ValidationSummary};

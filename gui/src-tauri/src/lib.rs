@@ -58,8 +58,8 @@ use sidecar::*;
 use simulation_draft::*;
 use sitedata::*;
 use sites::*;
-use yaml_config::*;
 use tauri::{Emitter, Manager};
+use yaml_config::*;
 
 #[tauri::command]
 fn print_report(window: tauri::WebviewWindow) -> Result<(), String> {

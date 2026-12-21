@@ -1641,7 +1641,7 @@ pub(crate) fn advance_patch_timed(
             .max(1.0e-5);
         crate::cdr::step_patch_cdr(cdr_runtime, template, state, idate, deltim, atm_pco2_atm)?;
     }
-    if let (Some(start), Some(acc)) = (t4, sub_ns.as_deref_mut()) {
+    if let (Some(start), Some(acc)) = (t4, sub_ns) {
         acc[4] += start.elapsed().as_nanos() as u64;
     }
     Ok(PatchOutput::Soil(Box::new(output)))

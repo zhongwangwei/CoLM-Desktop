@@ -385,12 +385,12 @@ impl AxesData {
 }
 
 type CachedAxes = Arc<AxesData>;
+type MissingAttrCache = RwLock<HashMap<(FileKey, String), Option<f64>>>;
 
 static NC_IO_LOCK: Mutex<()> = Mutex::new(());
 static AXES_CACHE: OnceLock<RwLock<HashMap<AxesKey, CachedAxes>>> = OnceLock::new();
 static SLICE_CACHE: OnceLock<RwLock<HashMap<SliceKey, Arc<GridSlice>>>> = OnceLock::new();
-static MISSING_ATTR_CACHE: OnceLock<RwLock<HashMap<(FileKey, String), Option<f64>>>> =
-    OnceLock::new();
+static MISSING_ATTR_CACHE: OnceLock<MissingAttrCache> = OnceLock::new();
 
 fn axes_cache() -> &'static RwLock<HashMap<AxesKey, CachedAxes>> {
     AXES_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
@@ -400,13 +400,14 @@ fn slice_cache() -> &'static RwLock<HashMap<SliceKey, Arc<GridSlice>>> {
     SLICE_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn missing_attr_cache() -> &'static RwLock<HashMap<(FileKey, String), Option<f64>>> {
+fn missing_attr_cache() -> &'static MissingAttrCache {
     MISSING_ATTR_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
 fn read_lat_lon_uncached(path: &Path, f32_axes: bool, open_label: &str) -> Result<CachedAxes> {
     let _guard = NC_IO_LOCK.lock().expect("netcdf IO lock poisoned");
-    let file = netcdf::open(path).with_context(|| format!("cannot open {open_label} {}", path.display()))?;
+    let file = netcdf::open(path)
+        .with_context(|| format!("cannot open {open_label} {}", path.display()))?;
     let axis = |name: &str| -> Result<Vec<f64>> {
         let var = file
             .variable(name)
@@ -467,13 +468,16 @@ fn read_grid_slice_uncached(
             let (nlat, nlon) = (dims[0].len(), dims[1].len());
             let vals = if f32_values {
                 var.get_values::<f32, _>(..)
-                    .with_context(|| format!("cannot read {variable_name} from {}", path.display()))?
+                    .with_context(|| {
+                        format!("cannot read {variable_name} from {}", path.display())
+                    })?
                     .into_iter()
                     .map(f64::from)
                     .collect()
             } else {
-                var.get_values::<f64, _>(..)
-                    .with_context(|| format!("cannot read {variable_name} from {}", path.display()))?
+                var.get_values::<f64, _>(..).with_context(|| {
+                    format!("cannot read {variable_name} from {}", path.display())
+                })?
             };
             (nlat, nlon, vals)
         }
@@ -482,13 +486,17 @@ fn read_grid_slice_uncached(
             let (nlat, nlon) = (dims[1].len(), dims[2].len());
             let vals = if f32_values {
                 var.get_values::<f32, _>([t..t + 1, 0..nlat, 0..nlon])
-                    .with_context(|| format!("cannot read {variable_name} from {}", path.display()))?
+                    .with_context(|| {
+                        format!("cannot read {variable_name} from {}", path.display())
+                    })?
                     .into_iter()
                     .map(f64::from)
                     .collect()
             } else {
                 var.get_values::<f64, _>([t..t + 1, 0..nlat, 0..nlon])
-                    .with_context(|| format!("cannot read {variable_name} from {}", path.display()))?
+                    .with_context(|| {
+                        format!("cannot read {variable_name} from {}", path.display())
+                    })?
             };
             (nlat, nlon, vals)
         }
@@ -1588,8 +1596,7 @@ impl BgcRuntime {
         // `WATER_2014` 不写 `frcsat`（保持 `spval`）；干湖等未定义的值同样按 `spval`。
         set_scalar(
             &mut out.frcsat,
-            if self.switches.variably_saturated
-                && output.water.soil.saturated_fraction.is_finite()
+            if self.switches.variably_saturated && output.water.soil.saturated_fraction.is_finite()
             {
                 output.water.soil.saturated_fraction
             } else {

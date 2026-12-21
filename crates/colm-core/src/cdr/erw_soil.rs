@@ -901,12 +901,9 @@ fn solve_layer_cec_inner_with_is_hint(
         Some(h) if h.is_finite() => h.clamp(1.0e-5, 0.5),
         _ => {
             let cap = if cec_molc_m2 > 0.0 { 0.002 } else { 0.02 };
-            (0.5
-                * ((4.0 * (tot_ca_mol / wliq)
-                    + 4.0 * (tot_mg_mol / wliq)
-                    + (tot_nak_mol / wliq))
-                    .min(cap)
-                    + acid_conc))
+            (0.5 * ((4.0 * (tot_ca_mol / wliq) + 4.0 * (tot_mg_mol / wliq) + (tot_nak_mol / wliq))
+                .min(cap)
+                + acid_conc))
                 .clamp(1.0e-5, 0.5)
         }
     };
@@ -927,9 +924,10 @@ fn solve_layer_cec_inner_with_is_hint(
         let c_nak_base = k_nak * g1;
         let c_al_base = k_al * g3;
 
-        let mut eval_outer = |ph: f64| -> (f64, f64, (f64, f64, f64, f64, f64, f64, f64, f64, f64)) {
+        let mut eval_outer = |ph: f64| {
             let h = (-ph * std::f64::consts::LN_10).exp();
-            let al_spec = al_hydrolysis_speciation_fast(h, ksp_gb_over_g3, config.soil.al_cap_mol_l);
+            let al_spec =
+                al_hydrolysis_speciation_fast(h, ksp_gb_over_g3, config.soil.al_cap_mol_l);
             let part = solve_inner_fh_partition_fast(
                 h,
                 wliq,
@@ -1032,7 +1030,8 @@ fn solve_layer_cec_inner_with_is_hint(
         let (_, aq_ca, aq_mg, aq_nak, ..) = part_at_root;
         let hco3 = co2_aq * (k1p / h_at_root);
         let co3 = co2_aq * (k1p * k2p / (h_at_root * h_at_root));
-        let al_spec = al_hydrolysis_speciation_fast(h_at_root, ksp_gb_over_g3, config.soil.al_cap_mol_l);
+        let al_spec =
+            al_hydrolysis_speciation_fast(h_at_root, ksp_gb_over_g3, config.soil.al_cap_mol_l);
         let new_is = (0.5
             * (4.0 * aq_ca
                 + 4.0 * aq_mg
@@ -2289,7 +2288,11 @@ mod tests {
         }
         for ls in &state.layers {
             assert!(ls.exch_ca_molc_m2 > 0.0);
-            assert!((ls.soil_ph_pw - 7.8).abs() < 0.05, "soil_ph_pw={}", ls.soil_ph_pw);
+            assert!(
+                (ls.soil_ph_pw - 7.8).abs() < 0.05,
+                "soil_ph_pw={}",
+                ls.soil_ph_pw
+            );
         }
         let base_dic = state.baseline_aq_conc_mol_l[4];
         assert!(base_dic.is_finite() && base_dic > 0.0 && base_dic < 1.0);
@@ -2305,9 +2308,39 @@ mod tests {
             cfg.soil.buffer_mode = mode;
 
             let cases = [
-                (SoilTextureClass::Sand, 0.25, 0.08, 0.03, 0.02, 0.04, 15.0, 285.0, 1.5e-3),
-                (SoilTextureClass::Loam, 0.60, 0.28, 0.09, 0.04, 0.01, 25.0, 293.15, 3.0e-3),
-                (SoilTextureClass::Clay, 1.10, 0.62, 0.18, 0.06, 0.00, 35.0, 300.0, 6.0e-3),
+                (
+                    SoilTextureClass::Sand,
+                    0.25,
+                    0.08,
+                    0.03,
+                    0.02,
+                    0.04,
+                    15.0,
+                    285.0,
+                    1.5e-3,
+                ),
+                (
+                    SoilTextureClass::Loam,
+                    0.60,
+                    0.28,
+                    0.09,
+                    0.04,
+                    0.01,
+                    25.0,
+                    293.15,
+                    3.0e-3,
+                ),
+                (
+                    SoilTextureClass::Clay,
+                    1.10,
+                    0.62,
+                    0.18,
+                    0.06,
+                    0.00,
+                    35.0,
+                    300.0,
+                    6.0e-3,
+                ),
             ];
             for (tex, cec, tot_ca, tot_mg, tot_nak, tot_acid, wliq, tk, pco2) in cases {
                 let reference = solve_layer_cec_inner(
@@ -2329,9 +2362,7 @@ mod tests {
                     assert!((solved.aq_nak_mol_l - reference.aq_nak_mol_l).abs() < 1.0e-11);
                     assert!((solved.exch_ca_molc_m2 - reference.exch_ca_molc_m2).abs() < 1.0e-11);
                     assert!((solved.exch_mg_molc_m2 - reference.exch_mg_molc_m2).abs() < 1.0e-11);
-                    assert!(
-                        (solved.exch_nak_molc_m2 - reference.exch_nak_molc_m2).abs() < 1.0e-11
-                    );
+                    assert!((solved.exch_nak_molc_m2 - reference.exch_nak_molc_m2).abs() < 1.0e-11);
                     assert!((solved.exch_h_molc_m2 - reference.exch_h_molc_m2).abs() < 1.0e-11);
                 }
             }

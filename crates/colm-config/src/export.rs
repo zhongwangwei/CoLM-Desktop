@@ -55,14 +55,13 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
         Some(v)
     };
 
-    let name = get_str("DEF_CASE_NAME", &mut consumed)
-        .unwrap_or_else(|| {
-            case_dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("exported_case")
-                .to_owned()
-        });
+    let name = get_str("DEF_CASE_NAME", &mut consumed).unwrap_or_else(|| {
+        case_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("exported_case")
+            .to_owned()
+    });
 
     let rawdata = get_str("DEF_dir_rawdata", &mut consumed);
     let runtime = get_str("DEF_dir_runtime", &mut consumed);
@@ -227,13 +226,12 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
     let soil_init = get_str("DEF_file_SoilInit", &mut consumed);
     consumed.push("def_use_soilinit".to_owned());
 
-    let riverlake = get_bool("DEF_USE_GridRiverLakeFlow", &mut consumed).map(|enabled| {
-        RiverLakeConfig {
+    let riverlake =
+        get_bool("DEF_USE_GridRiverLakeFlow", &mut consumed).map(|enabled| RiverLakeConfig {
             enabled,
             regional: get_bool("DEF_UnitCatchment_regional", &mut consumed),
             file: get_str("DEF_UnitCatchment_file", &mut consumed),
-        }
-    });
+        });
 
     let runoff_scheme = get_i64("DEF_Runoff_SCHEME", &mut consumed).map(|v| v as i32);
     let topmodel_method = get_i64("DEF_TOPMOD_method", &mut consumed).map(|v| v as i32);

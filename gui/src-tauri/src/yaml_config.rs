@@ -99,9 +99,7 @@ pub async fn import_yaml_config(
         });
     };
 
-    let out_override = out_dir
-        .filter(|p| !p.trim().is_empty())
-        .map(PathBuf::from);
+    let out_override = out_dir.filter(|p| !p.trim().is_empty()).map(PathBuf::from);
     let path_str = path.to_string_lossy().to_string();
 
     tauri::async_runtime::spawn_blocking(move || {

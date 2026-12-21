@@ -21,11 +21,24 @@ fn all_four_init_templates_parse_and_validate_cleanly() {
         CaseKind::Catchment,
     ] {
         let yaml = init_template(kind);
-        assert!(yaml.contains("[范例 A] kind: latlon"), "missing latlon example in {kind:?}");
-        assert!(yaml.contains("[范例 B] kind: single_point"), "missing single_point example in {kind:?}");
-        assert!(yaml.contains("[范例 C] kind: unstructured"), "missing unstructured example in {kind:?}");
-        assert!(yaml.contains("[范例 D] kind: catchment"), "missing catchment example in {kind:?}");
-        let loaded = parse_config_str(&yaml).unwrap_or_else(|e| panic!("{kind:?} failed parse: {e:#}"));
+        assert!(
+            yaml.contains("[范例 A] kind: latlon"),
+            "missing latlon example in {kind:?}"
+        );
+        assert!(
+            yaml.contains("[范例 B] kind: single_point"),
+            "missing single_point example in {kind:?}"
+        );
+        assert!(
+            yaml.contains("[范例 C] kind: unstructured"),
+            "missing unstructured example in {kind:?}"
+        );
+        assert!(
+            yaml.contains("[范例 D] kind: catchment"),
+            "missing catchment example in {kind:?}"
+        );
+        let loaded =
+            parse_config_str(&yaml).unwrap_or_else(|e| panic!("{kind:?} failed parse: {e:#}"));
         let report = validate_config(&loaded, false);
         assert!(
             report.ok,
@@ -58,7 +71,10 @@ time:
     let report = validate_config(&loaded, false);
     assert!(!report.ok);
     assert!(
-        report.errors.iter().any(|e| e.contains("case.catchment must not be set")),
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("case.catchment must not be set")),
         "{:?}",
         report.errors
     );
@@ -104,7 +120,10 @@ time:
     let loaded = load_config(&child).unwrap();
     assert_eq!(loaded.config.name, "child_case");
     assert_eq!(loaded.config.time.run.start, "2018-01-01");
-    assert_eq!(loaded.config.paths.rawdata.as_deref(), Some("/shr03/CoLMrawdata"));
+    assert_eq!(
+        loaded.config.paths.rawdata.as_deref(),
+        Some("/shr03/CoLMrawdata")
+    );
     assert!(validate_config(&loaded, false).ok);
 
     // Cycle detection.
@@ -179,14 +198,26 @@ execution:
 
     let res = render_project(&loaded, Some(&root)).unwrap();
     assert_eq!(res.cases.len(), 3); // spinup + erw + ctrl
-    assert!(root.join("cases/china_erw_0p1deg_spinup/case_2014.nml").is_file());
-    assert!(root.join("cases/china_erw_0p1deg_spinup/case_2015.nml").is_file());
-    assert!(root.join("cases/china_erw_0p1deg_erw/case_2016.nml").is_file());
-    assert!(root.join("cases/china_erw_0p1deg_erw/case_2017.nml").is_file());
-    assert!(root.join("cases/china_erw_0p1deg_erw/forcing.nml").is_file());
+    assert!(root
+        .join("cases/china_erw_0p1deg_spinup/case_2014.nml")
+        .is_file());
+    assert!(root
+        .join("cases/china_erw_0p1deg_spinup/case_2015.nml")
+        .is_file());
+    assert!(root
+        .join("cases/china_erw_0p1deg_erw/case_2016.nml")
+        .is_file());
+    assert!(root
+        .join("cases/china_erw_0p1deg_erw/case_2017.nml")
+        .is_file());
+    assert!(root
+        .join("cases/china_erw_0p1deg_erw/forcing.nml")
+        .is_file());
 
-    let erw_cdr = std::fs::read_to_string(root.join("cases/china_erw_0p1deg_erw/cdr.toml")).unwrap();
-    let ctrl_cdr = std::fs::read_to_string(root.join("cases/china_erw_0p1deg_ctrl/cdr.toml")).unwrap();
+    let erw_cdr =
+        std::fs::read_to_string(root.join("cases/china_erw_0p1deg_erw/cdr.toml")).unwrap();
+    let ctrl_cdr =
+        std::fs::read_to_string(root.join("cases/china_erw_0p1deg_ctrl/cdr.toml")).unwrap();
     assert!(erw_cdr.contains("rate_t_ha = 50.0"), "{erw_cdr}");
     assert!(ctrl_cdr.contains("rate_t_ha = 0.0"), "{ctrl_cdr}");
 
@@ -342,15 +373,9 @@ time:
 "#;
     let vic = parse_config_str(yaml_vic).unwrap();
     assert!(validate_config(&vic, false).ok);
-    let vic_nml = crate::render_case_nml(
-        &vic.config,
-        &root,
-        "2015-01-01",
-        "2015-12-31",
-        false,
-        false,
-    )
-    .unwrap();
+    let vic_nml =
+        crate::render_case_nml(&vic.config, &root, "2015-01-01", "2015-12-31", false, false)
+            .unwrap();
     assert!(vic_nml.contains("DEF_Runoff_SCHEME = 1"), "{vic_nml}");
     assert!(!vic_nml.contains("DEF_TOPMOD_method"), "{vic_nml}");
 

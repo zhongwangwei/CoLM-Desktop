@@ -745,7 +745,12 @@ impl RiverModel {
             let transport_indices: Vec<usize> = materials.set.transport_indices().collect();
             let mapped_uc: Vec<(usize, Vec<f64>)> = transport_indices
                 .par_iter()
-                .map(|&itrc| (itrc, remap_to_catchments(routing, &material_runoff[itrc], included, n_uc)))
+                .map(|&itrc| {
+                    (
+                        itrc,
+                        remap_to_catchments(routing, &material_runoff[itrc], included, n_uc),
+                    )
+                })
                 .collect();
             for (i, _) in &routing.catchments {
                 materials.acc_rnof_ref[*i] += (rnof_uc[*i] * 1.0e-3) * deltime;
@@ -916,7 +921,9 @@ impl RiverModel {
                 ),
                 _ => {
                     let mut order: Vec<usize> = (0..net.systems.len()).collect();
-                    order.sort_by(|&a, &b| net.systems[b].cells.len().cmp(&net.systems[a].cells.len()));
+                    order.sort_by(|&a, &b| {
+                        net.systems[b].cells.len().cmp(&net.systems[a].cells.len())
+                    });
                     let mut ordered_results: Vec<(usize, SystemResult<'_>)> = order
                         .par_iter()
                         .with_max_len(1)

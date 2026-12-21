@@ -482,6 +482,9 @@ fn report_step_spmd_merges_trackers_and_propagates_abort() {
     rt0.tracker.lock().unwrap().balance_nbad = 1;
     let r0 = report_step_spmd(&rt0, &mut ex0);
     let r1 = worker.join().unwrap();
-    assert!(r0.is_err() && r1.is_err(), "both ranks must abort: {r0:?} {r1:?}");
+    assert!(
+        r0.is_err() && r1.is_err(),
+        "both ranks must abort: {r0:?} {r1:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

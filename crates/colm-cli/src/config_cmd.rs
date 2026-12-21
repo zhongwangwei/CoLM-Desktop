@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{bail, ensure, Context, Result};
-use colm_config::{export_case, init_template, load_config, render_project, validate_config, CaseKind};
+use colm_config::{
+    export_case, init_template, load_config, render_project, validate_config, CaseKind,
+};
 
 use crate::Opts;
 
@@ -195,11 +197,16 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
                     .arg(format!("bash '{}/scripts/submit_all.sh'", cfg.paths.root))
                     .status()
                     .with_context(|| format!("failed to invoke ssh {host}"))?;
-                ensure!(status.success(), "remote submit_all.sh exited with {status}");
+                ensure!(
+                    status.success(),
+                    "remote submit_all.sh exited with {status}"
+                );
             }
             return Ok(());
         }
-        bail!("remote execution without a scheduler target requires execution.target: slurm|pbs|lsf");
+        bail!(
+            "remote execution without a scheduler target requires execution.target: slurm|pbs|lsf"
+        );
     }
 
     if cfg.execution.target.is_scheduler() {
@@ -279,9 +286,9 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
             if let Some(compress) = sub.compress {
                 scmd.arg("--compress").arg(compress.to_string());
             }
-            let sstatus = scmd
-                .status()
-                .with_context(|| format!("failed to run history-subset for {}", case.dir.display()))?;
+            let sstatus = scmd.status().with_context(|| {
+                format!("failed to run history-subset for {}", case.dir.display())
+            })?;
             ensure!(
                 sstatus.success(),
                 "history-subset for {} failed with {sstatus}",
@@ -298,7 +305,9 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
                 .arg("--spec")
                 .arg(study_path)
                 .output()
-                .with_context(|| format!("failed to run study-create for {}", study_path.display()))?;
+                .with_context(|| {
+                    format!("failed to run study-create for {}", study_path.display())
+                })?;
             ensure!(
                 output.status.success(),
                 "study-create failed: {}",
@@ -322,7 +331,10 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
                 .arg("1")
                 .status()
                 .with_context(|| format!("failed to run study-run for {study_dir}"))?;
-            ensure!(rstatus.success(), "study-run for {study_dir} failed with {rstatus}");
+            ensure!(
+                rstatus.success(),
+                "study-run for {study_dir} failed with {rstatus}"
+            );
         }
     }
     Ok(())

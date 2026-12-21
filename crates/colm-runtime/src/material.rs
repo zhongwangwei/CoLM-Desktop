@@ -789,8 +789,9 @@ pub(crate) fn report_step_spmd(
                 pos + chunk_len <= gathered.len(),
                 "gathered BalanceTracker payload truncated in body"
             );
-            let rank_tracker =
-                colm_core::material::conservation::BalanceTracker::decode(&gathered[pos..pos + chunk_len])?;
+            let rank_tracker = colm_core::material::conservation::BalanceTracker::decode(
+                &gathered[pos..pos + chunk_len],
+            )?;
             pos += chunk_len;
             merged.merge(&rank_tracker);
         }
