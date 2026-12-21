@@ -493,15 +493,20 @@ pub fn material_soil_water(
 
         // 0a. 根系吸水（级联后的实际量）与植物水力回流。
         let mut aquifer_ratio = source_fallback_ratio;
-        if aquifer_actual_water(input.wa_bef, aquifer_ref_water).abs() > TRC_WATER_MIN_FOR_RATIO {
-            check(p.wa, input.wa_bef, "root uptake")?;
-            aquifer_ratio = aquifer_isotope_ratio(
-                input.wa_bef,
-                p.wa,
-                aquifer_ref_water,
-                aquifer_ref_mass,
-                source_fallback_ratio,
-            );
+        if is_isotope {
+            if aquifer_actual_water(input.wa_bef, aquifer_ref_water).abs() > TRC_WATER_MIN_FOR_RATIO
+            {
+                check(p.wa, input.wa_bef, "root uptake")?;
+                aquifer_ratio = aquifer_isotope_ratio(
+                    input.wa_bef,
+                    p.wa,
+                    aquifer_ref_water,
+                    aquifer_ref_mass,
+                    source_fallback_ratio,
+                );
+            }
+        } else if input.wa_bef > TRC_WATER_MIN_FOR_RATIO {
+            aquifer_ratio = p.wa.max(0.0) / input.wa_bef;
         } else if nonvolatile {
             aquifer_ratio = 0.0;
         }
@@ -728,23 +733,31 @@ pub fn material_soil_water(
             }
             let donor_water = input.rsub_source_aquifer.unwrap_or(0.0).max(0.0);
             if donor_water > TRC_TINY {
-                let mut donor_ratio = aquifer_ratio;
-                check(p.wa, wa_after_root, "before aquifer baseflow")?;
-                if aquifer_actual_water(wa_after_root, aquifer_ref_water).abs()
-                    > TRC_WATER_MIN_FOR_RATIO
-                {
-                    donor_ratio = aquifer_isotope_ratio(
-                        wa_after_root,
-                        p.wa,
-                        aquifer_ref_water,
-                        aquifer_ref_mass,
-                        aquifer_ratio,
-                    );
-                }
-                let mut flux = donor_ratio * donor_water;
-                if aquifer_actual_water(wa_after_root, aquifer_ref_water) > TRC_TINY {
-                    flux = flux.min(aquifer_actual_mass(p.wa, aquifer_ref_mass).max(0.0));
-                }
+                let flux = if is_isotope {
+                    let mut donor_ratio = aquifer_ratio;
+                    check(p.wa, wa_after_root, "before aquifer baseflow")?;
+                    if aquifer_actual_water(wa_after_root, aquifer_ref_water).abs()
+                        > TRC_WATER_MIN_FOR_RATIO
+                    {
+                        donor_ratio = aquifer_isotope_ratio(
+                            wa_after_root,
+                            p.wa,
+                            aquifer_ref_water,
+                            aquifer_ref_mass,
+                            aquifer_ratio,
+                        );
+                    }
+                    let mut flux = donor_ratio * donor_water;
+                    if aquifer_actual_water(wa_after_root, aquifer_ref_water) > TRC_TINY {
+                        flux = flux.min(aquifer_actual_mass(p.wa, aquifer_ref_mass).max(0.0));
+                    }
+                    flux
+                } else if wa_after_root > TRC_WATER_MIN_FOR_RATIO {
+                    let r = p.wa.max(0.0) / wa_after_root;
+                    (r * donor_water).clamp(0.0, p.wa.max(0.0))
+                } else {
+                    0.0
+                };
                 p.wa -= flux;
                 check(p.wa, wa_after_root - donor_water, "after aquifer baseflow")?;
                 book_rsub(state, itrc, flux);
@@ -1260,27 +1273,33 @@ pub fn material_soil_water(
             state.acc[itrc].qcharge += flux;
             water_shadow[kb] = (-dt).contract(qcharge_eff, water_shadow[kb]);
         } else if qcharge_eff < -TRC_TINY {
-            check(p.wa, aquifer_water_pre_qcharge, "qcharge export")?;
-            let ratio_src = if aquifer_actual_water(aquifer_water_pre_qcharge, aquifer_ref_water)
-                .abs()
-                > TRC_WATER_MIN_FOR_RATIO
-            {
-                aquifer_isotope_ratio(
-                    aquifer_water_pre_qcharge,
-                    p.wa,
-                    aquifer_ref_water,
-                    aquifer_ref_mass,
-                    source_fallback_ratio,
-                )
-            } else if nonvolatile {
-                0.0
+            let flux = if is_isotope {
+                check(p.wa, aquifer_water_pre_qcharge, "qcharge export")?;
+                let ratio_src =
+                    if aquifer_actual_water(aquifer_water_pre_qcharge, aquifer_ref_water).abs()
+                        > TRC_WATER_MIN_FOR_RATIO
+                    {
+                        aquifer_isotope_ratio(
+                            aquifer_water_pre_qcharge,
+                            p.wa,
+                            aquifer_ref_water,
+                            aquifer_ref_mass,
+                            source_fallback_ratio,
+                        )
+                    } else {
+                        source_fallback_ratio
+                    };
+                let mut flux = dt * (qcharge_eff.abs() * ratio_src);
+                if aquifer_actual_water(aquifer_water_pre_qcharge, aquifer_ref_water) > TRC_TINY {
+                    flux = flux.min(aquifer_actual_mass(p.wa, aquifer_ref_mass).max(0.0));
+                }
+                flux
+            } else if aquifer_water_pre_qcharge > TRC_WATER_MIN_FOR_RATIO {
+                let r = p.wa.max(0.0) / aquifer_water_pre_qcharge;
+                (dt * (qcharge_eff.abs() * r)).clamp(0.0, p.wa.max(0.0))
             } else {
-                source_fallback_ratio
+                0.0
             };
-            let mut flux = dt * (qcharge_eff.abs() * ratio_src);
-            if aquifer_actual_water(aquifer_water_pre_qcharge, aquifer_ref_water) > TRC_TINY {
-                flux = flux.min(aquifer_actual_mass(p.wa, aquifer_ref_mass).max(0.0));
-            }
             p.wa -= flux;
             p.wliq_soisno[bottom] += flux;
             state.acc[itrc].qcharge -= flux;

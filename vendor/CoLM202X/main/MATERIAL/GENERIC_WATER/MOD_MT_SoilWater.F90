@@ -475,10 +475,14 @@ CONTAINS
          !    use the same ratio_layer.
             ! ============================================================
                aquifer_ratio = source_fallback_ratio
-               IF (abs(material_aquifer_actual_water(wa_bef, aquifer_ref_water)) > mt_water_min_for_ratio) THEN
-                  CALL check_isotope_aquifer(imt, ipatch, wa_bef, mt_wa(imt, ipatch), 'root uptake')
-                  aquifer_ratio = material_aquifer_isotope_ratio(wa_bef, mt_wa(imt, ipatch), &
-                     aquifer_ref_water, aquifer_ref_mass, source_fallback_ratio)
+               IF (material_is_isotope(imt)) THEN
+                  IF (abs(material_aquifer_actual_water(wa_bef, aquifer_ref_water)) > mt_water_min_for_ratio) THEN
+                     CALL check_isotope_aquifer(imt, ipatch, wa_bef, mt_wa(imt, ipatch), 'root uptake')
+                     aquifer_ratio = material_aquifer_isotope_ratio(wa_bef, mt_wa(imt, ipatch), &
+                        aquifer_ref_water, aquifer_ref_mass, source_fallback_ratio)
+                  ENDIF
+               ELSEIF (wa_bef > mt_water_min_for_ratio) THEN
+                  aquifer_ratio = max(mt_wa(imt, ipatch), 0._r8) / wa_bef
                ELSEIF (material_is_nonvolatile_solute(imt)) THEN
                   aquifer_ratio = 0._r8
                ENDIF
@@ -692,16 +696,24 @@ CONTAINS
             ENDIF
             rsub_donor_water = max(rsub_source_aquifer, 0._r8)
             IF (rsub_donor_water > mt_tiny) THEN
-               rsub_donor_ratio = aquifer_ratio
-               CALL check_isotope_aquifer(imt, ipatch, wa_bef-etroot_aquifer, &
-                  mt_wa(imt,ipatch), 'before aquifer baseflow')
-               IF (abs(material_aquifer_actual_water(wa_bef-etroot_aquifer, &
-                                                   aquifer_ref_water)) > mt_water_min_for_ratio) &
-                  rsub_donor_ratio = material_aquifer_isotope_ratio(wa_bef-etroot_aquifer, &
-                     mt_wa(imt,ipatch), aquifer_ref_water, aquifer_ref_mass, aquifer_ratio)
-               mt_flux = aquifer_export_material(rsub_donor_water, rsub_donor_water * rsub_donor_ratio, &
-                  material_aquifer_actual_water(wa_bef-etroot_aquifer, aquifer_ref_water), &
-                  material_aquifer_actual_mass(mt_wa(imt,ipatch), aquifer_ref_mass))
+               IF (material_is_isotope(imt)) THEN
+                  rsub_donor_ratio = aquifer_ratio
+                  CALL check_isotope_aquifer(imt, ipatch, wa_bef-etroot_aquifer, &
+                     mt_wa(imt,ipatch), 'before aquifer baseflow')
+                  IF (abs(material_aquifer_actual_water(wa_bef-etroot_aquifer, &
+                                                      aquifer_ref_water)) > mt_water_min_for_ratio) &
+                     rsub_donor_ratio = material_aquifer_isotope_ratio(wa_bef-etroot_aquifer, &
+                        mt_wa(imt,ipatch), aquifer_ref_water, aquifer_ref_mass, aquifer_ratio)
+                  mt_flux = aquifer_export_material(rsub_donor_water, rsub_donor_water * rsub_donor_ratio, &
+                     material_aquifer_actual_water(wa_bef-etroot_aquifer, aquifer_ref_water), &
+                     material_aquifer_actual_mass(mt_wa(imt,ipatch), aquifer_ref_mass))
+               ELSEIF (wa_bef - etroot_aquifer > mt_water_min_for_ratio) THEN
+                  rsub_donor_ratio = max(mt_wa(imt,ipatch), 0._r8) / (wa_bef - etroot_aquifer)
+                  mt_flux = min(max(rsub_donor_water * rsub_donor_ratio, 0._r8), &
+                     max(mt_wa(imt,ipatch), 0._r8))
+               ELSE
+                  mt_flux = 0._r8
+               ENDIF
                mt_wa(imt,ipatch) = mt_wa(imt,ipatch) - mt_flux
                CALL check_isotope_aquifer(imt, ipatch, &
                   wa_bef-etroot_aquifer-rsub_donor_water, mt_wa(imt,ipatch), &
@@ -1723,20 +1735,26 @@ CONTAINS
                a_mt_qcharge(imt, ipatch) = a_mt_qcharge(imt, ipatch) + mt_flux
                water_shadow(j) = water_shadow(j) - qcharge_eff * deltim
             ELSEIF (qcharge_eff < -mt_tiny) THEN
-            CALL check_isotope_aquifer(imt, ipatch, aquifer_water_pre_qcharge, &
-               mt_wa(imt, ipatch), 'qcharge export')
-            IF (abs(material_aquifer_actual_water(aquifer_water_pre_qcharge, &
-                                                aquifer_ref_water)) > mt_water_min_for_ratio) THEN
-               ratio_src = material_aquifer_isotope_ratio(aquifer_water_pre_qcharge, &
-                  mt_wa(imt, ipatch), aquifer_ref_water, aquifer_ref_mass, source_fallback_ratio)
-            ELSEIF (material_is_nonvolatile_solute(imt)) THEN
-               ratio_src = 0._r8
+            IF (material_is_isotope(imt)) THEN
+               CALL check_isotope_aquifer(imt, ipatch, aquifer_water_pre_qcharge, &
+                  mt_wa(imt, ipatch), 'qcharge export')
+               IF (abs(material_aquifer_actual_water(aquifer_water_pre_qcharge, &
+                                                   aquifer_ref_water)) > mt_water_min_for_ratio) THEN
+                  ratio_src = material_aquifer_isotope_ratio(aquifer_water_pre_qcharge, &
+                     mt_wa(imt, ipatch), aquifer_ref_water, aquifer_ref_mass, source_fallback_ratio)
+               ELSE
+                  ratio_src = source_fallback_ratio
+               ENDIF
+               mt_flux = aquifer_export_material(abs(qcharge_eff) * deltim, abs(qcharge_eff) * ratio_src * deltim, &
+                  material_aquifer_actual_water(aquifer_water_pre_qcharge, aquifer_ref_water), &
+                  material_aquifer_actual_mass(mt_wa(imt, ipatch), aquifer_ref_mass))
+            ELSEIF (aquifer_water_pre_qcharge > mt_water_min_for_ratio) THEN
+               ratio_src = max(mt_wa(imt, ipatch), 0._r8) / aquifer_water_pre_qcharge
+               mt_flux = min(max(abs(qcharge_eff) * ratio_src * deltim, 0._r8), &
+                  max(mt_wa(imt, ipatch), 0._r8))
             ELSE
-               ratio_src = source_fallback_ratio
+               mt_flux = 0._r8
             ENDIF
-            mt_flux = aquifer_export_material(abs(qcharge_eff) * deltim, abs(qcharge_eff) * ratio_src * deltim, &
-               material_aquifer_actual_water(aquifer_water_pre_qcharge, aquifer_ref_water), &
-               material_aquifer_actual_mass(mt_wa(imt, ipatch), aquifer_ref_mass))
             mt_wa(imt, ipatch) = mt_wa(imt, ipatch) - mt_flux
                j = nl_soil
                mt_wliq_soisno(imt, j, ipatch) = mt_wliq_soisno(imt, j, ipatch) + mt_flux

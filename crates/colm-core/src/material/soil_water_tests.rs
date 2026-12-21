@@ -1127,3 +1127,65 @@ fn nonvolatile_solute_leaves_exhausted_ice_carrier_in_standard_soil() {
     assert_eq!(state.step[0].numerical_residual_step, 0.0);
     assert_closed(&before, &state, 0, false);
 }
+
+#[test]
+fn nonvolatile_solute_in_negative_aquifer_never_diverges_on_baseflow_or_upflow() {
+    let set = MaterialSet {
+        materials: vec![descriptor("CDR_CA", MaterialFamily::Solute)],
+    };
+    let ratios = [0.0];
+    let mut scen = Scenario::bare_soil();
+    scen.qlayer = [0.0; SOIL_LAYERS + 1];
+    scen.etroot_actual = [0.0; SOIL_LAYERS];
+    scen.etroot_aquifer = 0.0;
+    scen.qinfl = 0.0;
+    scen.qseva = 0.0;
+    scen.qsdew = 0.0;
+    scen.qsubl = 0.0;
+    scen.qfros = 0.0;
+    scen.pg_rain = 0.0;
+    scen.irrig = 0.0;
+    scen.rsur = 0.0;
+    scen.rsub = 0.05 / DT;
+    scen.wa_bef = -0.58;
+    scen.wa = -0.68; // baseflow (0.05) + upward qcharge (0.05) drain negative aquifer further
+    scen.wdsrf_bef = 0.0;
+    scen.wdsrf = 0.0;
+    scen.wliq = scen.wliq_bef;
+    scen.wice = scen.wice_bef;
+
+    let mut state = scen.state(&set, &ratios);
+    state.aquifer_ref_water = 0.0;
+    state.pools[0].wliq_soisno.fill(0.0);
+    state.pools[0].wa = 0.01;
+    let initial_total = pool_total(&state.pools[0]);
+    let mut cumulative_rnof = 0.0;
+
+    let rsub_layer = [0.0; SOIL_LAYERS];
+    for _ in 0..50 {
+        state.step[0].rnof_step = 0.0;
+        let mut input = scen.input(&ratios);
+        input.rsub_source_layer = Some(&rsub_layer);
+        input.rsub_source_surface = Some(0.0);
+        input.rsub_source_aquifer = Some(0.05);
+        material_soil_water(
+            &set,
+            &mut state,
+            MaterialPhysics::default(),
+            &no_diffusion(),
+            &input,
+        )
+        .unwrap();
+        let p = &state.pools[0];
+        let rnof = state.step[0].rnof_step;
+        assert!(p.wa.is_finite() && p.wa >= 0.0, "wa={}", p.wa);
+        assert!(rnof.is_finite() && rnof >= 0.0, "rnof={rnof}");
+        cumulative_rnof += rnof;
+    }
+
+    let final_total = pool_total(&state.pools[0]) + cumulative_rnof;
+    assert!(
+        (final_total - initial_total).abs() < 1.0e-12,
+        "mass drift: initial={initial_total}, final={final_total}"
+    );
+}

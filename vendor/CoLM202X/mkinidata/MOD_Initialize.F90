@@ -1414,12 +1414,10 @@ ENDIF
 ! ..............................................................................
 ! 2.5 initialize time-varying variables, as subgrid vectors of length [numpatch]
 ! ..............................................................................
-      ! ------------------------------------------
-      ! PLEASE
-      ! PLEASE UPDATE
-      ! PLEASE UPDATE when have the observed lake status
-      IF (p_is_worker) THEN
+      ! Workers without patches leave the time-variable arrays unallocated.
+      IF (allocated(t_lake)) THEN
 
+         ! Use default temperatures until observed lake status is available.
          t_lake      (:,:) = 285.
          lake_icefrac(:,:) = 0.
          savedtke1   (:)   = tkwat
@@ -1430,11 +1428,6 @@ ENDIF
             ENDIF
          ENDDO
 #endif
-      ENDIF
-      ! ------------------------------------------
-
-      IF (p_is_worker) THEN
-
          !TODO: can be removed as CLMDRIVER.F90 yuan@
          allocate ( z_soisno (maxsnl+1:nl_soil,numpatch) ); z_soisno (:,:) = spval
          allocate ( dz_soisno(maxsnl+1:nl_soil,numpatch) ); dz_soisno(:,:) = spval
