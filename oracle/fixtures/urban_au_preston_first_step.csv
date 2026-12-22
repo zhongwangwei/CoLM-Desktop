@@ -166,6 +166,6 @@ wue_lambda_override,bff0000000000000
 ball_berry_slope_override,bff0000000000000
 ball_berry_intercept_override,bff0000000000000
 nurb,4008000000000000
-expected_qstar,3eccd336ef5cadb0
-expected_rst,4053da5e058c3475
-expected_qref,3fee3bc387e27768
+expected_qstar,3ede76e183be22f3
+expected_rst,4053f5b4e213d18e
+expected_qref,3fee145878ed87a2

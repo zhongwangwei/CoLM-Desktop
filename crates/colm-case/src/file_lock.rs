@@ -186,24 +186,26 @@ fn flock_file(
         fn flock(fd: std::ffi::c_int, operation: std::ffi::c_int) -> std::ffi::c_int;
     }
     let began = std::time::Instant::now();
+    let mut backoff = std::time::Duration::from_millis(1);
+    let non_blocking = timeout.is_some() || cfg!(target_os = "macos");
     let op = match mode {
         LockMode::Exclusive => 2,
         LockMode::Shared => 1,
     };
     loop {
-        if unsafe {
-            flock(
-                file.as_raw_fd(),
-                if timeout.is_some() { op | 4 } else { op },
-            )
-        } == 0
-        {
+        if unsafe { flock(file.as_raw_fd(), if non_blocking { op | 4 } else { op }) } == 0 {
             return Ok(());
         }
         let error = std::io::Error::last_os_error();
         match (error.kind(), timeout) {
             (std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted, Some(timeout)) => {
-                wait_for_retry(began, timeout)?
+                wait_for_retry(began, timeout, &mut backoff)?
+            }
+            (std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted, None)
+                if cfg!(target_os = "macos") =>
+            {
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(std::time::Duration::from_millis(25));
             }
             (std::io::ErrorKind::Interrupted, None) => {}
             _ => return Err(error).context("cannot lock file"),
@@ -237,6 +239,7 @@ fn acquire(
     {
         use std::os::windows::io::AsRawHandle;
         let began = std::time::Instant::now();
+        let mut backoff = std::time::Duration::from_millis(1);
         #[repr(C)]
         struct Overlapped {
             internal: usize,
@@ -287,7 +290,7 @@ fn acquire(
             }
             let error = std::io::Error::last_os_error();
             match (error.raw_os_error(), timeout) {
-                (Some(33), Some(timeout)) => wait_for_retry(began, timeout)?,
+                (Some(33), Some(timeout)) => wait_for_retry(began, timeout, &mut backoff)?,
                 _ => return Err(error).context("cannot lock file"),
             }
         }
@@ -297,7 +300,11 @@ fn acquire(
     Ok(file)
 }
 
-fn wait_for_retry(began: std::time::Instant, timeout: std::time::Duration) -> Result<()> {
+fn wait_for_retry(
+    began: std::time::Instant,
+    timeout: std::time::Duration,
+    backoff: &mut std::time::Duration,
+) -> Result<()> {
     let remaining = timeout.saturating_sub(began.elapsed());
     if remaining.is_zero() {
         return Err(std::io::Error::new(
@@ -306,7 +313,8 @@ fn wait_for_retry(began: std::time::Instant, timeout: std::time::Duration) -> Re
         )
         .into());
     }
-    std::thread::sleep(remaining.min(std::time::Duration::from_millis(25)));
+    std::thread::sleep(remaining.min(*backoff));
+    *backoff = (*backoff * 2).min(std::time::Duration::from_millis(25));
     Ok(())
 }
 
