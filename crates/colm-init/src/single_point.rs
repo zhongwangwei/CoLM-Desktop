@@ -249,6 +249,7 @@ pub struct SinglePointColdStartRun {
     pub snow_initial_state: Option<PathBuf>,
     pub water_table_initial_state: Option<PathBuf>,
     pub variably_saturated_flow: bool,
+    pub supercool_water: bool,
     pub snow_cover_exponent: f64,
     pub vegetation_snow: bool,
     pub snicar: Option<crate::SnicarInitialization>,
@@ -490,6 +491,8 @@ pub fn single_point_cold_start_run_from_namelist_with_subgrid(
             "DEF_USE_Campbell_SOIL_MODEL",
             false,
         )?,
+        supercool_water: optional_bool_or(&document, "DEF_USE_SUPERCOOL_WATER", true)?
+            && !urban_run,
         snow_cover_exponent: optional_f64_or(&document, "DEF_TUNING_SNOW_COVER_EXPONENT", 1.0)?,
         vegetation_snow: optional_bool_or(&document, "DEF_VEG_SNOW", true)?,
         snicar,
@@ -3162,6 +3165,7 @@ fn initial_soil_state(
         soil_thickness_m: thickness_m,
         soil_interface_depth_m: interface_m,
         variably_saturated_flow: run.variably_saturated_flow,
+        supercool_water: run.supercool_water,
         profile: profile.as_ref().map(|profile| InitialSoilProfile {
             depth_m: &profile.depth_m,
             temperature_k: &profile.temperature_k,

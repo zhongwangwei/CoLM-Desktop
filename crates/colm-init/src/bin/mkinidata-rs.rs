@@ -555,6 +555,7 @@ struct SpatialNamelistRun {
     plant_hydraulics: bool,
     ozone_stress: bool,
     variably_saturated_flow: bool,
+    supercool_water: bool,
     vegetation_snow: bool,
     snow_cover_exponent: f64,
     observations: SpatialObservedInitializationPaths,
@@ -969,6 +970,7 @@ fn write_spatial_urban_namelist_block(
     time.plant_hydraulics = run.plant_hydraulics;
     time.ozone_stress = run.ozone_stress;
     time.variably_saturated_flow = run.variably_saturated_flow;
+    time.supercool_water = run.supercool_water;
     time.vegetation_snow = run.vegetation_snow;
     time.snow_cover_exponent = run.snow_cover_exponent;
     time.snicar = run.snicar.as_ref();
@@ -1060,6 +1062,7 @@ fn write_spatial_lct_namelist_block(
     time.plant_hydraulics = run.plant_hydraulics;
     time.ozone_stress = run.ozone_stress;
     time.variably_saturated_flow = run.variably_saturated_flow;
+    time.supercool_water = run.supercool_water;
     time.vegetation_snow = run.vegetation_snow;
     time.snow_cover_exponent = run.snow_cover_exponent;
     time.snicar = run.snicar.as_ref();
@@ -1116,6 +1119,7 @@ fn write_spatial_pft_namelist_block(
     time.plant_hydraulics = run.plant_hydraulics;
     time.ozone_stress = run.ozone_stress;
     time.variably_saturated_flow = run.variably_saturated_flow;
+    time.supercool_water = run.supercool_water;
     time.vegetation_snow = run.vegetation_snow;
     time.snow_cover_exponent = run.snow_cover_exponent;
     time.snicar = run.snicar.as_ref();
@@ -1313,6 +1317,8 @@ fn spatial_namelist_run_with_subgrid(
             && !urban_enabled,
         ozone_stress: namelist_bool(&document, "DEF_USE_OZONESTRESS", false)? && !urban_enabled,
         variably_saturated_flow,
+        supercool_water: namelist_bool(&document, "DEF_USE_SUPERCOOL_WATER", true)?
+            && !urban_enabled,
         vegetation_snow: namelist_bool(&document, "DEF_VEG_SNOW", true)?,
         snow_cover_exponent: namelist_f64(&document, "DEF_TUNING_SNOW_COVER_EXPONENT", 1.0)?,
         observations: SpatialObservedInitializationPaths::from_document(&document)?,

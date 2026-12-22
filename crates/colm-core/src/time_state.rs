@@ -75,6 +75,7 @@ pub struct ColdStartSoilInput<'a> {
     pub soil_thickness_m: &'a [f64],
     pub soil_interface_depth_m: &'a [f64],
     pub variably_saturated_flow: bool,
+    pub supercool_water: bool,
     pub profile: Option<InitialSoilProfile<'a>>,
     pub water_table_m: Option<f64>,
 }
@@ -111,6 +112,7 @@ pub fn resolve_cold_start_soil(input: ColdStartSoilInput<'_>) -> Result<ColdSoil
                 input.soil_interface_depth_m,
                 profile.water_table_m,
                 input.variably_saturated_flow,
+                input.supercool_water,
             );
         }
         let reference_temperature_k = if input.patch_type == 3 { 250.0 } else { 280.0 };
@@ -128,6 +130,7 @@ pub fn resolve_cold_start_soil(input: ColdStartSoilInput<'_>) -> Result<ColdSoil
             input.soil_interface_depth_m,
             0.0,
             input.variably_saturated_flow,
+            input.supercool_water,
         );
     }
 
@@ -387,7 +390,11 @@ pub fn initialize_profile_soil(
     soil_interface_m: &[f64],
     mut water_table_m: f64,
     variably_saturated_flow: bool,
+    supercool_water: bool,
 ) -> Result<ColdSoilState> {
+    const TFRZ: f64 = crate::FREEZING_K;
+    const HFUS: f64 = crate::LATENT_HEAT_FUSION_J_KG;
+    const GRAV: f64 = 9.80616;
     let layers = porosity.len();
     ensure!(
         layers > 0
@@ -433,16 +440,36 @@ pub fn initialize_profile_soil(
                     .contract(porosity[layer], (water_table_m - top) * wet)
                     / (bottom - top);
             }
-            if temperature >= 273.16 {
+            if temperature >= TFRZ {
                 liquid_water_kg_m2[layer] = wet * soil_thickness_m[layer] * 1000.0;
+            } else if supercool_water && porosity[layer] > 0.0 {
+                let psi = HFUS * (temperature - TFRZ) / (GRAV * temperature) * 1000.0;
+                let psi_ref = match hydraulic[layer] {
+                    SoilHydraulicModel::Campbell { .. } => psi_s_mm[layer],
+                    _ => -10.0,
+                };
+                let vliq = soil_vliq_from_psi(psi, porosity[layer], 0.0, psi_ref, hydraulic[layer])
+                    .clamp(0.0, wet);
+                liquid_water_kg_m2[layer] = vliq * soil_thickness_m[layer] * 1000.0;
+                ice_water_kg_m2[layer] = (wet - vliq) * soil_thickness_m[layer] * 917.0;
             } else {
                 ice_water_kg_m2[layer] = wet * soil_thickness_m[layer] * 917.0;
             }
         } else if patch_type == 3 {
             ice_water_kg_m2[layer] = soil_thickness_m[layer] * 917.0;
         } else if patch_type == 2 || patch_type == 4 {
-            if temperature >= 273.16 {
+            if temperature >= TFRZ {
                 liquid_water_kg_m2[layer] = porosity[layer] * soil_thickness_m[layer] * 1000.0;
+            } else if patch_type == 2 && supercool_water && porosity[layer] > 0.0 {
+                let psi = HFUS * (temperature - TFRZ) / (GRAV * temperature) * 1000.0;
+                let psi_ref = match hydraulic[layer] {
+                    SoilHydraulicModel::Campbell { .. } => psi_s_mm[layer],
+                    _ => -10.0,
+                };
+                let vliq = soil_vliq_from_psi(psi, porosity[layer], 0.0, psi_ref, hydraulic[layer])
+                    .clamp(0.0, porosity[layer]);
+                liquid_water_kg_m2[layer] = vliq * soil_thickness_m[layer] * 1000.0;
+                ice_water_kg_m2[layer] = (porosity[layer] - vliq) * soil_thickness_m[layer] * 917.0;
             } else {
                 ice_water_kg_m2[layer] = porosity[layer] * soil_thickness_m[layer] * 917.0;
             }

@@ -52,10 +52,10 @@ fn monin_obukhov_matches_current_fortran_in_unstable_and_stable_air() {
         ..unstable()
     })
     .unwrap();
-    close(stable.friction_velocity_m_s, 0.22225980652046481);
-    close(stable.momentum, 7.198_782_474_656_201);
-    close(stable.heat, 9.336_874_696_163_294);
-    close(stable.moisture, 9.162_766_724_009_574);
+    close(stable.friction_velocity_m_s, 2.244_625_310_932_921e-1);
+    close(stable.momentum, 7.128_138_456_814_43);
+    close(stable.heat, 9.287_860_097_796_864);
+    close(stable.moisture, 9.120_386_561_930_951);
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn canopy_and_initialization_match_current_fortran() {
     })
     .unwrap();
     close(initial.stability_adjusted_wind_m_s, 3.0);
-    close(initial.obukhov_length_m, 15.0);
+    close(initial.obukhov_length_m, 6.0);
 }
 
 #[test]
@@ -196,4 +196,23 @@ fn moninobukini_rib_keeps_the_kernels_association() {
         0xC051_207D_9850_05C8,
         "obu no longer matches moninobukini"
     );
+}
+
+#[test]
+fn beljaars_holtslag_stable_functions_and_zeta_max_five() {
+    for z in [0.5_f64, 2.0, 5.0] {
+        let pm = psi_m_stable(z);
+        let ph = psi_h_stable(z);
+        let fh = phi_h_stable(z);
+        assert!(pm < 0.0 && ph < 0.0 && fh > 1.0, "z={z}: {pm}, {ph}, {fh}");
+        // Verify phi_h_stable matches z * d(ln(z) - psi_h_stable)/dz = 1 - z * psi_h_stable'(z)
+        let h = 1.0e-6;
+        let num_fh = 1.0 - z * (psi_h_stable(z + h) - psi_h_stable(z - h)) / (2.0 * h);
+        assert!((fh - num_fh).abs() < 1.0e-6, "z={z}: fh={fh}, num={num_fh}");
+    }
+    assert_eq!(psi_m_stable(0.0), 0.0);
+    assert_eq!(psi_h_stable(0.0), 0.0);
+    assert_eq!(phi_h_stable(0.0), 1.0);
+    assert!(psi_m_stable(5.0) < psi_m_stable(2.0));
+    assert!(psi_h_stable(5.0) < psi_h_stable(2.0));
 }

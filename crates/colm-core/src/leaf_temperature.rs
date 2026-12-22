@@ -1046,7 +1046,7 @@ pub fn leaf_temperature(
         let mut zeta = reference_height * VON_KARMAN * GRAVITY_M_S2 * virtual_temperature_scale
             / (surface.friction_velocity_m_s.powi(2) * input.virtual_potential_temperature_k);
         zeta = if zeta >= 0.0 {
-            zeta.clamp(1.0e-6, 2.0)
+            zeta.clamp(1.0e-6, 5.0)
         } else {
             zeta.clamp(-100.0, -1.0e-6)
         };

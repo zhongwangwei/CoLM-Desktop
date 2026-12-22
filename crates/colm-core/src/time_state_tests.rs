@@ -146,6 +146,7 @@ fn shared_cold_start_soil_keeps_profile_water_table_and_default_precedence() {
         soil_thickness_m: &[0.5, 0.5],
         soil_interface_depth_m: &[0.5, 1.0],
         variably_saturated_flow,
+        supercool_water: false,
         profile,
         water_table_m,
     };
@@ -201,12 +202,83 @@ fn profile_soil_matches_wetness_water_table_and_freezing_branches() {
         &[0.5, 1.0],
         0.6,
         true,
+        false,
     )
     .unwrap();
     assert_eq!(state.temperature_k, vec![277.5, 272.5]);
     assert_close(&state.liquid_water_kg_m2, &[62.5, 0.0]);
     assert_close(&state.ice_water_kg_m2, &[0.0, 126.0875]);
     assert_eq!(state.water_table_depth_m, 0.6);
+}
+
+#[test]
+fn profile_soil_initializes_supercooled_water_for_soil_and_wetland_not_lake() {
+    let model = [SoilHydraulicModel::VanGenuchten {
+        alpha_vgm: 0.01,
+        n_vgm: 1.5,
+        l_vgm: 0.5,
+        sc_vgm: 0.99,
+        fc_vgm: 1.0,
+    }];
+    let soil = initialize_profile_soil(
+        0,
+        &[0.0, 1.0],
+        &[270.0, 270.0],
+        &[0.3, 0.3],
+        &[0.4],
+        &[0.08],
+        &[-100.0],
+        &model,
+        &[0.5],
+        &[1.0],
+        &[1.0],
+        2.0,
+        true,
+        true,
+    )
+    .unwrap();
+    assert!(soil.liquid_water_kg_m2[0] > 0.0 && soil.liquid_water_kg_m2[0] < 300.0);
+    assert!(soil.ice_water_kg_m2[0] > 0.0);
+
+    let wetland = initialize_profile_soil(
+        2,
+        &[0.0, 1.0],
+        &[270.0, 270.0],
+        &[0.3, 0.3],
+        &[0.4],
+        &[0.08],
+        &[-100.0],
+        &model,
+        &[0.5],
+        &[1.0],
+        &[1.0],
+        0.0,
+        true,
+        true,
+    )
+    .unwrap();
+    assert!(wetland.liquid_water_kg_m2[0] > 0.0 && wetland.liquid_water_kg_m2[0] < 400.0);
+    assert!(wetland.ice_water_kg_m2[0] > 0.0);
+
+    let lake = initialize_profile_soil(
+        4,
+        &[0.0, 1.0],
+        &[270.0, 270.0],
+        &[0.3, 0.3],
+        &[0.4],
+        &[0.08],
+        &[-100.0],
+        &model,
+        &[0.5],
+        &[1.0],
+        &[1.0],
+        0.0,
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(lake.liquid_water_kg_m2[0], 0.0);
+    assert_close(&lake.ice_water_kg_m2, &[0.4 * 917.0]);
 }
 
 fn assert_close(got: &[f64], want: &[f64]) {

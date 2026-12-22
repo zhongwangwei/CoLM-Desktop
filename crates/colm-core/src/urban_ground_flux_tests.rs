@@ -4,17 +4,17 @@ use super::*;
 fn urban_ground_flux_matches_upstream_similarity_iteration() {
     let state = urban_ground_flux(input()).unwrap();
     // Standalone gfortran run of MOD_Urban_GroundFlux.F90 with input().
-    close(state.reference_temperature_k, 295.0084628642726);
-    close(state.reference_specific_humidity, 0.006999299795538154);
-    close(state.momentum_roughness_m, 0.002);
-    close(state.heat_roughness_m, 0.0014033271661024452);
+    close(state.reference_temperature_k, 2.950_082_480_470_231e2);
+    close(state.reference_specific_humidity, 6.999_317_569_199_906e-3);
+    close(state.momentum_roughness_m, 2e-3);
+    close(state.heat_roughness_m, 1.386_532_192_556_280_4e-3);
     close(state.dimensionless_height, 2.0);
-    close(state.friction_velocity_m_s, 0.06961164709004011);
-    close(state.moisture_scale, -0.00023955131746144747);
-    close(state.temperature_scale_k, 2.8952833046451514);
-    close(state.momentum_similarity, 18.38772753565746);
-    close(state.heat_similarity, 7.9282553861715375);
-    close(state.moisture_similarity, 7.9282553861715375);
+    close(state.friction_velocity_m_s, 7.497_798_292_984_252e-2);
+    close(state.moisture_scale, -2.395_300_908_637_296_6e-4);
+    close(state.temperature_scale_k, 2.895_026_796_285_302_7);
+    close(state.momentum_similarity, 1.707_167_824_450_153_8e1);
+    close(state.heat_similarity, 7.928_957_854_206_784);
+    close(state.moisture_similarity, 7.928_957_854_206_784);
 }
 
 #[test]

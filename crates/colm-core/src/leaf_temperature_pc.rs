@@ -1220,7 +1220,7 @@ pub(crate) fn leaf_temperature_pc(
         let thvstar = one_plus_061_qm.contract(tstar, th061 * qstar);
         zeta = zldis * VON_KARMAN * GRAVITY_M_S2 * thvstar / (thv * (ustar * ustar));
         zeta = if zeta >= 0.0 {
-            zeta.clamp(1.0e-6, 2.0)
+            zeta.clamp(1.0e-6, 5.0)
         } else {
             zeta.clamp(-100.0, -1.0e-6)
         };

@@ -4,8 +4,6 @@ use crate::LibmPow;
 use anyhow::{ensure, Result};
 use colm_numeric::Contract;
 
-use crate::FREEZING_K;
-
 use crate::f77;
 
 /// CoLM runtime selector DEF_THERMAL_CONDUCTIVITY_SCHEME.
@@ -91,38 +89,81 @@ pub fn soil_thermal_properties(
     })
 }
 
+fn blend_ksat(ksat_u: f64, ksat_f: f64, f_ice: f64) -> f64 {
+    if f_ice <= 0.0 {
+        ksat_u
+    } else if f_ice >= 1.0 {
+        ksat_f
+    } else if ksat_u > 0.0 && ksat_f > 0.0 {
+        ksat_u * (ksat_f / ksat_u).lpow(f_ice)
+    } else {
+        (1.0 - f_ice) * ksat_u + f_ice * ksat_f
+    }
+}
+
 fn conductivity_for_saturated_soil(
     input: SoilThermalInput,
     saturation: f64,
     scheme: ThermalConductivityScheme,
 ) -> f64 {
-    let unfrozen = input.temperature_k > FREEZING_K;
+    let total_water = input.liquid_volume_fraction + input.ice_volume_fraction;
+    let f_ice = if total_water > 1.0e-10 {
+        (input.ice_volume_fraction / total_water).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let ksat_u = input.saturated_unfrozen_conductivity_w_m_k;
+    let ksat_f = input.saturated_frozen_conductivity_w_m_k;
     match scheme {
         ThermalConductivityScheme::Oleson
         | ThermalConductivityScheme::Johansen
         | ThermalConductivityScheme::CoteKonrad
         | ThermalConductivityScheme::BallandArp
         | ThermalConductivityScheme::Lu => {
-            let kersten = kersten_number(input, saturation, scheme, unfrozen).clamp(0.0, 1.0);
-            let saturated = if unfrozen {
-                input.saturated_unfrozen_conductivity_w_m_k
+            let ke_u = kersten_number(input, saturation, scheme, true).clamp(0.0, 1.0);
+            let ke_f = kersten_number(input, saturation, scheme, false).clamp(0.0, 1.0);
+            let (kersten, saturated) = if f_ice <= 0.0 {
+                (ke_u, ksat_u)
+            } else if f_ice >= 1.0 {
+                (ke_f, ksat_f)
             } else {
-                input.saturated_frozen_conductivity_w_m_k
+                (
+                    (1.0 - f_ice) * ke_u + f_ice * ke_f,
+                    blend_ksat(ksat_u, ksat_f, f_ice),
+                )
             };
-            // `thk = (ksat_u-kdry)*ke + kdry`（`MOD_SoilThermalParameters.F90:407-411`）：
-            // 乘积被吸收（GIMPLE 的 `FMA(ksat-kdry, ke, kdry)`）。这条在**两个**
-            // 方案分支里各出现一次（1–5 一组、6–8 那组），两处都要。
+            // `thk = (ksat-kdry)*ke + kdry`（`MOD_SoilThermalParameters.F90`）：
+            // 乘积被吸收（GIMPLE 的 `FMA(ksat-kdry, ke, kdry)`）。
             (saturated - input.dry_conductivity_w_m_k)
                 .contract(kersten, input.dry_conductivity_w_m_k)
         }
-        ThermalConductivityScheme::TarnawskiLeong => tarnawski_leong(input, saturation, unfrozen),
-        ThermalConductivityScheme::DeVries => de_vries(input, saturation, unfrozen),
+        ThermalConductivityScheme::TarnawskiLeong => {
+            let thk_u = tarnawski_leong(input, saturation, true);
+            let thk_f = tarnawski_leong(input, saturation, false);
+            if f_ice <= 0.0 {
+                thk_u
+            } else if f_ice >= 1.0 {
+                thk_f
+            } else {
+                (1.0 - f_ice) * thk_u + f_ice * thk_f
+            }
+        }
+        ThermalConductivityScheme::DeVries => {
+            let thk_u = de_vries(input, saturation, true);
+            let thk_f = de_vries(input, saturation, false);
+            if f_ice <= 0.0 {
+                thk_u
+            } else if f_ice >= 1.0 {
+                thk_f
+            } else {
+                (1.0 - f_ice) * thk_u + f_ice * thk_f
+            }
+        }
         ThermalConductivityScheme::YanHe => {
             // `beta = -0.303*ksat_u - 0.201*wf_sand + 1.532`：GIMPLE 是
             // `FNMS(ksat_u, 0.303, 0.201*wf_sand)` —— 第一个乘积被吸收，
             // 第二个是**先舍入**的普通乘积（它被提成公共量）。1.532 最后加。
-            let beta = (-input.saturated_unfrozen_conductivity_w_m_k)
-                .contract(f77(0.303), -(f77(0.201) * input.sand_mass_fraction))
+            let beta = (-ksat_u).contract(f77(0.303), -(f77(0.201) * input.sand_mass_fraction))
                 + f77(1.532);
             let kersten = if input.liquid_volume_fraction > f77(0.01) {
                 (1.0 + (input.pore_volume_fraction / beta).lpow(-beta))
@@ -131,14 +172,7 @@ fn conductivity_for_saturated_soil(
                 0.0
             }
             .clamp(0.0, 1.0);
-            let saturated = if unfrozen {
-                input.saturated_unfrozen_conductivity_w_m_k
-            } else {
-                input.saturated_frozen_conductivity_w_m_k
-            };
-            // `thk = (ksat_u-kdry)*ke + kdry`（`MOD_SoilThermalParameters.F90:407-411`）：
-            // 乘积被吸收（GIMPLE 的 `FMA(ksat-kdry, ke, kdry)`）。这条在**两个**
-            // 方案分支里各出现一次（1–5 一组、6–8 那组），两处都要。
+            let saturated = blend_ksat(ksat_u, ksat_f, f_ice);
             (saturated - input.dry_conductivity_w_m_k)
                 .contract(kersten, input.dry_conductivity_w_m_k)
         }

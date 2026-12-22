@@ -1740,6 +1740,7 @@ fn crop_common_restart_keeps_each_cft_on_its_own_patch_axis() {
         snow_initial_state: None,
         water_table_initial_state: None,
         variably_saturated_flow: true,
+        supercool_water: true,
         snow_cover_exponent: 1.0,
         vegetation_snow: true,
         snicar: None,

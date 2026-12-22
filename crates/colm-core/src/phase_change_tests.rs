@@ -136,6 +136,59 @@ fn supercool_soil_water_stays_liquid_below_the_cooled_limit() {
 }
 
 #[test]
+fn supercool_limit_uses_zero_residual_water_for_van_genuchten() {
+    let model = [SoilHydraulicModel::VanGenuchten {
+        alpha_vgm: 0.01,
+        n_vgm: 1.5,
+        l_vgm: 0.5,
+        sc_vgm: 0.99,
+        fc_vgm: 1.0,
+    }];
+    let temp = [FREEZING_K - 20.0];
+    let fact = [0.1];
+    let residual = [0.0];
+    let prev = [FREEZING_K - 20.0];
+    let liq = [10.0];
+    let ice = [0.0];
+    let state = phase_change(PhaseChangeInput {
+        patch_type: 0,
+        is_dry_lake: false,
+        time_step_seconds: 1800.0,
+        fact_seconds_per_j_m2_k: &fact,
+        residual_heat_flux_w_m2: &residual,
+        snow_layer_absorption_w_m2: None,
+        surface_heat_flux_w_m2: 0.0,
+        soil_heat_flux_w_m2: 0.0,
+        snow_heat_flux_w_m2: 0.0,
+        snow_cover_fraction: 0.0,
+        surface_heat_flux_temperature_derivative_w_m2_k: 0.0,
+        previous_temperature_k: &prev,
+        temperature_k: &temp,
+        liquid_water_kg_m2: &liq,
+        ice_water_kg_m2: &ice,
+        snow_water_equivalent_kg_m2: 0.0,
+        snow_depth_m: 0.0,
+        snow_layers: 0,
+        split_soil_snow: false,
+        supercool_water: true,
+        soil_layer_thickness_m: &[0.1],
+        soil_porosity: &[0.4],
+        soil_residual_water: &[0.10],
+        soil_suction_mm: &[-10.0],
+        soil_hydraulic_model: &model,
+    })
+    .unwrap();
+    // With soil_residual_water = 0.10 and dz = 0.1 m, old code pinned supercool >= 10.0 kg/m2.
+    // With vl_r = 0.0, frozen soil at -20 K freezes most of the 10 kg/m2 water.
+    assert!(
+        state.liquid_water_kg_m2[0] < 9.5 && state.ice_water_kg_m2[0] > 0.5,
+        "expected supercooled limit below theta_r, got liq={} ice={}",
+        state.liquid_water_kg_m2[0],
+        state.ice_water_kg_m2[0]
+    );
+}
+
+#[test]
 fn snicar_absorption_melts_an_internal_snow_layer() {
     let fact = [0.1, 0.1, 0.1];
     let residual = [0.0, 0.0, 0.0];

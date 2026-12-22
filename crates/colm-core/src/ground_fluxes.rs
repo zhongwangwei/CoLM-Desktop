@@ -157,7 +157,7 @@ pub fn ground_fluxes(input: GroundFluxInput) -> Result<GroundFluxState> {
         dimensionless_height = reference_height * VON_KARMAN * GRAVITY_M_S2 * virtual_scale
             / (current.friction_velocity_m_s.powi(2) * input.virtual_potential_temperature_k);
         if dimensionless_height >= 0.0 {
-            dimensionless_height = dimensionless_height.clamp(f77(1.0e-6), 2.0);
+            dimensionless_height = dimensionless_height.clamp(1.0e-6, 5.0);
             adjusted_wind = input.reference_wind_m_s.max(0.1);
         } else {
             dimensionless_height = dimensionless_height.clamp(-100.0, f77(-1.0e-6));

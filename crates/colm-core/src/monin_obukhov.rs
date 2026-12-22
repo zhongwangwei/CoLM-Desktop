@@ -320,7 +320,7 @@ pub fn initialize_monin_obukhov(
         // 分母是 `FNMA(min(rib,0.19), 5, 1)`。
         (richardson * (input.reference_height_m / input.momentum_roughness_m).ln()
             / (-5.0_f64).contract(richardson.min(f77(0.19)), 1.0))
-        .clamp(f77(1.0e-6), 2.0)
+        .clamp(1.0e-6, 5.0)
     } else {
         (richardson * (input.reference_height_m / input.momentum_roughness_m).ln())
             .clamp(-100.0, -f77(1.0e-6))
@@ -390,13 +390,10 @@ impl MomentumScheme {
                 } else if zeta < 0.0 {
                     (distance_m / roughness_m).ln() - psi(1, zeta)
                         + psi(1, roughness_m / obukhov_length_m)
-                } else if zeta <= 1.0 {
-                    (5.0_f64.contract(zeta, (distance_m / roughness_m).ln()))
-                        - 5.0 * roughness_m / obukhov_length_m
                 } else {
-                    (obukhov_length_m / roughness_m).ln() + 5.0
-                        - 5.0 * roughness_m / obukhov_length_m
-                        + (5.0_f64.contract(zeta.ln(), zeta) - 1.0)
+                    ((distance_m / roughness_m).ln() - psi_m_stable(zeta)
+                        + psi_m_stable(roughness_m / obukhov_length_m))
+                    .max(1.0e-6)
                 }
             }
         }
@@ -415,12 +412,10 @@ fn momentum_integral(distance_m: f64, roughness_m: f64, obukhov_length_m: f64) -
         f77(1.14).contract(delta, log_chain)
     } else if zeta < 0.0 {
         (distance_m / roughness_m).ln() - psi(1, zeta) + psi(1, roughness_m / obukhov_length_m)
-    } else if zeta <= 1.0 {
-        (5.0_f64.contract(zeta, (distance_m / roughness_m).ln()))
-            - 5.0 * roughness_m / obukhov_length_m
     } else {
-        (obukhov_length_m / roughness_m).ln() + 5.0 - 5.0 * roughness_m / obukhov_length_m
-            + (5.0_f64.contract(zeta.ln(), zeta) - 1.0)
+        ((distance_m / roughness_m).ln() - psi_m_stable(zeta)
+            + psi_m_stable(roughness_m / obukhov_length_m))
+        .max(1.0e-6)
     }
 }
 
@@ -434,12 +429,10 @@ fn heat_integral(distance_m: f64, roughness_m: f64, obukhov_length_m: f64) -> f6
         f77(0.8).contract(delta, log_chain)
     } else if zeta < 0.0 {
         (distance_m / roughness_m).ln() - psi(2, zeta) + psi(2, roughness_m / obukhov_length_m)
-    } else if zeta <= 1.0 {
-        (5.0_f64.contract(zeta, (distance_m / roughness_m).ln()))
-            - 5.0 * roughness_m / obukhov_length_m
     } else {
-        (obukhov_length_m / roughness_m).ln() + 5.0 - 5.0 * roughness_m / obukhov_length_m
-            + (5.0_f64.contract(zeta.ln(), zeta) - 1.0)
+        ((distance_m / roughness_m).ln() - psi_h_stable(zeta)
+            + psi_h_stable(roughness_m / obukhov_length_m))
+        .max(1.0e-6)
     }
 }
 
@@ -466,11 +459,44 @@ fn heat_similarity(zeta: f64) -> f64 {
         UNSTABLE_HEAT_COEFFICIENT * (-zeta).lpow(-f77(0.333))
     } else if zeta < 0.0 {
         (-f77(16.0)).contract(zeta, 1.0).lpow(-0.5)
-    } else if zeta <= 1.0 {
-        5.0_f64.contract(zeta, 1.0)
     } else {
-        5.0 + zeta
+        phi_h_stable(zeta)
     }
+}
+
+/// Beljaars & Holtslag (1991) integrated momentum stability function (zeta >= 0).
+fn psi_m_stable(zeta: f64) -> f64 {
+    const A: f64 = 1.0;
+    const B: f64 = 2.0 / 3.0;
+    const C: f64 = 5.0;
+    const D: f64 = 0.35;
+    let z = zeta.max(0.0);
+    -(A * z + B * (z - C / D) * (-(D * z).min(50.0)).exp() + B * C / D)
+}
+
+/// Beljaars & Holtslag (1991) integrated heat/moisture stability function (zeta >= 0).
+fn psi_h_stable(zeta: f64) -> f64 {
+    const A: f64 = 1.0;
+    const B: f64 = 2.0 / 3.0;
+    const C: f64 = 5.0;
+    const D: f64 = 0.35;
+    let z = zeta.max(0.0);
+    -((1.0 + (2.0 / 3.0) * A * z).lpow(1.5)
+        + B * (z - C / D) * (-(D * z).min(50.0)).exp()
+        + B * C / D
+        - 1.0)
+}
+
+/// Beljaars & Holtslag (1991) differential heat stability function (zeta >= 0).
+fn phi_h_stable(zeta: f64) -> f64 {
+    const A: f64 = 1.0;
+    const B: f64 = 2.0 / 3.0;
+    const C: f64 = 5.0;
+    const D: f64 = 0.35;
+    let z = zeta.max(0.0);
+    1.0 + z
+        * (A * (1.0 + (2.0 / 3.0) * A * z).sqrt()
+            + B * (1.0 + C - D * z) * (-(D * z).min(50.0)).exp())
 }
 
 /// GIMPLE（内核本体）：`FNMA(zeta, 16, 1)` 得 `1-16ζ`，`FMA(chik, chik, 1)` 得

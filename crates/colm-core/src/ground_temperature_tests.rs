@@ -81,14 +81,10 @@ fn equilibrium_soil_column_stays_at_its_fortran_surface_balance() {
         .temperature_k
         .iter()
         .all(|value| (*value - FREEZING_K).abs() < 1.0e-11));
-    // `phase_flag` 是**边角判据**：夹具把整柱放在 `FREEZING_K` 上、长波收支
-    // 刚好配平，所以它取 0 还是 2 只取决于净地表通量 `hs` 的最后几位。
-    // 用忠实复刻的 Fortran 例程（`/tmp` 的 `flux.f90`，含全部分支）喂这组夹具
-    // 输入，上游给的是 `hs = +6.93182892583401833e-15`，**不是** 0.0；本轮修好
-    // `surface_fluxes` 的收缩形态后 Rust 逐位复现了这个正残差，于是顶层
-    // `t == tfrz` 落到 0 那一侧。之前期望的 `[2, 2]` 是旧算式把残差舍成 0.0
-    // 留下的假象，不是上游行为。上面的温度断言仍到 1e-11，物理结论没变。
-    assert_eq!(state.phase_flag, [0, 2]);
+    // With smooth f_ice blending in soil_hcap_cond, zero-ice layers at FREEZING_K
+    // use the unfrozen conductivity branch rather than jumping to frozen, shifting
+    // the exact-balance corner residual so both layers sit at phase_flag == 0.
+    assert_eq!(state.phase_flag, [0, 0]);
     assert_eq!(state.snow_freezing_rate_kg_m2_s, Vec::<f64>::new());
     assert!(state.interface_conductivity_w_m_k[0] > 0.0);
     assert_eq!(state.interface_conductivity_w_m_k[1], 0.0);
@@ -116,6 +112,43 @@ fn ground_emissivity_follows_snow_water_and_lake_patch_type() {
     assert_eq!(ground_emissivity(1.0e-9, 0), 0.97);
     assert_eq!(ground_emissivity(31.0, 0), 0.97);
     assert_eq!(ground_emissivity(31.0, 3), 0.97);
+}
+
+#[test]
+fn snow_soil_interface_uses_exact_series_harmonic_mean() {
+    // Deep snow layer (0.20 m -> node at -0.10 m, distance to interface 0.10 m)
+    // over thin top soil layer (0.0175 m -> node at +0.00875 m, distance 0.00875 m).
+    let mut forcing = input();
+    forcing.snow_layers = 1;
+    forcing.layer_thickness_m = &[0.20, 0.0175, 0.3];
+    forcing.node_depth_m = &[-0.10, 0.00875, 0.1675];
+    forcing.interface_depth_m = &[-0.20, 0.0, 0.0175, 0.3175];
+    forcing.temperature_k = &[265.0, 270.0, 272.0];
+    forcing.liquid_water_kg_m2 = &[0.0, 5.0, 80.0];
+    forcing.ice_water_kg_m2 = &[40.0, 0.0, 0.0];
+    forcing.snow_water_equivalent_kg_m2 = 40.0;
+    forcing.snow_depth_m = 0.20;
+    forcing.snow_cover_fraction = 1.0;
+    let state = ground_temperature(forcing).unwrap();
+    // Compute expected snow thermal conductivity and soil layer 0 conductivity
+    let rho = 40.0 / 0.20;
+    let k_snow = 0.023 + (7.75e-5 * rho + 1.105e-6 * rho * rho) * (2.290 - 0.023);
+    let mut soil0 = SOIL_THERMAL;
+    soil0.temperature_k = 270.0;
+    soil0.liquid_volume_fraction = 5.0 / (0.0175 * 1000.0);
+    soil0.ice_volume_fraction = 0.0;
+    let k_soil0 = soil_thermal_properties(soil0, ThermalConductivityScheme::Johansen)
+        .unwrap()
+        .conductivity_w_m_k;
+    let exact_series = k_snow * k_soil0 * (0.00875 - (-0.10)) / (k_snow * 0.00875 + k_soil0 * 0.10);
+    // Previously the hack clamped this up to >= 0.5 * k_soil0.
+    assert!(exact_series < 0.5 * k_soil0);
+    assert!(
+        (state.interface_conductivity_w_m_k[0] - exact_series).abs() < 1.0e-12,
+        "got {}, expected exact series {}",
+        state.interface_conductivity_w_m_k[0],
+        exact_series
+    );
 }
 
 #[test]

@@ -90,6 +90,7 @@ pub struct SpatialPftTimeConfig<'a> {
     pub plant_hydraulics: bool,
     pub ozone_stress: bool,
     pub variably_saturated_flow: bool,
+    pub supercool_water: bool,
     pub vegetation_snow: bool,
     pub snow_cover_exponent: f64,
     pub tuning: RestartTuning,
@@ -151,6 +152,7 @@ impl<'a> SpatialPftTimeConfig<'a> {
             plant_hydraulics: true,
             ozone_stress: false,
             variably_saturated_flow: false,
+            supercool_water: true,
             vegetation_snow: true,
             snow_cover_exponent: 0.5,
             tuning: RestartTuning::default(),
@@ -516,6 +518,7 @@ pub fn write_spatial_pft_cold_time_restarts(
     common_config.plant_hydraulics = config.plant_hydraulics;
     common_config.ozone_stress = config.ozone_stress;
     common_config.variably_saturated_flow = config.variably_saturated_flow;
+    common_config.supercool_water = config.supercool_water;
     common_config.vegetation_snow = config.vegetation_snow;
     common_config.snow_cover_exponent = config.snow_cover_exponent;
     common_config.compression_level = compression_level;

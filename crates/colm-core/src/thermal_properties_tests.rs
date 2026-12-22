@@ -80,14 +80,14 @@ fn close(actual: f64, expected: f64) {
 #[test]
 fn all_conductivity_schemes_match_current_fortran() {
     let expected = [
-        1.462_083_432_639_087_2,
-        1.572458402847361,
-        1.6190363128491623,
-        1.494_370_453_309_550_8,
-        1.5537312766345237,
-        1.1596066880663882,
-        1.1937480437293484,
-        1.2568477910053684,
+        1.501_372_754_870_112_8,
+        1.601_939_801_254_831_4,
+        1.674_684_701_124_983_7,
+        1.524_619_752_974_032_2,
+        1.584_876_768_150_993_7,
+        1.314_938_484_054_785_5,
+        1.313_786_534_921_633_8,
+        1.327_619_470_099_669_3,
     ];
     let schemes = [
         ThermalConductivityScheme::Oleson,
@@ -112,7 +112,49 @@ fn all_conductivity_schemes_match_current_fortran() {
     let properties =
         soil_thermal_properties(frozen, ThermalConductivityScheme::BallandArp).unwrap();
     close(properties.heat_capacity_j_m3_k, 1.913_930_7e6);
-    close(properties.conductivity_w_m_k, 1.634_909_679_436_191_3);
+    close(properties.conductivity_w_m_k, 1.611_582_767_226_800_4);
+}
+
+#[test]
+fn thermal_conductivity_is_continuous_across_freezing_and_monotonic_in_f_ice() {
+    let mut cold = input();
+    cold.temperature_k = 273.15;
+    cold.liquid_volume_fraction = 0.25;
+    cold.ice_volume_fraction = 0.0;
+    let mut warm = cold;
+    warm.temperature_k = 273.17;
+    for scheme in [
+        ThermalConductivityScheme::Oleson,
+        ThermalConductivityScheme::Johansen,
+        ThermalConductivityScheme::CoteKonrad,
+        ThermalConductivityScheme::BallandArp,
+        ThermalConductivityScheme::Lu,
+        ThermalConductivityScheme::TarnawskiLeong,
+        ThermalConductivityScheme::DeVries,
+        ThermalConductivityScheme::YanHe,
+    ] {
+        let k_cold = soil_thermal_properties(cold, scheme)
+            .unwrap()
+            .conductivity_w_m_k;
+        let k_warm = soil_thermal_properties(warm, scheme)
+            .unwrap()
+            .conductivity_w_m_k;
+        assert_eq!(k_cold, k_warm, "jump at freezing for {scheme:?}");
+    }
+    // Check smooth variation across f_ice = 0.0, 0.01, 0.5, 1.0 for Johansen
+    // (no jump at phase transition; intermediate values stay smooth and finite).
+    let k_at = |f_ice: f64| {
+        let mut s = input();
+        s.liquid_volume_fraction = 0.25 * (1.0 - f_ice);
+        s.ice_volume_fraction = 0.25 * f_ice;
+        soil_thermal_properties(s, ThermalConductivityScheme::Johansen)
+            .unwrap()
+            .conductivity_w_m_k
+    };
+    assert!((k_at(0.01) - k_at(0.0)).abs() < 0.01);
+    assert!((k_at(0.50) - k_at(0.49)).abs() < 0.01);
+    assert!((k_at(1.00) - k_at(0.99)).abs() < 0.01);
+    assert!(k_at(1.0) > k_at(0.0));
 }
 
 /// 两个 patch、两个层，每个 `(field, layer, patch)` 都不同，方便查出 patch 索引写反。

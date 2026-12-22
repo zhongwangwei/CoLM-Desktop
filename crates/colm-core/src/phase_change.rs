@@ -557,13 +557,7 @@ fn supercool_limit(input: PhaseChangeInput<'_>, temperature: &[f64]) -> Result<V
                 input.soil_porosity[soil]
                     * (potential_mm / input.soil_suction_mm[soil]).lpow(-1.0 / bsw)
             }
-            model => soil_vliq_from_psi(
-                potential_mm,
-                input.soil_porosity[soil],
-                input.soil_residual_water[soil],
-                -10.0,
-                model,
-            ),
+            model => soil_vliq_from_psi(potential_mm, input.soil_porosity[soil], 0.0, -10.0, model),
         };
         *limit = water * input.soil_layer_thickness_m[soil] * 1000.0;
     }

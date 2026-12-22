@@ -61,6 +61,7 @@ pub struct SpatialLctTimeConfig<'a> {
     pub plant_hydraulics: bool,
     pub ozone_stress: bool,
     pub variably_saturated_flow: bool,
+    pub supercool_water: bool,
     pub vegetation_snow: bool,
     pub snow_cover_exponent: f64,
     pub tuning: RestartTuning,
@@ -105,6 +106,7 @@ impl<'a> SpatialLctTimeConfig<'a> {
             plant_hydraulics: true,
             ozone_stress: false,
             variably_saturated_flow: false,
+            supercool_water: true,
             vegetation_snow: true,
             snow_cover_exponent: 0.5,
             tuning: RestartTuning::default(),
@@ -437,6 +439,7 @@ pub(crate) fn write_spatial_lct_cold_time_restart_with_urban(
             soil_thickness_m: &grid.thickness_m,
             soil_interface_depth_m: &grid.interface_depth_m[1..],
             variably_saturated_flow: config.variably_saturated_flow,
+            supercool_water: config.supercool_water,
             profile,
             water_table_m: profile
                 .is_none()

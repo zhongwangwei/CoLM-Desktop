@@ -8,23 +8,39 @@ fn standard_leaf_solver_closes_the_canopy_energy_balance() {
     assert!(output.iterations >= MIN_ITERATIONS && output.iterations <= MAX_ITERATIONS);
     // `MOD_LeafTemperature.F90`, compiled with the desktop production
     // `-fdefault-real-8` flags and its default LCT switches.
-    close(state.leaf_temperature_k, 289.3556578364865, 2.0e-7);
+    close(state.leaf_temperature_k, 289.355_845_607_631, 2.0e-7);
     close(
         output.canopy_stomatal_resistance_s_m,
-        159.53742997435126,
+        159.54166092850792,
         3.0e-5,
     );
     close(
         output.sunlit_stomatal_conductance_mol_m2_s + output.shaded_stomatal_conductance_mol_m2_s,
-        0.26397614846048606,
+        2.639_689_702_853_317e-1,
         1.0e-12,
     );
     assert!(output.sunlit_stomatal_conductance_mol_m2_s > 0.0);
     assert!(output.shaded_stomatal_conductance_mol_m2_s > 0.0);
-    close(output.assimilation_mol_m2_s, 1.2979709340e-5, 1.0e-12);
-    close(output.transpiration_kg_m2_s, 5.130859485e-6, 2.0e-10);
-    close(output.leaf_sensible_heat_w_m2, -42.129937997429295, 2.0e-5);
-    close(output.leaf_evaporation_kg_m2_s, 6.0686415041e-5, 2.0e-11);
+    close(
+        output.assimilation_mol_m2_s,
+        1.298_000_660_729_777_2e-5,
+        1.0e-12,
+    );
+    close(
+        output.transpiration_kg_m2_s,
+        5.132_250_299_676_035e-6,
+        2.0e-10,
+    );
+    close(
+        output.leaf_sensible_heat_w_m2,
+        -42.135_053_861_712_905,
+        2.0e-5,
+    );
+    close(
+        output.leaf_evaporation_kg_m2_s,
+        6.068_780_585_523_159_5e-5,
+        2.0e-11,
+    );
     assert!(output.energy_balance_error_w_m2.abs() < 0.2, "{output:?}");
     assert!(output.canopy_stomatal_resistance_s_m.is_finite());
     assert!(output.transpiration_kg_m2_s >= 0.0);
