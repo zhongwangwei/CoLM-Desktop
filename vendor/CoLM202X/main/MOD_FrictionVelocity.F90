@@ -499,7 +499,7 @@ CONTAINS
 
       IF(rib >= 0.)THEN      ! neutral or stable
         zeta = rib*log(zldis/z0m)/(1.-5.*min(rib,0.19))
-        zeta = min(10._r8,max(zeta,1.e-6_r8))
+        zeta = min(5._r8,max(zeta,1.e-6_r8))
       ELSE                   ! unstable
         zeta = rib*log(zldis/z0m)
         zeta = max(-100.,min(zeta,-1.e-6))

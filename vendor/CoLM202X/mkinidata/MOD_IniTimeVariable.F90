@@ -78,7 +78,7 @@ CONTAINS
 
    USE MOD_Precision
    USE MOD_Utils
-   USE MOD_Const_Physical, only: tfrz, denh2o, denice
+   USE MOD_Const_Physical, only: tfrz, denh2o, denice, hfus, grav
    USE MOD_Vars_TimeVariables, only: tlai, tsai
    USE MOD_Const_PFT, only: isevg, woody, leafcn, frootcn, livewdcn, deadwdcn, slatop, manure
    USE MOD_Vars_TimeInvariants, only: ibedrock, dbedrock
@@ -399,8 +399,20 @@ CONTAINS
                      wliq_soisno(j) = wet(j)*dz_soisno(j)*denh2o
                      wice_soisno(j) = 0.
                   ELSE
-                     wliq_soisno(j) = 0.
-                     wice_soisno(j) = wet(j)*dz_soisno(j)*denice
+                     IF (DEF_USE_SUPERCOOL_WATER .and. porsl(j) > 0._r8) THEN
+                        psi = hfus * (t_soisno(j) - tfrz) / (grav * t_soisno(j)) * 1000._r8
+                        IF (DEF_USE_Campbell_SOIL_MODEL) THEN
+                           vliq = soil_vliq_from_psi (psi, porsl(j), 0._r8, psi0(j), nprms, prms(:,j))
+                        ELSE
+                           vliq = soil_vliq_from_psi (psi, porsl(j), 0._r8, -10.0_r8, nprms, prms(:,j))
+                        ENDIF
+                        vliq = min(max(vliq, 0._r8), wet(j))
+                        wliq_soisno(j) = vliq*dz_soisno(j)*denh2o
+                        wice_soisno(j) = (wet(j) - vliq)*dz_soisno(j)*denice
+                     ELSE
+                        wliq_soisno(j) = 0.
+                        wice_soisno(j) = wet(j)*dz_soisno(j)*denice
+                     ENDIF
                   ENDIF
                ENDDO
 
@@ -421,8 +433,20 @@ CONTAINS
                      wliq_soisno(j) = porsl(j)*dz_soisno(j)*denh2o
                      wice_soisno(j) = 0.
                   ELSE
-                     wliq_soisno(j) = 0.
-                     wice_soisno(j) = porsl(j)*dz_soisno(j)*denice
+                     IF (patchtype == 2 .and. DEF_USE_SUPERCOOL_WATER .and. porsl(j) > 0._r8) THEN
+                        psi = hfus * (t_soisno(j) - tfrz) / (grav * t_soisno(j)) * 1000._r8
+                        IF (DEF_USE_Campbell_SOIL_MODEL) THEN
+                           vliq = soil_vliq_from_psi (psi, porsl(j), 0._r8, psi0(j), nprms, prms(:,j))
+                        ELSE
+                           vliq = soil_vliq_from_psi (psi, porsl(j), 0._r8, -10.0_r8, nprms, prms(:,j))
+                        ENDIF
+                        vliq = min(max(vliq, 0._r8), porsl(j))
+                        wliq_soisno(j) = vliq*dz_soisno(j)*denh2o
+                        wice_soisno(j) = (porsl(j) - vliq)*dz_soisno(j)*denice
+                     ELSE
+                        wliq_soisno(j) = 0.
+                        wice_soisno(j) = porsl(j)*dz_soisno(j)*denice
+                     ENDIF
                   ENDIF
                ENDDO
 
