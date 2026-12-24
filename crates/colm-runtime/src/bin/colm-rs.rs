@@ -7803,26 +7803,51 @@ fn recover_incomplete_checkpoint_publish_locked(dir: &Path) -> Result<bool> {
 }
 
 fn ensure_dir_nfs_safe(dir: &Path) -> std::io::Result<()> {
+    if std::fs::read_dir(dir).is_ok() {
+        return Ok(());
+    }
     match std::fs::create_dir_all(dir) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            if let Some(parent) = dir.parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = std::fs::read_dir(parent);
-                }
+            if std::fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_dir()) {
+                return Err(err);
             }
-            for attempt in 0..10 {
-                if std::fs::read_dir(dir).is_ok() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(65);
+            let mut backoff = std::time::Duration::from_millis(50);
+            let mut attempt: u32 = 0;
+            loop {
+                if attempt % 4 == 0 {
+                    if let Some(parent) = dir.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let probe = parent.join(format!(
+                                ".colm-nfs-revalidate-{}-{}",
+                                std::process::id(),
+                                attempt
+                            ));
+                            if std::fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&probe)
+                                .is_ok()
+                            {
+                                let _ = std::fs::remove_file(&probe);
+                            }
+                            let _ = std::fs::read_dir(parent);
+                        }
+                    }
+                }
+                if std::fs::read_dir(dir).is_ok() || dir.is_dir() {
                     return Ok(());
                 }
-                if attempt < 9 {
-                    std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1)));
+                if std::fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_dir()) {
+                    return Err(err);
                 }
-            }
-            if dir.is_dir() {
-                Ok(())
-            } else {
-                Err(err)
+                if std::time::Instant::now() >= deadline {
+                    return Err(err);
+                }
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(std::time::Duration::from_secs(1));
+                attempt = attempt.saturating_add(1);
             }
         }
         Err(err) => Err(err),

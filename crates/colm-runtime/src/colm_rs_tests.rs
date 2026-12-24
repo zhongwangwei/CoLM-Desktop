@@ -1714,3 +1714,29 @@ fn cdr_publish_staged_checkpoint_rejects_reserved_metadata_output_and_stale_name
     assert_eq!(std::fs::read(&existing).unwrap(), b"keep-me");
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn ensure_dir_nfs_safe_accepts_existing_dir_and_rejects_regular_file() {
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_ensure_dir_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    let nested = tmp_dir.join("a/b/c");
+    ensure_dir_nfs_safe(&nested).unwrap();
+    assert!(nested.is_dir());
+
+    // Calling again on an already existing directory is an immediate no-op.
+    let start = std::time::Instant::now();
+    ensure_dir_nfs_safe(&nested).unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(1));
+
+    // A regular file at the target path must fail immediately with AlreadyExists
+    // instead of waiting out the NFS negative-dentry deadline.
+    let regular_file = tmp_dir.join("not_a_dir");
+    std::fs::write(&regular_file, b"file").unwrap();
+    let file_start = std::time::Instant::now();
+    let err = ensure_dir_nfs_safe(&regular_file).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(file_start.elapsed() < std::time::Duration::from_secs(1));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
