@@ -926,6 +926,18 @@
     "doc": null,
     "group": "nl_colm",
     "kind": "Logical",
+    "name": "DEF_PC_RAD_1D",
+    "requires": [],
+    "section": "地表数据",
+    "values": []
+  },
+  {
+    "arity": null,
+    "default": ".false.",
+    "derived": false,
+    "doc": null,
+    "group": "nl_colm",
+    "kind": "Logical",
     "name": "DEF_RS_CROWN_STRUCTURE",
     "requires": [],
     "section": "水热过程",

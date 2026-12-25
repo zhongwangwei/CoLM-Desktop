@@ -749,6 +749,7 @@ pub fn field_section(name: &str, group: Option<&str>) -> Option<&'static str> {
         "DEF_SOLO_PFT",
         "DEF_FAST_PC",
         "PC_CROP_SPLIT",
+        "PC_RAD_1D",
         "SUBGRID_SCHEME",
         "LANDONLY",
         "DOMINANT_PATCHTYPE",

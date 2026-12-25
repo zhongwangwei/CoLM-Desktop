@@ -819,7 +819,7 @@ export default function ConfigurationOptions({
           !onCaseChange ||
           (field.name === 'DEF_SOLO_PFT'
             ? subgrid === 'PFT'
-            : ['DEF_FAST_PC', 'DEF_PC_CROP_SPLIT'].includes(field.name)
+            : ['DEF_FAST_PC', 'DEF_PC_CROP_SPLIT', 'DEF_PC_RAD_1D'].includes(field.name)
               ? subgrid === 'PC'
               : field.name === 'DEF_LULCC_SCHEME'
                 ? parentValues.subgrid === true

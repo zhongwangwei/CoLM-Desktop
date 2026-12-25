@@ -707,9 +707,10 @@ impl CdrRuntime {
     pub fn patch_eligible_for_application(
         &self,
         template: &StandardLctRestartTemplate,
+        pft: Option<&colm_core::PftPatch>,
         erw_state: &ErwPatchState,
     ) -> bool {
-        if self.config.application.cropland_only && !is_cropland_patch(template) {
+        if self.config.application.cropland_only && !is_cropland_patch(template, pft) {
             return false;
         }
         if !self.config.application.allowed_landtypes.is_empty()
@@ -730,14 +731,50 @@ impl CdrRuntime {
     }
 }
 
-fn is_cropland_patch(template: &StandardLctRestartTemplate) -> bool {
+/// Fraction of the patch area occupied by cropland (`0.0..=1.0`).
+///
+/// In PFT/PC subgrid mode (`pft.is_some()`), all natural vegetation and crops share
+/// `land_class = 1` on the soil patch, so cropland coverage is summed from crop PFTs
+/// (`pftclass >= 15`). In LCT mode, cropland patches are identified by `land_class`.
+fn cropland_application_fraction(
+    template: &StandardLctRestartTemplate,
+    pft: Option<&colm_core::PftPatch>,
+) -> f64 {
     if template.patch_type != 0 {
-        return false;
+        return 0.0;
+    }
+    if let Some(pft) = pft {
+        return pft
+            .parameters
+            .iter()
+            .filter(|p| p.class >= 15 && p.fraction.is_finite() && p.fraction > 0.0)
+            .map(|p| p.fraction)
+            .sum::<f64>()
+            .clamp(0.0, 1.0);
     }
     match template.physics.land_cover_scheme {
-        LandCoverScheme::Igbp => matches!(template.land_class, 12 | 14),
-        LandCoverScheme::Usgs => matches!(template.land_class, 2..=6),
+        LandCoverScheme::Igbp => {
+            if matches!(template.land_class, 12 | 14) {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        LandCoverScheme::Usgs => {
+            if matches!(template.land_class, 2..=6) {
+                1.0
+            } else {
+                0.0
+            }
+        }
     }
+}
+
+fn is_cropland_patch(
+    template: &StandardLctRestartTemplate,
+    pft: Option<&colm_core::PftPatch>,
+) -> bool {
+    cropland_application_fraction(template, pft) > 0.0
 }
 
 #[inline]
@@ -1031,10 +1068,16 @@ pub fn step_patch_cdr(
         *aq_layer = AqueousLayerPools::from_array(arr);
     }
 
-    let rock_apply_kg_m2 = if runtime.patch_eligible_for_application(template, erw_state) {
-        let rate_t_ha = match &runtime.app_map {
+    let pft_ref = state.energy.pft.as_deref();
+    let rock_apply_kg_m2 = if runtime.patch_eligible_for_application(template, pft_ref, erw_state) {
+        let base_rate_t_ha = match &runtime.app_map {
             Some(map) => map.sample_rate_t_ha(template.longitude_deg, template.latitude_deg),
             None => runtime.config.application.rate_t_ha,
+        };
+        let rate_t_ha = if runtime.config.application.cropland_only && pft_ref.is_some() {
+            base_rate_t_ha * cropland_application_fraction(template, pft_ref)
+        } else {
+            base_rate_t_ha
         };
         runtime.rock_application_kg_m2_with_rate(
             idate,

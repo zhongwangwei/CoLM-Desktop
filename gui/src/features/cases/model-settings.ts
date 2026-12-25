@@ -62,6 +62,7 @@ export function modelSettingGroup(field: Pick<SchemaField, 'name' | 'section'>):
       'DEF_SOLO_PFT',
       'DEF_FAST_PC',
       'DEF_PC_CROP_SPLIT',
+      'DEF_PC_RAD_1D',
       'DEF_SUBGRID_SCHEME',
       'DEF_USE_LULCC',
       'DEF_LULCC_SCHEME',
@@ -255,7 +256,7 @@ export function simulationOptionField(
 // 四种下垫面方案各自独有的二级输入。IGBP / USGS 只是分类选择，没有专属参数，点选即生效、不弹窗。
 export const schemeSettingKeys: Record<'PFT' | 'PC', readonly string[]> = {
   PFT: ['DEF_SOLO_PFT'],
-  PC: ['DEF_FAST_PC', 'DEF_PC_CROP_SPLIT'],
+  PC: ['DEF_FAST_PC', 'DEF_PC_CROP_SPLIT', 'DEF_PC_RAD_1D'],
 };
 // SinglePoint 执行路径不读这两个字段（后端同样隐藏），单点算例不应为它们弹窗。
 export const spatialOnlySchemeKeys = ['DEF_SOLO_PFT', 'DEF_FAST_PC'];

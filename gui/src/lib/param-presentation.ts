@@ -800,6 +800,7 @@ const LABELS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   DEF_FAST_PC: pair('PC 快速模式', 'Fast PC mode'),
   DEF_SOLO_PFT: pair('每格单一 PFT', 'Single PFT per cell'),
   DEF_PC_CROP_SPLIT: pair('PC 中作物单独成 patch', 'Split crops out of PC'),
+  DEF_PC_RAD_1D: pair('PC 短波使用一维二流', 'Use 1D two-stream shortwave in PC'),
   DEF_USE_CROP: pair('作物模型（随编译配置）', 'Crop model (from build configuration)'),
   'DEF_simulation_time%greenwich': pair('使用格林尼治时间', 'Use Greenwich time'),
   'DEF_simulation_time%start_year': pair('起始年', 'Start year'),

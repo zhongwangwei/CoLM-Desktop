@@ -1946,13 +1946,76 @@ application_map_file = {:?}
     // Non-cropland (IGBP 1 = evergreen needleleaf forest) is ineligible even with acidic pH
     template.patch_type = 0;
     template.land_class = 1;
-    assert!(!rt.patch_eligible_for_application(&template, &erw_acidic));
+    assert!(!rt.patch_eligible_for_application(&template, None, &erw_acidic));
 
     // Cropland (IGBP 12) + acidic pH <= 7.0 is eligible and applies spatially sampled rate 25 t/ha = 2.5 kg/m2
     template.land_class = 12;
-    assert!(rt.patch_eligible_for_application(&template, &erw_acidic));
+    assert!(rt.patch_eligible_for_application(&template, None, &erw_acidic));
     // Cropland with alkaline pH 7.6 > 7.0 is skipped
-    assert!(!rt.patch_eligible_for_application(&template, &erw_alkaline));
+    assert!(!rt.patch_eligible_for_application(&template, None, &erw_alkaline));
+
+    // In PFT/PC subgrid mode, natural vegetation and crops share `land_class = 1`; eligibility and
+    // fraction weighting must derive from crop PFTs (`pftclass >= 15`).
+    let class_consts = colm_core::ClassConstants::new(LandCoverScheme::Igbp, 1).unwrap();
+    let mk_pft = |class: i32, fraction: f64| colm_core::PftParameters {
+        class,
+        fraction,
+        canopy_top_m: 1.0,
+        canopy_bottom_m: 0.1,
+        crown_aspect_ratio: 1.0,
+        optics: colm_core::LeafOptics {
+            chil: 0.1,
+            reflectance: [[0.1; 2]; 2],
+            transmittance: [[0.1; 2]; 2],
+        },
+        biochemistry: class_consts.biochemistry(),
+        inverse_sqrt_leaf_dimension_m_neg_half: 5.0,
+        wue_lambda: 0.0,
+        root_fraction: vec![0.1; SOIL_LAYERS],
+        plant_hydraulic_traits: class_consts
+            .plant_hydraulic_traits(colm_core::PlantHydraulicOverrides::default()),
+        canopy_layer: 1,
+        evergreen: false,
+        leaf_longevity_years: 1.0,
+        crown_m: None,
+    };
+    let mk_col = || colm_core::PftColumn {
+        leaf: template.leaf,
+        wet_snow_fraction: 0.0,
+        vegetation_free_fraction: 1.0,
+        temporal_leaf_area_index: 1.0,
+        temporal_stem_area_index: 0.2,
+        leaf_area_index: 1.0,
+        stem_area_index: 0.2,
+        sunlit_absorption: [[0.0; 2]; 2],
+        shaded_absorption: [[0.0; 2]; 2],
+        thermal_gap_fraction: 0.0,
+        shade_fraction: 0.0,
+        direct_extinction: 0.0,
+        diffuse_extinction: 0.0,
+        reference_temperature_k: 290.0,
+        reference_humidity: 0.01,
+        stomatal_resistance_s_m: 100.0,
+        momentum_roughness_m: 0.1,
+        maximum_sunlit_leaf_conductance: 0.0,
+        maximum_shaded_leaf_conductance: 0.0,
+        sunlit_leaf_area_index: 0.5,
+        shaded_leaf_area_index: 0.5,
+        assimilation_mol_m2_s: 0.0,
+        respiration_mol_m2_s: 0.0,
+    };
+    template.land_class = 1;
+    let pft_mixed_crop = colm_core::PftPatch::new(
+        vec![mk_pft(1, 0.65), mk_pft(15, 0.35)],
+        vec![mk_col(), mk_col()],
+        SOIL_LAYERS,
+    )
+    .unwrap();
+    let pft_forest_only =
+        colm_core::PftPatch::new(vec![mk_pft(1, 1.0)], vec![mk_col()], SOIL_LAYERS).unwrap();
+    assert!(rt.patch_eligible_for_application(&template, Some(&pft_mixed_crop), &erw_acidic));
+    assert!((cropland_application_fraction(&template, Some(&pft_mixed_crop)) - 0.35).abs() < 1e-12);
+    assert!(!rt.patch_eligible_for_application(&template, Some(&pft_forest_only), &erw_acidic));
 
     erw_acidic.baseline_soil_ph_pw[0] = 5.8;
     let map_rate = rt.app_map.as_ref().unwrap().sample_rate_t_ha(-85.0, 30.0);
