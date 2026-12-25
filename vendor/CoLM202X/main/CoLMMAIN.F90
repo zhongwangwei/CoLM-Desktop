@@ -224,7 +224,8 @@ SUBROUTINE CoLMMAIN ( &
    USE MOD_MT_Precip, only: mt_canopy_lump, mt_canopy_split, mt_canopy_parts
    USE MOD_MT_Hist, only: mt_hist_accumulate
    USE MOD_MT_Namelist, only: mt_any_enabled
-   USE MOD_Vars_1DFluxes, only: frcsat_hist_valid
+   USE MOD_Vars_1DFluxes, only: frcsat_hist_valid, qsm
+   USE, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    USE MOD_MT_SpecialPatches, only: mt_glacier_patch, mt_waterbody_patch
 #ifdef GridRiverLakeFlow
    ! material of the grid flood credit published by the river
@@ -2212,6 +2213,14 @@ SUBROUTINE CoLMMAIN ( &
 
       z_sno (maxsnl+1:0) = z_soisno (maxsnl+1:0)
       dz_sno(maxsnl+1:0) = dz_soisno(maxsnl+1:0)
+
+      IF (allocated(qsm)) THEN
+         IF (ieee_is_finite(sm) .and. sm /= spval) THEN
+            qsm(ipatch) = max(sm, 0._r8)
+         ELSE
+            qsm(ipatch) = 0._r8
+         ENDIF
+      ENDIF
 
 END SUBROUTINE CoLMMAIN
 ! ---------- EOP ------------

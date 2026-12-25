@@ -48,6 +48,8 @@ MODULE MOD_HistAccRestart
 
    PUBLIC :: read_history_acc_restart
    PUBLIC :: save_history_acc_restart
+   PUBLIC :: read_river_hist_acc_restart
+   PUBLIC :: write_river_hist_acc_restart
    ! .true. when the reader actually restored a PARTIAL window; the material
    ! river history follows the same decision so the two never disagree.
    PUBLIC :: hist_acc_window_restored
@@ -359,6 +361,74 @@ CONTAINS
 #endif
 
    END SUBROUTINE write_sidecar
+
+   !-----------------------------------------------------------------------
+   SUBROUTINE read_river_hist_acc_restart (jdate)
+   ! Restore only the GridRiverLakeFlow history-accumulator sidecar (.river)
+   ! when present; silently return if absent so older restarts stay valid.
+#ifdef GridRiverLakeFlow
+   USE MOD_Namelist, only: DEF_USE_GridRiverLakeFlow
+#endif
+   IMPLICIT NONE
+
+   integer, intent(in) :: jdate(3)
+#ifdef GridRiverLakeFlow
+   character(len=256) :: file, rfile
+   logical :: exists
+
+      IF (.not. DEF_USE_GridRiverLakeFlow) RETURN
+      CALL sidecar_filename (jdate, file)
+      rfile = trim(file)//'.river'
+      exists = .false.
+      IF (p_is_master) inquire (file=trim(rfile), exist=exists)
+#ifdef USEMPI
+      CALL mpi_bcast (exists, 1, MPI_LOGICAL, p_address_master, p_comm_glb, p_err)
+#endif
+      IF (exists) THEN
+         CALL river_sums (rfile, HACC_READ)
+         IF (p_is_master) write(*,'(A)') 'Restored river history accumulators from '//trim(rfile)
+      ENDIF
+#endif
+
+   END SUBROUTINE read_river_hist_acc_restart
+
+   !-----------------------------------------------------------------------
+   SUBROUTINE write_river_hist_acc_restart (jdate)
+   ! Save only the GridRiverLakeFlow history-accumulator sidecar (.river)
+   ! when active accumulation exists on unit catchments.
+#ifdef GridRiverLakeFlow
+   USE MOD_Namelist, only: DEF_USE_GridRiverLakeFlow, DEF_dir_restart
+   USE MOD_Filesystem, only: make_directory
+   USE MOD_Grid_RiverLakeHistState, only: acctime_ucat
+#endif
+   IMPLICIT NONE
+
+   integer, intent(in) :: jdate(3)
+#ifdef GridRiverLakeFlow
+   character(len=256) :: file
+   character(len=14)  :: cdate
+   integer :: active
+
+      IF (.not. DEF_USE_GridRiverLakeFlow) RETURN
+      active = 0
+      IF (p_is_worker .and. allocated(acctime_ucat)) THEN
+         IF (any(acctime_ucat > 0._r8)) active = 1
+      ENDIF
+#ifdef USEMPI
+      CALL mpi_allreduce (MPI_IN_PLACE, active, 1, MPI_INTEGER, MPI_MAX, p_comm_glb, p_err)
+#endif
+      IF (active <= 0) RETURN
+
+      CALL sidecar_filename (jdate, file)
+      write(cdate,'(i4.4,"-",i3.3,"-",i5.5)') jdate
+      IF (p_is_master) CALL make_directory (trim(DEF_dir_restart)//'/'//trim(cdate))
+#ifdef USEMPI
+      CALL mpi_barrier (p_comm_glb, p_err)
+#endif
+      CALL river_sums (trim(file)//'.river', HACC_WRITE)
+#endif
+
+   END SUBROUTINE write_river_hist_acc_restart
 
    !-----------------------------------------------------------------------
    SUBROUTINE hacc_fields (file, mode)

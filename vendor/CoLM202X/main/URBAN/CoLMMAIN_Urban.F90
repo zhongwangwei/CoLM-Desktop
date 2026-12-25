@@ -192,6 +192,8 @@
    USE MOD_SnowFraction, only: snowfraction
    USE MOD_ALBEDO, only: snowage
    USE MOD_Qsadv, only: qsadv
+   USE MOD_Vars_1DFluxes, only: qsm
+   USE, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 #ifdef USE_LUCY
    USE MOD_Urban_LUCY
 #endif
@@ -1348,6 +1350,17 @@
 ! 06/05/2022, yuan: RH for output to compare
       CALL qsadv(tref,forc_psrf,ei,deiDT,qsatl,qsatlDT)
       qref = qref/qsatl
+
+      IF (allocated(qsm)) THEN
+         IF (ieee_is_finite(sm_roof) .and. ieee_is_finite(sm_gimp) .and. &
+             ieee_is_finite(sm_gper) .and. ieee_is_finite(sm_lake)) THEN
+            qsm(ipatch) = max(0._r8, &
+               (sm_roof*froof + sm_gper*(1._r8-froof)*fgper + &
+                sm_gimp*(1._r8-froof)*(1._r8-fgper))*(1._r8-flake) + sm_lake*flake)
+         ELSE
+            qsm(ipatch) = 0._r8
+         ENDIF
+      ENDIF
 
 END SUBROUTINE CoLMMAIN_Urban
 ! ----------------------------------------------------------------------

@@ -69,6 +69,7 @@ MODULE MOD_Vars_1DFluxes
    real(r8), allocatable :: rsur_ie(:) !infiltration excess surface runoff (mm h2o/s)
    real(r8), allocatable :: rsub   (:) !subsurface runoff (mm h2o/s)
    real(r8), allocatable :: rnof   (:) !total runoff (mm h2o/s)
+   real(r8), allocatable :: qsm    (:) !snowmelt rate [kg/(m2 s)]
    real(r8), allocatable :: qintr  (:) !interception (mm h2o/s)
    real(r8), allocatable :: qinfl  (:) !infiltration (mm h2o/s)
    real(r8), allocatable :: qdrip  (:) !throughfall (mm h2o/s)
@@ -161,6 +162,7 @@ CONTAINS
             allocate ( rsur_ie(numpatch) )  ; rsur_ie(:) = spval ! infiltration excess surface runoff (mm h2o/s)
             allocate ( rsub   (numpatch) )  ; rsub   (:) = spval ! subsurface runoff (mm h2o/s)
             allocate ( rnof   (numpatch) )  ; rnof   (:) = spval ! total runoff (mm h2o/s)
+            allocate ( qsm    (numpatch) )  ; qsm    (:) = 0._r8 ! snowmelt rate [kg/(m2 s)]
             allocate ( qintr  (numpatch) )  ; qintr  (:) = spval ! interception (mm h2o/s)
             allocate ( qinfl  (numpatch) )  ; qinfl  (:) = spval ! infiltration (mm h2o/s)
             allocate ( qdrip  (numpatch) )  ; qdrip  (:) = spval ! throughfall (mm h2o/s)
@@ -261,6 +263,7 @@ ENDIF
             deallocate ( rsur_ie )  ! infiltration excess surface runoff (mm h2o/s)
             deallocate ( rsub    )  ! subsurface runoff (mm h2o/s)
             deallocate ( rnof    )  ! total runoff (mm h2o/s)
+            deallocate ( qsm     )  ! snowmelt rate [kg/(m2 s)]
             deallocate ( qintr   )  ! interception (mm h2o/s)
             deallocate ( qinfl   )  ! infiltration (mm h2o/s)
             deallocate ( qdrip   )  ! throughfall (mm h2o/s)
