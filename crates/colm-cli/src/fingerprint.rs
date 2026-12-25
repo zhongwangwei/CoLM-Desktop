@@ -1126,6 +1126,7 @@ fn is_comparison_physics(key: &str) -> bool {
             | "DEF_SOLO_PFT"
             | "DEF_FAST_PC"
             | "DEF_PC_CROP_SPLIT"
+            | "DEF_PC_RAD_1D"
             | "DEF_SOILPAR_UPS_FIT"
             | "DEF_SOIL_REFL_SCHEME"
             | "DEF_LULCC_SCHEME"

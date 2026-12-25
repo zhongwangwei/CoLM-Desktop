@@ -1195,7 +1195,7 @@ ENDIF
    USE MOD_Const_PFT
    USE MOD_Vars_PFTimeInvariants
    USE MOD_Vars_PFTimeVariables
-   USE MOD_Namelist, only: DEF_USE_PC, DEF_PC_CROP_SPLIT
+   USE MOD_Namelist, only: DEF_USE_PC, DEF_PC_CROP_SPLIT, DEF_PC_RAD_1D
    IMPLICIT NONE
 
 !-------------------------- Dummy Arguments ----------------------------
@@ -1233,7 +1233,7 @@ ENDIF
 
          ! If defined DEF_PC_CROP_SPLIT, for crop PFTs, use 1D twostream model;
          ! Otherwise, set their value to PC 3D model results.
-         IF ( DEF_USE_PC .and. (.not.DEF_PC_CROP_SPLIT .or. p.lt.15) ) THEN
+         IF ( DEF_USE_PC .and. (.not.DEF_PC_RAD_1D) .and. (.not.DEF_PC_CROP_SPLIT .or. p.lt.15) ) THEN
             albv_p(:,:,i) = albv(:,:)
             tran_p(:,:,i) = tran(:,:)
             CYCLE

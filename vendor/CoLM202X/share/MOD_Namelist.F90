@@ -270,6 +270,9 @@ MODULE MOD_Namelist
    logical :: DEF_SOLO_PFT = .false.
    logical :: DEF_FAST_PC  = .true.
    logical :: DEF_PC_CROP_SPLIT = .true.
+   ! When DEF_USE_PC is .true., use 1D two-stream shortwave radiation for all PFTs
+   ! (keeping PC leaf optics and LeafTemperaturePC canopy aerodynamics unchanged).
+   logical :: DEF_PC_RAD_1D = .false.
    ! Use remotely sensed crown depth and crown aspect ratio data.
    logical :: DEF_RS_CROWN_STRUCTURE = .false.
    character(len=256) :: DEF_SUBGRID_SCHEME = 'LCT'
@@ -1538,6 +1541,7 @@ CONTAINS
       DEF_USE_PC,                             &
       DEF_FAST_PC,                            &
       DEF_PC_CROP_SPLIT,                      &
+      DEF_PC_RAD_1D,                          &
       DEF_RS_CROWN_STRUCTURE,                 &
       DEF_SOLO_PFT,                           &
       DEF_SUBGRID_SCHEME,                     &
@@ -2744,6 +2748,7 @@ CONTAINS
       CALL mpi_bcast (DEF_USE_PC                             ,1   ,mpi_logical   ,p_address_master ,p_comm_glb ,p_err)
       CALL mpi_bcast (DEF_FAST_PC                            ,1   ,mpi_logical   ,p_address_master ,p_comm_glb ,p_err)
       CALL mpi_bcast (DEF_PC_CROP_SPLIT                      ,1   ,mpi_logical   ,p_address_master ,p_comm_glb ,p_err)
+      CALL mpi_bcast (DEF_PC_RAD_1D                          ,1   ,mpi_logical   ,p_address_master ,p_comm_glb ,p_err)
       CALL mpi_bcast (DEF_SOLO_PFT                           ,1   ,mpi_logical   ,p_address_master ,p_comm_glb ,p_err)
       CALL mpi_bcast (DEF_SUBGRID_SCHEME                     ,256 ,mpi_character ,p_address_master ,p_comm_glb ,p_err)
 

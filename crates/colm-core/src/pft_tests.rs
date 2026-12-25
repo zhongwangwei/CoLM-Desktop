@@ -156,3 +156,80 @@ fn plant_community_stops_the_three_dimensional_range_at_the_first_crop() {
     odd.plant_community = true;
     assert!(odd.plant_community_pfts().is_err());
 }
+
+/// `DEF_PC_RAD_1D = .true.`：PC 模式下短波反照率全部走一维双流，但自然 PFT 仍保留
+/// `ThreeDCanopy_wrap` 计算的 `shade_fraction` 供 `LeafTemperaturePC` 使用。
+#[test]
+fn pc_rad_1d_uses_two_stream_for_all_pfts_and_preserves_shade_fraction() {
+    let make_patch = |pc_rad_1d| {
+        let mut p1 = parameters(1, 0.5);
+        p1.canopy_layer = 3;
+        let mut p2 = parameters(13, 0.3);
+        p2.canopy_layer = 1;
+        let mut p3 = parameters(15, 0.2);
+        p3.canopy_layer = 1;
+        let mut patch = PftPatch::new(
+            vec![p1, p2, p3],
+            vec![column(3.0, 0.5), column(2.0, 0.3), column(2.5, 0.2)],
+            2,
+        )
+        .unwrap();
+        patch.plant_community = true;
+        patch.pc_crop_split = true;
+        patch.pc_rad_1d = pc_rad_1d;
+        patch
+    };
+
+    let ground = ColdStartGroundAlbedo {
+        ground: [[0.10, 0.12], [0.22, 0.25]],
+        soil: [[0.10, 0.12], [0.22, 0.25]],
+        snow: [[0.80, 0.80], [0.55, 0.55]],
+        snow_age: 0.0,
+    };
+    let cosine_zenith = 0.7;
+    let lsai = 0.5 * 3.5 + 0.3 * 2.3 + 0.2 * 2.7;
+
+    let mut rad_3d = ColdStartRadiation {
+        albedo: [[0.0; 2]; 2],
+        sunlit_absorption: [[0.0; 2]; 2],
+        shaded_absorption: [[0.0; 2]; 2],
+        soil_absorption: [[0.0; 2]; 2],
+        snow_absorption: [[0.0; 2]; 2],
+        transmission: None,
+        snow_age: 0.0,
+        thermal_gap_fraction: 0.5,
+        direct_extinction: 0.0,
+        diffuse_extinction: 0.0,
+    };
+    let mut patch_3d = make_patch(false);
+    pc_canopy_radiation(&mut patch_3d, ground, cosine_zenith, lsai, false, &mut rad_3d).unwrap();
+
+    let mut rad_1d = rad_3d.clone();
+    rad_1d.thermal_gap_fraction = 0.5;
+    let mut patch_1d = make_patch(true);
+    pc_canopy_radiation(&mut patch_1d, ground, cosine_zenith, lsai, false, &mut rad_1d).unwrap();
+
+    // Compare against pure PFT 1D two-stream aggregation.
+    let mut patch_pft = make_patch(false);
+    patch_pft.plant_community = false;
+    let mut rad_pft = rad_3d.clone();
+    rad_pft.thermal_gap_fraction = 0.5;
+    let mut states = Vec::new();
+    for (p, c) in patch_pft.parameters.iter().zip(patch_pft.columns.iter_mut()) {
+        states.push(pft_two_stream(p, c, ground, cosine_zenith, false).unwrap());
+    }
+    let fracs: Vec<f64> = patch_pft.fractions().collect();
+    let expected = aggregate_pft_radiation(&states, &fracs, lsai, Some(&ground)).unwrap();
+
+    assert_eq!(rad_1d.albedo, expected.albedo);
+    assert_eq!(rad_1d.sunlit_absorption, expected.sunlit_absorption);
+    assert_eq!(rad_1d.shaded_absorption, expected.shaded_absorption);
+    // Natural PFTs keep the 3D shade_fraction for LeafTemperaturePC.
+    assert_eq!(patch_1d.columns[0].shade_fraction, patch_3d.columns[0].shade_fraction);
+    assert_eq!(patch_1d.columns[1].shade_fraction, patch_3d.columns[1].shade_fraction);
+    assert!(patch_1d.columns[0].shade_fraction.is_finite());
+    // Crop PFT keeps sentinel.
+    assert_eq!(patch_1d.columns[2].shade_fraction, MISSING);
+    // 1D two-stream differs from 3D on the same optics/state.
+    assert_ne!(rad_1d.albedo[1][0], rad_3d.albedo[1][0]);
+}

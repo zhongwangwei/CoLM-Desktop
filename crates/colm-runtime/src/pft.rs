@@ -447,6 +447,12 @@ impl PftTemplate {
             Some(_) => anyhow::bail!("DEF_PC_CROP_SPLIT must be a logical value"),
             None => true,
         };
+        // `DEF_PC_RAD_1D`（缺省 `.false.`）：PC 下短波辐射全部走一维 `twostream_mod`。
+        initial.pc_rad_1d = match document.get("DEF_PC_RAD_1D") {
+            Some(colm_namelist::Value::Bool(value)) => *value,
+            Some(_) => anyhow::bail!("DEF_PC_RAD_1D must be a logical value"),
+            None => false,
+        };
         Ok(Self {
             initial,
             plant_hydraulics,

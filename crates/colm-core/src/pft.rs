@@ -143,6 +143,8 @@ pub struct PftPatch {
     pub plant_community: bool,
     /// `DEF_PC_CROP_SPLIT`（缺省真）：PC 下作物 PFT（类 ≥ 15）改走一维 `twostream`/`LeafTemperature`。
     pub pc_crop_split: bool,
+    /// `DEF_PC_RAD_1D`（缺省假）：PC 下短波辐射全部走一维 `twostream_mod`（保留 `pc` 光学与 `fshade`）。
+    pub pc_rad_1d: bool,
 }
 
 impl PftPatch {
@@ -167,6 +169,7 @@ impl PftPatch {
             layers,
             plant_community: false,
             pc_crop_split: true,
+            pc_rad_1d: false,
         })
     }
 
@@ -619,30 +622,37 @@ fn pc_canopy_radiation(
             ground.ground,
             vegetation_snow,
         );
-        for (column, pft) in patch.columns[..natural].iter_mut().zip(&three_d.pft) {
-            column.sunlit_absorption = pft.sunlit_absorption;
-            column.shaded_absorption = pft.shaded_absorption;
-            column.thermal_gap_fraction = pft.thermal_gap_fraction;
-            column.shade_fraction = pft.shade_fraction;
-            column.direct_extinction = pft.direct_extinction;
-            column.diffuse_extinction = pft.diffuse_extinction;
-            states.push(ColdStartRadiation {
-                albedo: three_d.albedo,
-                sunlit_absorption: pft.sunlit_absorption,
-                shaded_absorption: pft.shaded_absorption,
-                soil_absorption: [[0.0; 2]; 2],
-                snow_absorption: [[0.0; 2]; 2],
-                transmission: Some(three_d.transmission),
-                snow_age: ground.snow_age,
-                thermal_gap_fraction: pft.thermal_gap_fraction,
-                direct_extinction: pft.direct_extinction,
-                diffuse_extinction: pft.diffuse_extinction,
-            });
+        if patch.pc_rad_1d {
+            for (column, pft) in patch.columns[..natural].iter_mut().zip(&three_d.pft) {
+                column.shade_fraction = pft.shade_fraction;
+            }
+        } else {
+            for (column, pft) in patch.columns[..natural].iter_mut().zip(&three_d.pft) {
+                column.sunlit_absorption = pft.sunlit_absorption;
+                column.shaded_absorption = pft.shaded_absorption;
+                column.thermal_gap_fraction = pft.thermal_gap_fraction;
+                column.shade_fraction = pft.shade_fraction;
+                column.direct_extinction = pft.direct_extinction;
+                column.diffuse_extinction = pft.diffuse_extinction;
+                states.push(ColdStartRadiation {
+                    albedo: three_d.albedo,
+                    sunlit_absorption: pft.sunlit_absorption,
+                    shaded_absorption: pft.shaded_absorption,
+                    soil_absorption: [[0.0; 2]; 2],
+                    snow_absorption: [[0.0; 2]; 2],
+                    transmission: Some(three_d.transmission),
+                    snow_age: ground.snow_age,
+                    thermal_gap_fraction: pft.thermal_gap_fraction,
+                    direct_extinction: pft.direct_extinction,
+                    diffuse_extinction: pft.diffuse_extinction,
+                });
+            }
         }
     }
-    for (parameters, column) in patch.parameters[natural..]
+    let two_stream_start = if patch.pc_rad_1d { 0 } else { natural };
+    for (parameters, column) in patch.parameters[two_stream_start..]
         .iter()
-        .zip(patch.columns[natural..].iter_mut())
+        .zip(patch.columns[two_stream_start..].iter_mut())
     {
         states.push(pft_two_stream(
             parameters,

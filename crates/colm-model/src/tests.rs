@@ -349,6 +349,7 @@ fn coefficients_are_frozen_but_all_scheme_controls_are_case_owned() {
         "DEF_SOLO_PFT",
         "DEF_FAST_PC",
         "DEF_PC_CROP_SPLIT",
+        "DEF_PC_RAD_1D",
         "DEF_GRIDBASED_ROUTING_MAX_DT",
     ] {
         assert!(!is_model_field(key), "{key}");
