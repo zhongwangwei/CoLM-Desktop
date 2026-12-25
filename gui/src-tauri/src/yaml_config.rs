@@ -101,18 +101,57 @@ pub async fn import_yaml_config(
 
     let out_override = out_dir.filter(|p| !p.trim().is_empty()).map(PathBuf::from);
     let path_str = path.to_string_lossy().to_string();
+    let load_path = path.clone();
+
+    let (loaded, report) = tauri::async_runtime::spawn_blocking(move || {
+        let loaded = colm_config::load_config(&load_path).map_err(|e| format!("{e:#}"))?;
+        let report = colm_config::validate_config(&loaded, false);
+        Ok::<_, String>((loaded, report))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if !report.ok {
+        return Err(format!(
+            "YAML 校验失败（{} 个错误）：{}",
+            report.errors.len(),
+            report.errors.join("；")
+        ));
+    }
+
+    let default_root = resolve_default_root(&loaded.config.paths.root, &path);
+    let effective_out = match out_override {
+        Some(dir) => Some(dir),
+        None if needs_local_output_folder_picker(
+            &default_root,
+            loaded.config.execution.host.is_some(),
+        ) =>
+        {
+            match rfd::AsyncFileDialog::new()
+                .set_title("选择 YAML 本地渲染输出目录")
+                .pick_folder()
+                .await
+                .map(|h| h.path().to_path_buf())
+            {
+                Some(picked) => Some(picked),
+                None => {
+                    return Ok(ImportYamlResult {
+                        cancelled: true,
+                        yaml_path: None,
+                        root: None,
+                        cases: Vec::new(),
+                        scripts: Vec::new(),
+                        warnings: Vec::new(),
+                        first_case_dir: None,
+                    });
+                }
+            }
+        }
+        None => None,
+    };
 
     tauri::async_runtime::spawn_blocking(move || {
-        let loaded = colm_config::load_config(&path).map_err(|e| format!("{e:#}"))?;
-        let report = colm_config::validate_config(&loaded, false);
-        if !report.ok {
-            return Err(format!(
-                "YAML 校验失败（{} 个错误）：{}",
-                report.errors.len(),
-                report.errors.join("；")
-            ));
-        }
-        let rendered = colm_config::render_project(&loaded, out_override.as_deref())
+        let rendered = colm_config::render_project(&loaded, effective_out.as_deref())
             .map_err(|e| format!("{e:#}"))?;
         let first_case_dir = rendered
             .cases
@@ -138,6 +177,64 @@ pub async fn import_yaml_config(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn resolve_default_root(paths_root: &str, yaml_path: &Path) -> PathBuf {
+    let candidate = PathBuf::from(paths_root);
+    if candidate.is_relative() {
+        yaml_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or(candidate.clone(), |base| base.join(candidate))
+    } else {
+        candidate
+    }
+}
+
+fn needs_local_output_folder_picker(target_root: &Path, has_remote_host: bool) -> bool {
+    if has_remote_host {
+        return true;
+    }
+    let mut cursor = target_root;
+    while !cursor.exists() {
+        match cursor.parent() {
+            Some(parent) if parent != cursor => cursor = parent,
+            _ => return true,
+        }
+    }
+    // If nearest existing ancestor is the filesystem root `/` (e.g. `/tera11/...` on macOS)
+    // or marked read-only, prompt the user to pick a writable local directory.
+    if cursor.parent().is_none() {
+        return true;
+    }
+    std::fs::metadata(cursor).is_ok_and(|meta| meta.permissions().readonly())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_and_root_level_paths_require_folder_picker() {
+        let tmp = std::env::temp_dir().join(format!("colm-yaml-picker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        assert!(needs_local_output_folder_picker(&tmp, true));
+        assert!(needs_local_output_folder_picker(
+            Path::new("/nonexistent_cluster_mount_xyz/run"),
+            false
+        ));
+        assert!(!needs_local_output_folder_picker(&tmp.join("sub"), false));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn relative_default_root_resolves_against_yaml_parent() {
+        let resolved = resolve_default_root("./run_dir", Path::new("/Users/me/proj/colm.yaml"));
+        assert_eq!(resolved, PathBuf::from("/Users/me/proj/./run_dir"));
+    }
 }
 
 #[tauri::command]

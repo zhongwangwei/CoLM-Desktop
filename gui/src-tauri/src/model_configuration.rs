@@ -561,7 +561,7 @@ fn parent_gate(field: &colm_schema::Field, reason: Option<&str>) -> Option<&'sta
         "USE_SITE_dbedrock" => Some("DEF_USE_BEDROCK"),
         "DEF_MEDLYN_G1" | "DEF_MEDLYN_G0" => Some("DEF_USE_MEDLYNST"),
         "DEF_WUE_LAMBDA" => Some("DEF_USE_WUEST"),
-        "DEF_PC_CROP_SPLIT" => Some("DEF_USE_PC"),
+        "DEF_PC_CROP_SPLIT" | "DEF_PC_RAD_1D" => Some("DEF_USE_PC"),
         "DEF_GridRiverLake_FloodInfiltMax" => Some("DEF_GridRiverLake_FloodFeedback"),
         _ if name.starts_with("DEF_TUNING_IRRIGATION_") => Some("DEF_USE_IRRIGATION"),
         _ if name.starts_with("DEF_PH_") || colm_case::land_cover::needs_plant_hydraulics(name) => {

@@ -82,9 +82,13 @@ export default function CasesPage() {
   const [forcingInputError, setForcingInputError] = useState('');
   const [forcingProbe, setForcingProbe] = useState<ForcingLayoutProbe | null>(null);
   const [forcingPicker, setForcingPicker] = useState(false);
-  const [yamlNotice, setYamlNotice] = useState<{ tone: 'info' | 'error'; text: string } | null>(
-    null,
-  );
+  const [yamlNotice, setYamlNotice] = useState<{
+    tone: 'info' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
+  const [yamlTemplateKind, setYamlTemplateKind] = useState<
+    'latlon' | 'single_point' | 'unstructured' | 'catchment'
+  >('latlon');
   async function handleImportYaml() {
     setYamlNotice(null);
     try {
@@ -96,11 +100,15 @@ export default function CasesPage() {
         first_case_dir?: string | null;
       }>('import_yaml_config', { yamlPath: null, outDir: null });
       if (res.cancelled) return;
-      const msg = t(
+      const baseMsg = t(
         `已导入并生成 ${res.cases.length} 个算例到：${res.root ?? ''}`,
         `Imported and rendered ${res.cases.length} case(s) to: ${res.root ?? ''}`,
       );
-      setYamlNotice({ tone: 'info', text: msg });
+      const hasWarnings = res.warnings.length > 0;
+      const msg = hasWarnings
+        ? `${baseMsg}（${t('警告', 'Warnings')}：${res.warnings.join('；')}）`
+        : baseMsg;
+      setYamlNotice({ tone: hasWarnings ? 'warning' : 'info', text: msg });
       notify(msg);
       if (res.first_case_dir) {
         try {
@@ -119,13 +127,13 @@ export default function CasesPage() {
     setYamlNotice(null);
     try {
       const res = await invoke<{ cancelled: boolean; path?: string | null }>('init_yaml_template', {
-        kind: 'latlon',
+        kind: yamlTemplateKind,
         outPath: null,
       });
       if (res.cancelled) return;
       const msg = t(
-        `已保存注释版 YAML 模板到：${res.path ?? ''}`,
-        `Saved commented YAML template to: ${res.path ?? ''}`,
+        `已保存注释版 YAML 模板 (${yamlTemplateKind}) 到：${res.path ?? ''}`,
+        `Saved commented YAML template (${yamlTemplateKind}) to: ${res.path ?? ''}`,
       );
       setYamlNotice({ tone: 'info', text: msg });
       notify(msg);
@@ -1209,6 +1217,27 @@ export default function CasesPage() {
               label={t('导入 YAML', 'Import YAML')}
               run={handleImportYaml}
             />
+            <Select
+              aria-label={t('YAML 模板算例类型', 'YAML template case kind')}
+              value={yamlTemplateKind}
+              style={{ width: 'auto' }}
+              onChange={(e) =>
+                setYamlTemplateKind(
+                  e.target.value as 'latlon' | 'single_point' | 'unstructured' | 'catchment',
+                )
+              }
+            >
+              <option value="latlon">{t('经纬网格 (latlon)', 'Lat-Lon (latlon)')}</option>
+              <option value="single_point">
+                {t('单点站点 (single_point)', 'Single point (single_point)')}
+              </option>
+              <option value="unstructured">
+                {t('非结构网格 (unstructured)', 'Unstructured (unstructured)')}
+              </option>
+              <option value="catchment">
+                {t('流域网格 (catchment)', 'Catchment (catchment)')}
+              </option>
+            </Select>
             <ActionButton
               action="case-init-yaml"
               label={t('保存 YAML 模板', 'Save YAML template')}

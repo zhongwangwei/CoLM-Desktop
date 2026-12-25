@@ -1,4 +1,4 @@
-# 附录 A：配置字段总表（965 项）
+# 附录 A：配置字段总表（966 项）
 
 本表由 `xtask parameter-audit` 的 schema 字段表生成；类型与默认值使用 namelist 展示格式，覆盖桌面端当前 schema。默认值来自当前目录，并非冻结模型或运行算例的有效值。`文件` 列表示字段写进哪个 namelist（`nl_colm` = case.nml，`nl_colm_forcing` = forcing.nml，`nl_colm_history` = history.nml，其余为材料/同位素等扩展 namelist）。`派生` 为“是”的字段由程序覆盖，界面上应视为只读。`依赖宏` 表示该字段只有在对应编译宏开启的内核里才有意义。
 
@@ -36,1020 +36,1021 @@
 | 21 | `DEF_LANDONLY` | 地表数据 | `nl_colm` | logical | `.true.` |  |  |  |  |
 | 22 | `DEF_LULCC_SCHEME` | 地表数据 | `nl_colm` | integer | `1` | 1, 2 |  |  |  |
 | 23 | `DEF_PC_CROP_SPLIT` | 地表数据 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 24 | `DEF_SOIL_REFL_SCHEME` | 地表数据 | `nl_colm` | integer | `2` | 1, 2 |  |  |  |
-| 25 | `DEF_SOLO_PFT` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 26 | `DEF_SUBGRID_SCHEME` | 地表数据 | `nl_colm` | character(len=256) | `LCT` |  |  |  |  |
-| 27 | `DEF_Srfdata_CompressLevel` | 地表数据 | `nl_colm` | integer | `1` |  |  |  |  |
-| 28 | `DEF_USE_DOMINANT_PATCHTYPE` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 29 | `DEF_USE_LCT` | 地表数据 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 30 | `DEF_USE_LULCC` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 31 | `DEF_USE_PC` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 32 | `DEF_USE_PFT` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 33 | `DEF_USE_SOILPAR_UPS_FIT` | 地表数据 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 34 | `DEF_dir_existing_srfdata` | 地表数据 | `nl_colm` | character(len=256) | `path/to/landdata` |  |  |  |  |
-| 35 | `DEF_dir_rawdata` | 地表数据 | `nl_colm` | character(len=256) | `path/to/rawdata/` |  |  |  |  |
-| 36 | `DEF_rawdata_namelist` | 地表数据 | `nl_colm` | character(len=256) | `./rawdata/colm2024.nml` |  |  |  |  |
-| 37 | `USE_srfdata_from_3D_gridded_data` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 38 | `USE_srfdata_from_larger_region` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 39 | `USE_zip_for_aggregation` | 地表数据 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 24 | `DEF_PC_RAD_1D` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 25 | `DEF_SOIL_REFL_SCHEME` | 地表数据 | `nl_colm` | integer | `2` | 1, 2 |  |  |  |
+| 26 | `DEF_SOLO_PFT` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 27 | `DEF_SUBGRID_SCHEME` | 地表数据 | `nl_colm` | character(len=256) | `LCT` |  |  |  |  |
+| 28 | `DEF_Srfdata_CompressLevel` | 地表数据 | `nl_colm` | integer | `1` |  |  |  |  |
+| 29 | `DEF_USE_DOMINANT_PATCHTYPE` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 30 | `DEF_USE_LCT` | 地表数据 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 31 | `DEF_USE_LULCC` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 32 | `DEF_USE_PC` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 33 | `DEF_USE_PFT` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 34 | `DEF_USE_SOILPAR_UPS_FIT` | 地表数据 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 35 | `DEF_dir_existing_srfdata` | 地表数据 | `nl_colm` | character(len=256) | `path/to/landdata` |  |  |  |  |
+| 36 | `DEF_dir_rawdata` | 地表数据 | `nl_colm` | character(len=256) | `path/to/rawdata/` |  |  |  |  |
+| 37 | `DEF_rawdata_namelist` | 地表数据 | `nl_colm` | character(len=256) | `./rawdata/colm2024.nml` |  |  |  |  |
+| 38 | `USE_srfdata_from_3D_gridded_data` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 39 | `USE_srfdata_from_larger_region` | 地表数据 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 40 | `USE_zip_for_aggregation` | 地表数据 | `nl_colm` | logical | `.true.` |  |  |  |  |
 
 ## 城市
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 40 | `DEF_URBAN_BEM` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 41 | `DEF_URBAN_LUCY` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 42 | `DEF_URBAN_ONLY` | 城市 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 43 | `DEF_URBAN_RUN` | 城市 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 44 | `DEF_URBAN_TREE` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 45 | `DEF_URBAN_WATER` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 46 | `DEF_URBAN_type_scheme` | 城市 | `nl_colm` | integer | `2` | 1, 2 |  |  |  |
-| 47 | `DEF_USE_CANYON_HWR` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 48 | `USE_SITE_urban_ecology` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 49 | `USE_SITE_urban_geometry` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 50 | `USE_SITE_urban_human` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 51 | `USE_SITE_urban_radiation` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 52 | `USE_SITE_urban_thermal` | 城市 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 41 | `DEF_URBAN_BEM` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 42 | `DEF_URBAN_LUCY` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 43 | `DEF_URBAN_ONLY` | 城市 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 44 | `DEF_URBAN_RUN` | 城市 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 45 | `DEF_URBAN_TREE` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 46 | `DEF_URBAN_WATER` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 47 | `DEF_URBAN_type_scheme` | 城市 | `nl_colm` | integer | `2` | 1, 2 |  |  |  |
+| 48 | `DEF_USE_CANYON_HWR` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 49 | `USE_SITE_urban_ecology` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 50 | `USE_SITE_urban_geometry` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 51 | `USE_SITE_urban_human` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 52 | `USE_SITE_urban_radiation` | 城市 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 53 | `USE_SITE_urban_thermal` | 城市 | `nl_colm` | logical | `.false.` |  |  |  |  |
 
 ## 强迫场
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 53 | `DEF_DS_HiresTopographyDataDir` | 强迫场 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
-| 54 | `DEF_DS_LONGWAVE_LAPSE_RATE` | 强迫场 | `nl_colm` | real | `0.032` |  |  |  | Glacier longwave lapse rate [W m-2 m-1] |
-| 55 | `DEF_DS_LONGWAVE_LIMIT` | 强迫场 | `nl_colm` | real | `0.5` |  |  |  | Relative longwave correction limit [0,1] |
-| 56 | `DEF_DS_SHORTWAVE_LIMIT` | 强迫场 | `nl_colm` | real | `0.5` |  |  |  | Full-mode relative shortwave correction limit [0,1] |
-| 57 | `DEF_DS_SHORTWAVE_SIMPLE_LIMIT` | 强迫场 | `nl_colm` | real | `0.2` |  |  |  | Simple-mode relative shortwave correction limit [0,1] |
-| 58 | `DEF_DS_TEMP_LAPSE_RATE` | 强迫场 | `nl_colm` | real | `0.006` |  |  |  | Temperature lapse rate [K m-1] |
-| 59 | `DEF_DS_longwave_adjust_scheme` | 强迫场 | `nl_colm` | character(len=5) | `II` | I, II |  |  |  |
-| 60 | `DEF_DS_precipitation_adjust_scheme` | 强迫场 | `nl_colm` | character(len=5) | `I` | I, II, III |  |  |  |
-| 61 | `DEF_Forcing_Interp_Method` | 强迫场 | `nl_colm` | character(len=20) | `arealweight` | arealweight, bilinear |  |  | 'arealweight' (default) or 'bilinear' |
-| 62 | `DEF_USE_CBL_HEIGHT` | 强迫场 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 63 | `DEF_USE_ClimForcing_for_Spinup` | 强迫场 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 64 | `DEF_USE_Forcing_Downscaling` | 强迫场 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 65 | `DEF_USE_Forcing_Downscaling_Simple` | 强迫场 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 66 | `DEF_dir_forcing` | 强迫场 | `nl_colm_forcing` | character(len=256) | `path/to/forcing/data` |  |  |  |  |
-| 67 | `DEF_forcing%CBL_dtime` | 强迫场 | `nl_colm_forcing` | integer | `21600` |  |  |  |  |
-| 68 | `DEF_forcing%CBL_fprefix` | 强迫场 | `nl_colm_forcing` | character(len=256) | `TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.` |  |  |  |  |
-| 69 | `DEF_forcing%CBL_offset` | 强迫场 | `nl_colm_forcing` | integer | `10800` |  |  |  |  |
-| 70 | `DEF_forcing%CBL_tintalgo` | 强迫场 | `nl_colm_forcing` | character(len=256) | `linear` |  |  |  |  |
-| 71 | `DEF_forcing%CBL_vname` | 强迫场 | `nl_colm_forcing` | character(len=256) | `blh` |  |  |  |  |
-| 72 | `DEF_forcing%HEIGHT_Q` | 强迫场 | `nl_colm_forcing` | real | `50.` |  |  |  |  |
-| 73 | `DEF_forcing%HEIGHT_T` | 强迫场 | `nl_colm_forcing` | real | `50.` |  |  |  |  |
-| 74 | `DEF_forcing%HEIGHT_V` | 强迫场 | `nl_colm_forcing` | real | `100.0` |  |  |  |  |
-| 75 | `DEF_forcing%HEIGHT_mode` | 强迫场 | `nl_colm_forcing` | character(len=256) | `absolute` |  |  |  |  |
-| 76 | `DEF_forcing%NVAR` | 强迫场 | `nl_colm_forcing` | integer | `8` |  |  |  | variable number of forcing data |
-| 77 | `DEF_forcing%data2d` | 强迫场 | `nl_colm_forcing` | logical | `.true.` |  |  |  | data in 2 dimension (lon, lat) |
-| 78 | `DEF_forcing%dataset` | 强迫场 | `nl_colm_forcing` | character(len=256) | `CRUNCEP` | CPL7, CRUNCEPV4, CRUNCEPV7, GSWP2, GSWP3, POINT, PRINCETON, QIAN |  |  |  |
-| 79 | `DEF_forcing%dim2d` | 强迫场 | `nl_colm_forcing` | logical | `.true.` |  |  |  | lat/lon value in 2 dimension (lon, lat) |
-| 80 | `DEF_forcing%dtime` | 强迫场 | `nl_colm_forcing` | integer | `(/21600,21600,21600,21600,0,21600,21600,21600/)` |  |  |  |  |
-| 81 | `DEF_forcing%endmo` | 强迫场 | `nl_colm_forcing` | integer | `12` |  |  |  | end month of forcing data |
-| 82 | `DEF_forcing%endyr` | 强迫场 | `nl_colm_forcing` | integer | `2003` |  |  |  | end year of forcing data |
-| 83 | `DEF_forcing%fprefix` | 强迫场 | `nl_colm_forcing` | character(len=256) | `(/ 'TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.', 'TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.', 'TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.', 'Precip6Hrly/clmforc.cruncep.V4.c2011.0.5d.Prec.', 'NULL                                           ', 'TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.', 'Solar6Hrly/clmforc.cruncep.V4.c2011.0.5d.Solr. ', 'TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.' /)` |  |  |  |  |
-| 84 | `DEF_forcing%groupby` | 强迫场 | `nl_colm_forcing` | character(len=256) | `month` | day, month, year |  |  | file grouped by year/month |
-| 85 | `DEF_forcing%has_missing_value` | 强迫场 | `nl_colm_forcing` | logical | `.false.` |  |  |  |  |
-| 86 | `DEF_forcing%hightdim` | 强迫场 | `nl_colm_forcing` | logical | `.false.` |  |  |  | have "z" dimension |
-| 87 | `DEF_forcing%latname` | 强迫场 | `nl_colm_forcing` | character(len=256) | `LATIXY` |  |  |  | dimension name of latitude |
-| 88 | `DEF_forcing%leapyear` | 强迫场 | `nl_colm_forcing` | logical | `.false.` |  |  |  | leapyear calendar |
-| 89 | `DEF_forcing%lonname` | 强迫场 | `nl_colm_forcing` | character(len=256) | `LONGXY` |  |  |  | dimension name of longitude |
-| 90 | `DEF_forcing%missing_value_name` | 强迫场 | `nl_colm_forcing` | character(len=256) | `missing_value` |  |  |  |  |
-| 91 | `DEF_forcing%nlands` | 强迫场 | `nl_colm_forcing` | integer | `1` |  |  |  | land grid number in 1d |
-| 92 | `DEF_forcing%offset` | 强迫场 | `nl_colm_forcing` | integer | `(/10800,10800,10800,10800,0,10800,0,10800/)` |  |  |  |  |
-| 93 | `DEF_forcing%regbnd` | 强迫场 | `nl_colm_forcing` | real | `(/-90.0, 90.0, -180.0, 180.0/)` |  |  |  |  |
-| 94 | `DEF_forcing%regional` | 强迫场 | `nl_colm_forcing` | logical | `.false.` |  |  |  |  |
-| 95 | `DEF_forcing%solarin_all_band` | 强迫场 | `nl_colm_forcing` | logical | `.true.` |  |  |  |  |
-| 96 | `DEF_forcing%startmo` | 强迫场 | `nl_colm_forcing` | integer | `1` |  |  |  | start month of forcing data |
-| 97 | `DEF_forcing%startyr` | 强迫场 | `nl_colm_forcing` | integer | `2000` |  |  |  | start year of forcing data |
-| 98 | `DEF_forcing%timelog` | 强迫场 | `nl_colm_forcing` | character(len=256) | `(/ 'instant ','instant ','instant ','forward ', 'NULL    ','instant ','forward ','forward ' /)` |  |  |  |  |
-| 99 | `DEF_forcing%tintalgo` | 强迫场 | `nl_colm_forcing` | character(len=256) | `(/ 'linear ','linear ','linear ','nearest', 'NULL   ','linear ','coszen ','linear ' /)` |  |  |  |  |
-| 100 | `DEF_forcing%vname` | 强迫场 | `nl_colm_forcing` | character(len=256) | `(/ 'TBOT    ','QBOT    ','PSRF    ','PRECTmms', 'NULL    ','WIND    ','FSDS    ','FLDS    ' /)` |  |  |  |  |
+| 54 | `DEF_DS_HiresTopographyDataDir` | 强迫场 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 55 | `DEF_DS_LONGWAVE_LAPSE_RATE` | 强迫场 | `nl_colm` | real | `0.032` |  |  |  | Glacier longwave lapse rate [W m-2 m-1] |
+| 56 | `DEF_DS_LONGWAVE_LIMIT` | 强迫场 | `nl_colm` | real | `0.5` |  |  |  | Relative longwave correction limit [0,1] |
+| 57 | `DEF_DS_SHORTWAVE_LIMIT` | 强迫场 | `nl_colm` | real | `0.5` |  |  |  | Full-mode relative shortwave correction limit [0,1] |
+| 58 | `DEF_DS_SHORTWAVE_SIMPLE_LIMIT` | 强迫场 | `nl_colm` | real | `0.2` |  |  |  | Simple-mode relative shortwave correction limit [0,1] |
+| 59 | `DEF_DS_TEMP_LAPSE_RATE` | 强迫场 | `nl_colm` | real | `0.006` |  |  |  | Temperature lapse rate [K m-1] |
+| 60 | `DEF_DS_longwave_adjust_scheme` | 强迫场 | `nl_colm` | character(len=5) | `II` | I, II |  |  |  |
+| 61 | `DEF_DS_precipitation_adjust_scheme` | 强迫场 | `nl_colm` | character(len=5) | `I` | I, II, III |  |  |  |
+| 62 | `DEF_Forcing_Interp_Method` | 强迫场 | `nl_colm` | character(len=20) | `arealweight` | arealweight, bilinear |  |  | 'arealweight' (default) or 'bilinear' |
+| 63 | `DEF_USE_CBL_HEIGHT` | 强迫场 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 64 | `DEF_USE_ClimForcing_for_Spinup` | 强迫场 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 65 | `DEF_USE_Forcing_Downscaling` | 强迫场 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 66 | `DEF_USE_Forcing_Downscaling_Simple` | 强迫场 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 67 | `DEF_dir_forcing` | 强迫场 | `nl_colm_forcing` | character(len=256) | `path/to/forcing/data` |  |  |  |  |
+| 68 | `DEF_forcing%CBL_dtime` | 强迫场 | `nl_colm_forcing` | integer | `21600` |  |  |  |  |
+| 69 | `DEF_forcing%CBL_fprefix` | 强迫场 | `nl_colm_forcing` | character(len=256) | `TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.` |  |  |  |  |
+| 70 | `DEF_forcing%CBL_offset` | 强迫场 | `nl_colm_forcing` | integer | `10800` |  |  |  |  |
+| 71 | `DEF_forcing%CBL_tintalgo` | 强迫场 | `nl_colm_forcing` | character(len=256) | `linear` |  |  |  |  |
+| 72 | `DEF_forcing%CBL_vname` | 强迫场 | `nl_colm_forcing` | character(len=256) | `blh` |  |  |  |  |
+| 73 | `DEF_forcing%HEIGHT_Q` | 强迫场 | `nl_colm_forcing` | real | `50.` |  |  |  |  |
+| 74 | `DEF_forcing%HEIGHT_T` | 强迫场 | `nl_colm_forcing` | real | `50.` |  |  |  |  |
+| 75 | `DEF_forcing%HEIGHT_V` | 强迫场 | `nl_colm_forcing` | real | `100.0` |  |  |  |  |
+| 76 | `DEF_forcing%HEIGHT_mode` | 强迫场 | `nl_colm_forcing` | character(len=256) | `absolute` |  |  |  |  |
+| 77 | `DEF_forcing%NVAR` | 强迫场 | `nl_colm_forcing` | integer | `8` |  |  |  | variable number of forcing data |
+| 78 | `DEF_forcing%data2d` | 强迫场 | `nl_colm_forcing` | logical | `.true.` |  |  |  | data in 2 dimension (lon, lat) |
+| 79 | `DEF_forcing%dataset` | 强迫场 | `nl_colm_forcing` | character(len=256) | `CRUNCEP` | CPL7, CRUNCEPV4, CRUNCEPV7, GSWP2, GSWP3, POINT, PRINCETON, QIAN |  |  |  |
+| 80 | `DEF_forcing%dim2d` | 强迫场 | `nl_colm_forcing` | logical | `.true.` |  |  |  | lat/lon value in 2 dimension (lon, lat) |
+| 81 | `DEF_forcing%dtime` | 强迫场 | `nl_colm_forcing` | integer | `(/21600,21600,21600,21600,0,21600,21600,21600/)` |  |  |  |  |
+| 82 | `DEF_forcing%endmo` | 强迫场 | `nl_colm_forcing` | integer | `12` |  |  |  | end month of forcing data |
+| 83 | `DEF_forcing%endyr` | 强迫场 | `nl_colm_forcing` | integer | `2003` |  |  |  | end year of forcing data |
+| 84 | `DEF_forcing%fprefix` | 强迫场 | `nl_colm_forcing` | character(len=256) | `(/ 'TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.', 'TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.', 'TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.', 'Precip6Hrly/clmforc.cruncep.V4.c2011.0.5d.Prec.', 'NULL                                           ', 'TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.', 'Solar6Hrly/clmforc.cruncep.V4.c2011.0.5d.Solr. ', 'TPHWL6Hrly/clmforc.cruncep.V4.c2011.0.5d.TPQWL.' /)` |  |  |  |  |
+| 85 | `DEF_forcing%groupby` | 强迫场 | `nl_colm_forcing` | character(len=256) | `month` | day, month, year |  |  | file grouped by year/month |
+| 86 | `DEF_forcing%has_missing_value` | 强迫场 | `nl_colm_forcing` | logical | `.false.` |  |  |  |  |
+| 87 | `DEF_forcing%hightdim` | 强迫场 | `nl_colm_forcing` | logical | `.false.` |  |  |  | have "z" dimension |
+| 88 | `DEF_forcing%latname` | 强迫场 | `nl_colm_forcing` | character(len=256) | `LATIXY` |  |  |  | dimension name of latitude |
+| 89 | `DEF_forcing%leapyear` | 强迫场 | `nl_colm_forcing` | logical | `.false.` |  |  |  | leapyear calendar |
+| 90 | `DEF_forcing%lonname` | 强迫场 | `nl_colm_forcing` | character(len=256) | `LONGXY` |  |  |  | dimension name of longitude |
+| 91 | `DEF_forcing%missing_value_name` | 强迫场 | `nl_colm_forcing` | character(len=256) | `missing_value` |  |  |  |  |
+| 92 | `DEF_forcing%nlands` | 强迫场 | `nl_colm_forcing` | integer | `1` |  |  |  | land grid number in 1d |
+| 93 | `DEF_forcing%offset` | 强迫场 | `nl_colm_forcing` | integer | `(/10800,10800,10800,10800,0,10800,0,10800/)` |  |  |  |  |
+| 94 | `DEF_forcing%regbnd` | 强迫场 | `nl_colm_forcing` | real | `(/-90.0, 90.0, -180.0, 180.0/)` |  |  |  |  |
+| 95 | `DEF_forcing%regional` | 强迫场 | `nl_colm_forcing` | logical | `.false.` |  |  |  |  |
+| 96 | `DEF_forcing%solarin_all_band` | 强迫场 | `nl_colm_forcing` | logical | `.true.` |  |  |  |  |
+| 97 | `DEF_forcing%startmo` | 强迫场 | `nl_colm_forcing` | integer | `1` |  |  |  | start month of forcing data |
+| 98 | `DEF_forcing%startyr` | 强迫场 | `nl_colm_forcing` | integer | `2000` |  |  |  | start year of forcing data |
+| 99 | `DEF_forcing%timelog` | 强迫场 | `nl_colm_forcing` | character(len=256) | `(/ 'instant ','instant ','instant ','forward ', 'NULL    ','instant ','forward ','forward ' /)` |  |  |  |  |
+| 100 | `DEF_forcing%tintalgo` | 强迫场 | `nl_colm_forcing` | character(len=256) | `(/ 'linear ','linear ','linear ','nearest', 'NULL   ','linear ','coszen ','linear ' /)` |  |  |  |  |
+| 101 | `DEF_forcing%vname` | 强迫场 | `nl_colm_forcing` | character(len=256) | `(/ 'TBOT    ','QBOT    ','PSRF    ','PRECTmms', 'NULL    ','WIND    ','FSDS    ','FLDS    ' /)` |  |  |  |  |
 
 ## 数据同化
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 101 | `DEF_DA_ENS_NUM` | 数据同化 | `nl_colm` | integer | `20` |  | DataAssimilation |  |  |
-| 102 | `DEF_DA_ENS_SM` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
-| 103 | `DEF_DA_RTM_diel` | 数据同化 | `nl_colm` | integer | `0` | 0, 1, 2, 3 | DataAssimilation |  |  |
-| 104 | `DEF_DA_RTM_rough` | 数据同化 | `nl_colm` | integer | `0` | 0, 1, 2, 3 | DataAssimilation |  |  |
-| 105 | `DEF_DA_SM` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
-| 106 | `DEF_DA_SM_FY` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
-| 107 | `DEF_DA_SM_SMAP` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
-| 108 | `DEF_DA_SM_SYNOP` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
-| 109 | `DEF_DA_TWS` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
-| 110 | `DEF_DA_TWS_GRACE` | 数据同化 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 111 | `DEF_DA_obsdir` | 数据同化 | `nl_colm` | character(len=256) | `null` |  | DataAssimilation |  |  |
+| 102 | `DEF_DA_ENS_NUM` | 数据同化 | `nl_colm` | integer | `20` |  | DataAssimilation |  |  |
+| 103 | `DEF_DA_ENS_SM` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
+| 104 | `DEF_DA_RTM_diel` | 数据同化 | `nl_colm` | integer | `0` | 0, 1, 2, 3 | DataAssimilation |  |  |
+| 105 | `DEF_DA_RTM_rough` | 数据同化 | `nl_colm` | integer | `0` | 0, 1, 2, 3 | DataAssimilation |  |  |
+| 106 | `DEF_DA_SM` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
+| 107 | `DEF_DA_SM_FY` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
+| 108 | `DEF_DA_SM_SMAP` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
+| 109 | `DEF_DA_SM_SYNOP` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
+| 110 | `DEF_DA_TWS` | 数据同化 | `nl_colm` | logical | `.false.` |  | DataAssimilation |  |  |
+| 111 | `DEF_DA_TWS_GRACE` | 数据同化 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 112 | `DEF_DA_obsdir` | 数据同化 | `nl_colm` | character(len=256) | `null` |  | DataAssimilation |  |  |
 
 ## 文件与目录
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 112 | `DEF_dir_landdata` | 文件与目录 | `` | character(len=256) | `path/to/landdata` |  |  | 是 |  |
-| 113 | `DEF_dir_runtime` | 文件与目录 | `nl_colm` | character(len=256) | `path/to/runtime/` |  |  |  |  |
-| 114 | `DEF_forcing_namelist` | 文件与目录 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 113 | `DEF_dir_landdata` | 文件与目录 | `` | character(len=256) | `path/to/landdata` |  |  | 是 |  |
+| 114 | `DEF_dir_runtime` | 文件与目录 | `nl_colm` | character(len=256) | `path/to/runtime/` |  |  |  |  |
+| 115 | `DEF_forcing_namelist` | 文件与目录 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
 
 ## 时间与预热
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 115 | `DEF_simulation_time%end_day` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
-| 116 | `DEF_simulation_time%end_month` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
-| 117 | `DEF_simulation_time%end_sec` | 时间与预热 | `nl_colm` | integer | `0` |  |  |  |  |
-| 118 | `DEF_simulation_time%end_year` | 时间与预热 | `nl_colm` | integer | `2003` |  |  |  |  |
-| 119 | `DEF_simulation_time%greenwich` | 时间与预热 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 120 | `DEF_simulation_time%spinup_day` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
-| 121 | `DEF_simulation_time%spinup_month` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
-| 122 | `DEF_simulation_time%spinup_repeat` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
-| 123 | `DEF_simulation_time%spinup_sec` | 时间与预热 | `nl_colm` | integer | `0` |  |  |  |  |
-| 124 | `DEF_simulation_time%spinup_year` | 时间与预热 | `nl_colm` | integer | `0` |  |  |  |  |
-| 125 | `DEF_simulation_time%start_day` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
-| 126 | `DEF_simulation_time%start_month` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
-| 127 | `DEF_simulation_time%start_sec` | 时间与预热 | `nl_colm` | integer | `0` |  |  |  |  |
-| 128 | `DEF_simulation_time%start_year` | 时间与预热 | `nl_colm` | integer | `2000` |  |  |  |  |
-| 129 | `DEF_simulation_time%timestep` | 时间与预热 | `nl_colm` | real | `1800.` |  |  |  |  |
+| 116 | `DEF_simulation_time%end_day` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
+| 117 | `DEF_simulation_time%end_month` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
+| 118 | `DEF_simulation_time%end_sec` | 时间与预热 | `nl_colm` | integer | `0` |  |  |  |  |
+| 119 | `DEF_simulation_time%end_year` | 时间与预热 | `nl_colm` | integer | `2003` |  |  |  |  |
+| 120 | `DEF_simulation_time%greenwich` | 时间与预热 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 121 | `DEF_simulation_time%spinup_day` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
+| 122 | `DEF_simulation_time%spinup_month` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
+| 123 | `DEF_simulation_time%spinup_repeat` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
+| 124 | `DEF_simulation_time%spinup_sec` | 时间与预热 | `nl_colm` | integer | `0` |  |  |  |  |
+| 125 | `DEF_simulation_time%spinup_year` | 时间与预热 | `nl_colm` | integer | `0` |  |  |  |  |
+| 126 | `DEF_simulation_time%start_day` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
+| 127 | `DEF_simulation_time%start_month` | 时间与预热 | `nl_colm` | integer | `1` |  |  |  |  |
+| 128 | `DEF_simulation_time%start_sec` | 时间与预热 | `nl_colm` | integer | `0` |  |  |  |  |
+| 129 | `DEF_simulation_time%start_year` | 时间与预热 | `nl_colm` | integer | `2000` |  |  |  |  |
+| 130 | `DEF_simulation_time%timestep` | 时间与预热 | `nl_colm` | real | `1800.` |  |  |  |  |
 
 ## 材料
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 130 | `DEF_USE_NH4_LEACHING` | 材料 | `` | logical | `.false.` |  |  | 是 |  |
-| 131 | `DEF_wetland_finundation_scheme` | 材料 | `` | integer | `1` | 1, 2, 3, 4, 5, 6, 7 |  | 是 |  |
-| 132 | `DEF_file_GIEMS` | 材料 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
-| 133 | `DEF_ISO_CANOPY_EQUILIBRATION` | 材料 | `nl_colm_isotope_parameter` | real | `0.0` |  |  |  |  |
-| 134 | `DEF_ISO_CG_RELHUM_MAX` | 材料 | `nl_colm_isotope_parameter` | real | `0.99` |  |  |  |  |
-| 135 | `DEF_ISO_ICE_SUPERSAT_SLOPE` | 材料 | `nl_colm_isotope_parameter` | real | `0.003` |  |  |  |  |
-| 136 | `DEF_ISO_INIT_DELTA_H2_18O` | 材料 | `nl_colm_isotope_parameter` | real | `-10.` |  |  |  |  |
-| 137 | `DEF_ISO_INIT_DELTA_HDO` | 材料 | `nl_colm_isotope_parameter` | real | `-70.` |  |  |  |  |
-| 138 | `DEF_ISO_KINETIC_SCHEME` | 材料 | `nl_colm_isotope_parameter` | character(len=16) | `MERLIVAT1978` | CAPPA2003, MERLIVAT1978 |  |  |  |
-| 139 | `DEF_ISO_NSS_LEAF_PATH_LENGTH` | 材料 | `nl_colm_isotope_parameter` | real | `0.01` |  |  |  |  |
-| 140 | `DEF_ISO_NSS_LEAF_RB` | 材料 | `nl_colm_isotope_parameter` | real | `100.` |  |  |  |  |
-| 141 | `DEF_ISO_NSS_LEAF_WATER_PER_LAI` | 材料 | `nl_colm_isotope_parameter` | real | `0.12` |  |  |  |  |
-| 142 | `DEF_ISO_OPEN_WATER_KINETIC` | 材料 | `nl_colm_isotope_parameter` | character(len=16) | `MJ79` | EXPONENT, MJ79 |  |  |  |
-| 143 | `DEF_ISO_REF_RATIO_H2_18O` | 材料 | `nl_colm_isotope_parameter` | real | `2.0052e-3` |  |  |  |  |
-| 144 | `DEF_ISO_REF_RATIO_HDO` | 材料 | `nl_colm_isotope_parameter` | real | `1.5576e-4` |  |  |  |  |
-| 145 | `DEF_ISO_SNOWMELT_EQUILIBRATION` | 材料 | `nl_colm_isotope_parameter` | real | `0.0` |  |  |  |  |
-| 146 | `DEF_ISO_SOIL_DIFFUSION` | 材料 | `nl_colm_isotope_parameter` | logical | `.true.` |  |  |  |  |
-| 147 | `DEF_ISO_SOIL_KINETIC` | 材料 | `nl_colm_isotope_parameter` | character(len=16) | `RESISTANCE` | EXPONENT, RESISTANCE |  |  |  |
-| 148 | `DEF_ISO_SOIL_VAPOR_DIFFUSION` | 材料 | `nl_colm_isotope_parameter` | logical | `.true.` |  |  |  |  |
-| 149 | `DEF_ISO_SUBL_SKIN_MM` | 材料 | `nl_colm_isotope_parameter` | real | `5.0` |  |  |  |  |
-| 150 | `DEF_ISO_USE_FRACTIONATION` | 材料 | `nl_colm_isotope_parameter` | logical | `.false.` |  |  |  |  |
-| 151 | `DEF_ISOTOPE_PARAM_FILE` | 材料 | `nl_colm_material` | character(len=256) | `null` |  |  |  |  |
-| 152 | `DEF_ISOTOPE_SPECIES` | 材料 | `nl_colm_material` | character(len=256) | `H2_18O,HDO` |  |  |  |  |
-| 153 | `DEF_METHANE_PARAM_FILE` | 材料 | `nl_colm_material` | character(len=256) | `null` |  |  |  |  |
-| 154 | `DEF_MT_AQUIFER_MIXING_WATER_MM` | 材料 | `nl_colm_material` | real | `-1.` |  |  |  |  |
-| 155 | `DEF_MT_BALANCE_ABORT_NBAD` | 材料 | `nl_colm_material` | integer | `0` |  |  |  |  |
-| 156 | `DEF_MT_FORCING_MEMORY_PRECIP` | 材料 | `nl_colm_material` | real | `2.e-5` |  |  |  |  |
-| 157 | `DEF_MT_FORCING_MIN_PRECIP` | 材料 | `nl_colm_material` | real | `5.e-6` |  |  |  |  |
-| 158 | `DEF_MT_LULCC_ABORT_NBAD` | 材料 | `nl_colm_material` | integer | `0` |  |  |  |  |
-| 159 | `DEF_MT_N2O_EF5_NH4` | 材料 | `nl_colm_material` | real | `-1.` |  |  |  |  |
-| 160 | `DEF_MT_N2O_EF5_NO3` | 材料 | `nl_colm_material` | real | `-1.` |  |  |  |  |
-| 161 | `DEF_MT_RESID_ABORT_NBAD` | 材料 | `nl_colm_material` | integer | `0` |  |  |  |  |
-| 162 | `DEF_MT_SOIL_INIT_FILE` | 材料 | `nl_colm_material` | character(len=256) | `null` |  |  |  |  |
-| 163 | `DEF_MT_SOIL_INIT_VARS` | 材料 | `nl_colm_material` | character(len=256) | `` |  |  |  |  |
-| 164 | `DEF_MT_USE_SOIL_INIT` | 材料 | `nl_colm_material` | logical | `.false.` |  |  |  |  |
-| 165 | `DEF_NH4_LEACHING` | 材料 | `nl_colm_material` | character(len=16) | `auto` |  |  |  |  |
-| 166 | `DEF_SEDIMENT_PARAM_FILE` | 材料 | `nl_colm_material` | character(len=256) | `null` |  |  |  |  |
-| 167 | `DEF_SOLUTE_NAMES` | 材料 | `nl_colm_material` | character(len=256) | `` |  |  |  |  |
-| 168 | `DEF_SOLUTE_PARAM_FILES` | 材料 | `nl_colm_material` | character(len=2048) | `null` |  |  |  |  |
-| 169 | `DEF_USE_ISOTOPE` | 材料 | `nl_colm_material` | logical | `.false.` |  |  |  |  |
-| 170 | `DEF_USE_METHANE` | 材料 | `nl_colm_material` | logical | `.false.` |  |  |  |  |
-| 171 | `DEF_USE_SEDIMENT` | 材料 | `nl_colm_material` | logical | `.false.` |  |  |  |  |
+| 131 | `DEF_USE_NH4_LEACHING` | 材料 | `` | logical | `.false.` |  |  | 是 |  |
+| 132 | `DEF_wetland_finundation_scheme` | 材料 | `` | integer | `1` | 1, 2, 3, 4, 5, 6, 7 |  | 是 |  |
+| 133 | `DEF_file_GIEMS` | 材料 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 134 | `DEF_ISO_CANOPY_EQUILIBRATION` | 材料 | `nl_colm_isotope_parameter` | real | `0.0` |  |  |  |  |
+| 135 | `DEF_ISO_CG_RELHUM_MAX` | 材料 | `nl_colm_isotope_parameter` | real | `0.99` |  |  |  |  |
+| 136 | `DEF_ISO_ICE_SUPERSAT_SLOPE` | 材料 | `nl_colm_isotope_parameter` | real | `0.003` |  |  |  |  |
+| 137 | `DEF_ISO_INIT_DELTA_H2_18O` | 材料 | `nl_colm_isotope_parameter` | real | `-10.` |  |  |  |  |
+| 138 | `DEF_ISO_INIT_DELTA_HDO` | 材料 | `nl_colm_isotope_parameter` | real | `-70.` |  |  |  |  |
+| 139 | `DEF_ISO_KINETIC_SCHEME` | 材料 | `nl_colm_isotope_parameter` | character(len=16) | `MERLIVAT1978` | CAPPA2003, MERLIVAT1978 |  |  |  |
+| 140 | `DEF_ISO_NSS_LEAF_PATH_LENGTH` | 材料 | `nl_colm_isotope_parameter` | real | `0.01` |  |  |  |  |
+| 141 | `DEF_ISO_NSS_LEAF_RB` | 材料 | `nl_colm_isotope_parameter` | real | `100.` |  |  |  |  |
+| 142 | `DEF_ISO_NSS_LEAF_WATER_PER_LAI` | 材料 | `nl_colm_isotope_parameter` | real | `0.12` |  |  |  |  |
+| 143 | `DEF_ISO_OPEN_WATER_KINETIC` | 材料 | `nl_colm_isotope_parameter` | character(len=16) | `MJ79` | EXPONENT, MJ79 |  |  |  |
+| 144 | `DEF_ISO_REF_RATIO_H2_18O` | 材料 | `nl_colm_isotope_parameter` | real | `2.0052e-3` |  |  |  |  |
+| 145 | `DEF_ISO_REF_RATIO_HDO` | 材料 | `nl_colm_isotope_parameter` | real | `1.5576e-4` |  |  |  |  |
+| 146 | `DEF_ISO_SNOWMELT_EQUILIBRATION` | 材料 | `nl_colm_isotope_parameter` | real | `0.0` |  |  |  |  |
+| 147 | `DEF_ISO_SOIL_DIFFUSION` | 材料 | `nl_colm_isotope_parameter` | logical | `.true.` |  |  |  |  |
+| 148 | `DEF_ISO_SOIL_KINETIC` | 材料 | `nl_colm_isotope_parameter` | character(len=16) | `RESISTANCE` | EXPONENT, RESISTANCE |  |  |  |
+| 149 | `DEF_ISO_SOIL_VAPOR_DIFFUSION` | 材料 | `nl_colm_isotope_parameter` | logical | `.true.` |  |  |  |  |
+| 150 | `DEF_ISO_SUBL_SKIN_MM` | 材料 | `nl_colm_isotope_parameter` | real | `5.0` |  |  |  |  |
+| 151 | `DEF_ISO_USE_FRACTIONATION` | 材料 | `nl_colm_isotope_parameter` | logical | `.false.` |  |  |  |  |
+| 152 | `DEF_ISOTOPE_PARAM_FILE` | 材料 | `nl_colm_material` | character(len=256) | `null` |  |  |  |  |
+| 153 | `DEF_ISOTOPE_SPECIES` | 材料 | `nl_colm_material` | character(len=256) | `H2_18O,HDO` |  |  |  |  |
+| 154 | `DEF_METHANE_PARAM_FILE` | 材料 | `nl_colm_material` | character(len=256) | `null` |  |  |  |  |
+| 155 | `DEF_MT_AQUIFER_MIXING_WATER_MM` | 材料 | `nl_colm_material` | real | `-1.` |  |  |  |  |
+| 156 | `DEF_MT_BALANCE_ABORT_NBAD` | 材料 | `nl_colm_material` | integer | `0` |  |  |  |  |
+| 157 | `DEF_MT_FORCING_MEMORY_PRECIP` | 材料 | `nl_colm_material` | real | `2.e-5` |  |  |  |  |
+| 158 | `DEF_MT_FORCING_MIN_PRECIP` | 材料 | `nl_colm_material` | real | `5.e-6` |  |  |  |  |
+| 159 | `DEF_MT_LULCC_ABORT_NBAD` | 材料 | `nl_colm_material` | integer | `0` |  |  |  |  |
+| 160 | `DEF_MT_N2O_EF5_NH4` | 材料 | `nl_colm_material` | real | `-1.` |  |  |  |  |
+| 161 | `DEF_MT_N2O_EF5_NO3` | 材料 | `nl_colm_material` | real | `-1.` |  |  |  |  |
+| 162 | `DEF_MT_RESID_ABORT_NBAD` | 材料 | `nl_colm_material` | integer | `0` |  |  |  |  |
+| 163 | `DEF_MT_SOIL_INIT_FILE` | 材料 | `nl_colm_material` | character(len=256) | `null` |  |  |  |  |
+| 164 | `DEF_MT_SOIL_INIT_VARS` | 材料 | `nl_colm_material` | character(len=256) | `` |  |  |  |  |
+| 165 | `DEF_MT_USE_SOIL_INIT` | 材料 | `nl_colm_material` | logical | `.false.` |  |  |  |  |
+| 166 | `DEF_NH4_LEACHING` | 材料 | `nl_colm_material` | character(len=16) | `auto` |  |  |  |  |
+| 167 | `DEF_SEDIMENT_PARAM_FILE` | 材料 | `nl_colm_material` | character(len=256) | `null` |  |  |  |  |
+| 168 | `DEF_SOLUTE_NAMES` | 材料 | `nl_colm_material` | character(len=256) | `` |  |  |  |  |
+| 169 | `DEF_SOLUTE_PARAM_FILES` | 材料 | `nl_colm_material` | character(len=2048) | `null` |  |  |  |  |
+| 170 | `DEF_USE_ISOTOPE` | 材料 | `nl_colm_material` | logical | `.false.` |  |  |  |  |
+| 171 | `DEF_USE_METHANE` | 材料 | `nl_colm_material` | logical | `.false.` |  |  |  |  |
+| 172 | `DEF_USE_SEDIMENT` | 材料 | `nl_colm_material` | logical | `.false.` |  |  |  |  |
 
 ## 水热过程
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 172 | `DEF_CheckEquilibrium` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 173 | `DEF_Interception_scheme` | 水热过程 | `nl_colm` | integer | `1` | 1, 2, 3, 4, 5, 6, 7, 8 |  |  |  |
-| 174 | `DEF_Optimize_Baseflow` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 175 | `DEF_RSS_SCHEME` | 水热过程 | `nl_colm` | integer | `1` | 0, 1, 2, 3, 4, 5, 6 |  |  |  |
-| 176 | `DEF_RS_CROWN_STRUCTURE` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 177 | `DEF_Runoff_SCHEME` | 水热过程 | `nl_colm` | integer | `3` | 0, 1, 2, 3 |  |  |  |
-| 178 | `DEF_SPLIT_SOILSNOW` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 179 | `DEF_THERMAL_CONDUCTIVITY_SCHEME` | 水热过程 | `nl_colm` | integer | `4` | 1, 2, 3, 4, 5, 6, 7, 8 |  |  | Options for soil thermal conductivity schemes |
-| 180 | `DEF_TOPMOD_method` | 水热过程 | `nl_colm` | integer | `0` | 0, 1, 2 |  |  |  |
-| 181 | `DEF_TUNING_CAPR` | 水热过程 | `nl_colm` | real | `0.34` |  |  |  | First-layer-to-surface temperature tuning factor [-] |
-| 182 | `DEF_TUNING_CNFAC` | 水热过程 | `nl_colm` | real | `0.5` |  |  |  | Crank-Nicolson weighting factor [0,1] |
-| 183 | `DEF_TUNING_PONDMX` | 水热过程 | `nl_colm` | real | `10.0` |  |  |  | Maximum surface ponding depth [mm] |
-| 184 | `DEF_TUNING_SIMPLE_VIC_DS` | 水热过程 | `nl_colm` | real | `0.061` |  |  |  | Simple VIC baseflow fraction [-] |
-| 185 | `DEF_TUNING_SIMPLE_VIC_WS` | 水热过程 | `nl_colm` | real | `0.646` |  |  |  | Simple VIC baseflow threshold fraction [-] |
-| 186 | `DEF_TUNING_SMPMAX` | 水热过程 | `nl_colm` | real | `-1.5e5` |  |  |  | Simple VIC wilting matric potential [mm] |
-| 187 | `DEF_TUNING_SMPMAX_HR` | 水热过程 | `nl_colm` | real | `-2.e2` |  |  |  | Heterotrophic-respiration soil-potential upper limit [mm] |
-| 188 | `DEF_TUNING_SMPMIN` | 水热过程 | `nl_colm` | real | `-1.e8` |  |  |  | Minimum allowed soil matric potential [mm] |
-| 189 | `DEF_TUNING_SMPMIN_HR` | 水热过程 | `nl_colm` | real | `-2.e5` |  |  |  | Heterotrophic-respiration soil-potential lower limit [mm] |
-| 190 | `DEF_TUNING_SNOW_COVER_EXPONENT` | 水热过程 | `nl_colm` | real | `1.0` |  |  |  | Snow-cover density exponent [-] |
-| 191 | `DEF_TUNING_SOIL_ICE_IMPEDANCE` | 水热过程 | `nl_colm` | real | `6.0` |  |  |  | Frozen-soil hydraulic impedance exponent [-] |
-| 192 | `DEF_TUNING_SSI` | 水热过程 | `nl_colm` | real | `0.033` |  |  |  | Irreducible snow-water saturation fraction [0,1] |
-| 193 | `DEF_TUNING_TOPMOD_DECAY` | 水热过程 | `nl_colm` | real | `2.0` |  |  |  | TOPMODEL water-table decay coefficient [m-1] |
-| 194 | `DEF_TUNING_WETWATMAX` | 水热过程 | `nl_colm` | real | `200.0` |  |  |  | Maximum wetland surface-water storage [mm] |
-| 195 | `DEF_TUNING_WIMP` | 水热过程 | `nl_colm` | real | `0.05` |  |  |  | Impermeable-soil porosity threshold [0,1) |
-| 196 | `DEF_TUNING_ZLND` | 水热过程 | `nl_colm` | real | `0.01` |  |  |  | Soil aerodynamic roughness length [m] |
-| 197 | `DEF_TUNING_ZSNO` | 水热过程 | `nl_colm` | real | `0.0024` |  |  |  | Snow aerodynamic roughness length [m] |
-| 198 | `DEF_USE_BEDROCK` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 199 | `DEF_USE_Campbell_SOIL_MODEL` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 200 | `DEF_USE_Dynamic_Lake` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  | Dynamic Lake model |
-| 201 | `DEF_USE_Dynamic_Wetland` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  | Dynamic wetland model |
-| 202 | `DEF_USE_SUPERCOOL_WATER` | 水热过程 | `nl_colm` | logical | `.true.` |  |  |  | supercooled soil water scheme, Niu & Yang (2006) |
-| 203 | `DEF_USE_SatelliteEmissivity` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 204 | `DEF_USE_VariablySaturatedFlow` | 水热过程 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 205 | `DEF_VIC_OPT` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 206 | `DEF_file_VIC_OPT` | 水热过程 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
-| 207 | `DEF_file_VIC_para` | 水热过程 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
-| 208 | `DEF_precip_phase_discrimination_scheme` | 水热过程 | `nl_colm` | character(len=5) | `I` | I, II, III |  |  |  |
+| 173 | `DEF_CheckEquilibrium` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 174 | `DEF_Interception_scheme` | 水热过程 | `nl_colm` | integer | `1` | 1, 2, 3, 4, 5, 6, 7, 8 |  |  |  |
+| 175 | `DEF_Optimize_Baseflow` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 176 | `DEF_RSS_SCHEME` | 水热过程 | `nl_colm` | integer | `1` | 0, 1, 2, 3, 4, 5, 6 |  |  |  |
+| 177 | `DEF_RS_CROWN_STRUCTURE` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 178 | `DEF_Runoff_SCHEME` | 水热过程 | `nl_colm` | integer | `3` | 0, 1, 2, 3 |  |  |  |
+| 179 | `DEF_SPLIT_SOILSNOW` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 180 | `DEF_THERMAL_CONDUCTIVITY_SCHEME` | 水热过程 | `nl_colm` | integer | `4` | 1, 2, 3, 4, 5, 6, 7, 8 |  |  | Options for soil thermal conductivity schemes |
+| 181 | `DEF_TOPMOD_method` | 水热过程 | `nl_colm` | integer | `0` | 0, 1, 2 |  |  |  |
+| 182 | `DEF_TUNING_CAPR` | 水热过程 | `nl_colm` | real | `0.34` |  |  |  | First-layer-to-surface temperature tuning factor [-] |
+| 183 | `DEF_TUNING_CNFAC` | 水热过程 | `nl_colm` | real | `0.5` |  |  |  | Crank-Nicolson weighting factor [0,1] |
+| 184 | `DEF_TUNING_PONDMX` | 水热过程 | `nl_colm` | real | `10.0` |  |  |  | Maximum surface ponding depth [mm] |
+| 185 | `DEF_TUNING_SIMPLE_VIC_DS` | 水热过程 | `nl_colm` | real | `0.061` |  |  |  | Simple VIC baseflow fraction [-] |
+| 186 | `DEF_TUNING_SIMPLE_VIC_WS` | 水热过程 | `nl_colm` | real | `0.646` |  |  |  | Simple VIC baseflow threshold fraction [-] |
+| 187 | `DEF_TUNING_SMPMAX` | 水热过程 | `nl_colm` | real | `-1.5e5` |  |  |  | Simple VIC wilting matric potential [mm] |
+| 188 | `DEF_TUNING_SMPMAX_HR` | 水热过程 | `nl_colm` | real | `-2.e2` |  |  |  | Heterotrophic-respiration soil-potential upper limit [mm] |
+| 189 | `DEF_TUNING_SMPMIN` | 水热过程 | `nl_colm` | real | `-1.e8` |  |  |  | Minimum allowed soil matric potential [mm] |
+| 190 | `DEF_TUNING_SMPMIN_HR` | 水热过程 | `nl_colm` | real | `-2.e5` |  |  |  | Heterotrophic-respiration soil-potential lower limit [mm] |
+| 191 | `DEF_TUNING_SNOW_COVER_EXPONENT` | 水热过程 | `nl_colm` | real | `1.0` |  |  |  | Snow-cover density exponent [-] |
+| 192 | `DEF_TUNING_SOIL_ICE_IMPEDANCE` | 水热过程 | `nl_colm` | real | `6.0` |  |  |  | Frozen-soil hydraulic impedance exponent [-] |
+| 193 | `DEF_TUNING_SSI` | 水热过程 | `nl_colm` | real | `0.033` |  |  |  | Irreducible snow-water saturation fraction [0,1] |
+| 194 | `DEF_TUNING_TOPMOD_DECAY` | 水热过程 | `nl_colm` | real | `2.0` |  |  |  | TOPMODEL water-table decay coefficient [m-1] |
+| 195 | `DEF_TUNING_WETWATMAX` | 水热过程 | `nl_colm` | real | `200.0` |  |  |  | Maximum wetland surface-water storage [mm] |
+| 196 | `DEF_TUNING_WIMP` | 水热过程 | `nl_colm` | real | `0.05` |  |  |  | Impermeable-soil porosity threshold [0,1) |
+| 197 | `DEF_TUNING_ZLND` | 水热过程 | `nl_colm` | real | `0.01` |  |  |  | Soil aerodynamic roughness length [m] |
+| 198 | `DEF_TUNING_ZSNO` | 水热过程 | `nl_colm` | real | `0.0024` |  |  |  | Snow aerodynamic roughness length [m] |
+| 199 | `DEF_USE_BEDROCK` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 200 | `DEF_USE_Campbell_SOIL_MODEL` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 201 | `DEF_USE_Dynamic_Lake` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  | Dynamic Lake model |
+| 202 | `DEF_USE_Dynamic_Wetland` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  | Dynamic wetland model |
+| 203 | `DEF_USE_SUPERCOOL_WATER` | 水热过程 | `nl_colm` | logical | `.true.` |  |  |  | supercooled soil water scheme, Niu & Yang (2006) |
+| 204 | `DEF_USE_SatelliteEmissivity` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 205 | `DEF_USE_VariablySaturatedFlow` | 水热过程 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 206 | `DEF_VIC_OPT` | 水热过程 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 207 | `DEF_file_VIC_OPT` | 水热过程 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 208 | `DEF_file_VIC_para` | 水热过程 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 209 | `DEF_precip_phase_discrimination_scheme` | 水热过程 | `nl_colm` | character(len=5) | `I` | I, II, III |  |  |  |
 
 ## 河道与水库
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 209 | `DEF_CaMa_FloodFeedback` | 河道与水库 | `nl_colm` | logical | `.false.` |  | CaMa_Flood |  |  |
-| 210 | `DEF_CaMa_Namelist` | 河道与水库 | `nl_colm` | character(len=256) | `null` |  | CaMa_Flood |  |  |
-| 211 | `DEF_CaMa_Restart_file` | 河道与水库 | `nl_colm` | character(len=256) | `null` |  | CaMa_Flood |  |  |
-| 212 | `DEF_CaMa_StrictDomain` | 河道与水库 | `nl_colm` | logical | `.false.` |  | CaMa_Flood |  |  |
-| 213 | `DEF_ElementNeighbour_file` | 河道与水库 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
-| 214 | `DEF_GRIDBASED_ROUTING_MAX_DT` | 河道与水库 | `nl_colm` | real | `3600.` |  | GridRiverLakeFlow |  |  |
-| 215 | `DEF_GRIDBASED_ROUTING_MOMENTUM_DT_LIMIT` | 河道与水库 | `nl_colm` | logical | `.false.` |  | GridRiverLakeFlow |  |  |
-| 216 | `DEF_GRIDBASED_ROUTING_STORAGE_DT_LIMIT` | 河道与水库 | `nl_colm` | logical | `.true.` |  | GridRiverLakeFlow |  |  |
-| 217 | `DEF_GridRiverLake_FloodFeedback` | 河道与水库 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 218 | `DEF_GridRiverLake_FloodInfiltMax` | 河道与水库 | `nl_colm` | real | `5.` |  |  |  |  |
-| 219 | `DEF_ReservoirPara_file` | 河道与水库 | `nl_colm` | character(len=256) | `null` |  | GridRiverLakeFlow |  |  |
-| 220 | `DEF_Reservoir_Method` | 河道与水库 | `nl_colm` | integer | `0` | 0, 1, 2 |  |  |  |
-| 221 | `DEF_USE_BIFURCATION` | 河道与水库 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 222 | `DEF_USE_EstimatedRiverDepth` | 河道与水库 | `nl_colm` | logical | `.true.` |  | CatchLateralFlow |  |  |
-| 223 | `DEF_USE_GridRiverLakeFlow` | 河道与水库 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 224 | `DEF_USE_LEVEE` | 河道与水库 | `nl_colm` | logical | `.false.` |  | GridRiverLakeFlow |  |  |
-| 225 | `DEF_UnitCatchment_file` | 河道与水库 | `nl_colm` | character(len=256) | `null` | , NONE, NULL |  |  |  |
-| 226 | `DEF_UnitCatchment_regional` | 河道与水库 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 210 | `DEF_CaMa_FloodFeedback` | 河道与水库 | `nl_colm` | logical | `.false.` |  | CaMa_Flood |  |  |
+| 211 | `DEF_CaMa_Namelist` | 河道与水库 | `nl_colm` | character(len=256) | `null` |  | CaMa_Flood |  |  |
+| 212 | `DEF_CaMa_Restart_file` | 河道与水库 | `nl_colm` | character(len=256) | `null` |  | CaMa_Flood |  |  |
+| 213 | `DEF_CaMa_StrictDomain` | 河道与水库 | `nl_colm` | logical | `.false.` |  | CaMa_Flood |  |  |
+| 214 | `DEF_ElementNeighbour_file` | 河道与水库 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 215 | `DEF_GRIDBASED_ROUTING_MAX_DT` | 河道与水库 | `nl_colm` | real | `3600.` |  | GridRiverLakeFlow |  |  |
+| 216 | `DEF_GRIDBASED_ROUTING_MOMENTUM_DT_LIMIT` | 河道与水库 | `nl_colm` | logical | `.false.` |  | GridRiverLakeFlow |  |  |
+| 217 | `DEF_GRIDBASED_ROUTING_STORAGE_DT_LIMIT` | 河道与水库 | `nl_colm` | logical | `.true.` |  | GridRiverLakeFlow |  |  |
+| 218 | `DEF_GridRiverLake_FloodFeedback` | 河道与水库 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 219 | `DEF_GridRiverLake_FloodInfiltMax` | 河道与水库 | `nl_colm` | real | `5.` |  |  |  |  |
+| 220 | `DEF_ReservoirPara_file` | 河道与水库 | `nl_colm` | character(len=256) | `null` |  | GridRiverLakeFlow |  |  |
+| 221 | `DEF_Reservoir_Method` | 河道与水库 | `nl_colm` | integer | `0` | 0, 1, 2 |  |  |  |
+| 222 | `DEF_USE_BIFURCATION` | 河道与水库 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 223 | `DEF_USE_EstimatedRiverDepth` | 河道与水库 | `nl_colm` | logical | `.true.` |  | CatchLateralFlow |  |  |
+| 224 | `DEF_USE_GridRiverLakeFlow` | 河道与水库 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 225 | `DEF_USE_LEVEE` | 河道与水库 | `nl_colm` | logical | `.false.` |  | GridRiverLakeFlow |  |  |
+| 226 | `DEF_UnitCatchment_file` | 河道与水库 | `nl_colm` | character(len=256) | `null` | , NONE, NULL |  |  |  |
+| 227 | `DEF_UnitCatchment_regional` | 河道与水库 | `nl_colm` | logical | `.false.` |  |  |  |  |
 
 ## 生态与生地化
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 227 | `DEF_USE_CROP` | 生态与生地化 | `` | logical | `.false.` |  |  | 是 |  |
-| 228 | `DEF_Aerosol_Clim` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 229 | `DEF_Aerosol_Readin` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 230 | `DEF_BALL_BERRY_BINTER` | 生态与生地化 | `nl_colm` | real | `-1.0` |  |  |  | Ball-Berry intercept; valid override >= 0 |
-| 231 | `DEF_BALL_BERRY_GRADM` | 生态与生地化 | `nl_colm` | real | `-1.0` |  |  |  | Ball-Berry slope; valid override > 1.6 |
-| 232 | `DEF_FERT_SOURCE` | 生态与生地化 | `nl_colm` | integer | `1` | 1, 2 | CROP |  | Fertilisation data source |
-| 233 | `DEF_IRRIGATION_ALLOCATION` | 生态与生地化 | `nl_colm` | integer | `1` | 1, 2, 3 | CROP |  | irrigation allocated method |
-| 234 | `DEF_LC_BETA` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 235 | `DEF_LC_BINTER` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 236 | `DEF_LC_C3C4` | 生态与生地化 | `nl_colm` | integer | `-1` |  |  |  |  |
-| 237 | `DEF_LC_CHIL` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 238 | `DEF_LC_CK` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 239 | `DEF_LC_D50` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 240 | `DEF_LC_DISPLAR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 241 | `DEF_LC_EFFCON` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 242 | `DEF_LC_EXTKN` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 243 | `DEF_LC_FVEG0` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 244 | `DEF_LC_G0` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 245 | `DEF_LC_G1` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 246 | `DEF_LC_GRADM` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 247 | `DEF_LC_HBOT0` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 248 | `DEF_LC_HHTI` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 249 | `DEF_LC_HLTI` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 250 | `DEF_LC_HTOP0` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 251 | `DEF_LC_KMAX_ROOT` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 252 | `DEF_LC_KMAX_SHA` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 253 | `DEF_LC_KMAX_SUN` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 254 | `DEF_LC_KMAX_XYL` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 255 | `DEF_LC_LAMBDA` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 256 | `DEF_LC_PSI50_ROOT` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 257 | `DEF_LC_PSI50_SHA` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 258 | `DEF_LC_PSI50_SUN` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 259 | `DEF_LC_PSI50_XYL` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 260 | `DEF_LC_RESPCP` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 261 | `DEF_LC_RHOL_NIR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 262 | `DEF_LC_RHOL_VIS` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 263 | `DEF_LC_RHOS_NIR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 264 | `DEF_LC_RHOS_VIS` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 265 | `DEF_LC_SAI0` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 266 | `DEF_LC_SHTI` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 267 | `DEF_LC_SLTI` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 268 | `DEF_LC_SQRTDI` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 269 | `DEF_LC_TAUL_NIR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 270 | `DEF_LC_TAUL_VIS` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 271 | `DEF_LC_TAUS_NIR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 272 | `DEF_LC_TAUS_VIS` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 273 | `DEF_LC_TRDA` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 274 | `DEF_LC_TRDM` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 275 | `DEF_LC_TROP` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 276 | `DEF_LC_VMAX25` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 277 | `DEF_LC_YEAR` | 生态与生地化 | `nl_colm` | integer | `2005` |  |  |  |  |
-| 278 | `DEF_LC_Z0MR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 279 | `DEF_MEDLYN_G0` | 生态与生地化 | `nl_colm` | real | `-1.0` |  |  |  | Medlyn intercept; valid override >= 0 |
-| 280 | `DEF_MEDLYN_G1` | 生态与生地化 | `nl_colm` | real | `-1.0` |  |  |  | Medlyn slope; valid override >= 0 |
-| 281 | `DEF_NDEP_FREQUENCY` | 生态与生地化 | `nl_colm` | integer | `1` | 1, 2 |  |  |  |
-| 282 | `DEF_OZONE_KO3` | 生态与生地化 | `nl_colm` | real | `1.51` |  |  |  | Ozone stomatal-resistance coefficient [-] |
-| 283 | `DEF_PH_CROOT_LATERAL_LENGTH` | 生态与生地化 | `nl_colm` | real | `0.25` |  |  |  | Coarse-root lateral length [m] |
-| 284 | `DEF_PH_FROOT_CARBON` | 生态与生地化 | `nl_colm` | real | `288.392056287006` |  |  |  | Fine-root carbon stock [g C m-2] |
-| 285 | `DEF_PH_FROOT_LEAF` | 生态与生地化 | `nl_colm` | real | `1.5` |  |  |  | Fine-root to leaf-area allocation factor [-] |
-| 286 | `DEF_PH_KRMAX` | 生态与生地化 | `nl_colm` | real | `3.981071705534969e-009` |  |  |  | Maximum radial-root conductance coefficient |
-| 287 | `DEF_PH_K_AXS` | 生态与生地化 | `nl_colm` | real | `2.0e-1` |  |  |  | Root axial hydraulic-conductivity coefficient |
-| 288 | `DEF_PH_ROOT_DENSITY` | 生态与生地化 | `nl_colm` | real | `310000.` |  |  |  | Root tissue density [g biomass m-3] |
-| 289 | `DEF_PH_ROOT_RADIUS` | 生态与生地化 | `nl_colm` | real | `2.9e-4` |  |  |  | Fine-root radius [m] |
-| 290 | `DEF_PROSPECT` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 291 | `DEF_RSTFAC` | 生态与生地化 | `nl_colm` | integer | `1` | 1, 2 |  |  | root resistance factors option |
-| 292 | `DEF_SSP` | 生态与生地化 | `nl_colm` | character(len=256) | `off` | 126, 245, 370, 585, off |  |  | CMIP6 future CO2 path; off holds the last observed value. |
-| 293 | `DEF_TUNING_CROP_PLANTING_DAY` | 生态与生地化 | `nl_colm` | real | `0.0` |  | CROP |  | Single-point planting day; 0 reads runtime data [day of year] |
-| 294 | `DEF_TUNING_CSOILC` | 生态与生地化 | `nl_colm` | real | `0.004` |  |  |  | Soil drag coefficient below canopy [-] |
-| 295 | `DEF_TUNING_DEWMX` | 生态与生地化 | `nl_colm` | real | `0.1` |  |  |  | Maximum canopy dew storage [mm] |
-| 296 | `DEF_TUNING_IRRIGATION_DURATION_SEC` | 生态与生地化 | `nl_colm` | real | `14400.0` |  | CROP |  | Irrigation application duration [s] |
-| 297 | `DEF_TUNING_IRRIGATION_MAX_CPHASE` | 生态与生地化 | `nl_colm` | real | `4.0` |  | CROP |  | Exclusive last irrigated crop phase [-] |
-| 298 | `DEF_TUNING_IRRIGATION_MAX_DEPTH` | 生态与生地化 | `nl_colm` | real | `1.0` |  | CROP |  | Maximum irrigated soil depth [m] |
-| 299 | `DEF_TUNING_IRRIGATION_MIN_CPHASE` | 生态与生地化 | `nl_colm` | real | `1.0` |  | CROP |  | First irrigated crop phase [-] |
-| 300 | `DEF_TUNING_IRRIGATION_PONDMX` | 生态与生地化 | `nl_colm` | real | `100.0` |  |  |  | Paddy maximum ponding depth [mm] |
-| 301 | `DEF_TUNING_IRRIGATION_START_SEC` | 生态与生地化 | `nl_colm` | real | `21600.0` |  | CROP |  | Local irrigation start second [s] |
-| 302 | `DEF_TUNING_IRRIGATION_SUPPLY_FRACTION` | 生态与生地化 | `nl_colm` | real | `1.0` |  | CROP |  | Irrigation deficit supply fraction [-] |
-| 303 | `DEF_TUNING_IRRIGATION_THRESHOLD_FRACTION` | 生态与生地化 | `nl_colm` | real | `1.0` |  | CROP |  | Irrigation trigger fraction [-] |
-| 304 | `DEF_TUNING_TRSMX0` | 生态与生地化 | `nl_colm` | real | `2.e-4` |  |  |  | Maximum transpiration rate [mm s-1] |
-| 305 | `DEF_USE_BGC` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 306 | `DEF_USE_CNSOYFIXN` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  | Soy nitrogen fixation |
-| 307 | `DEF_USE_DiagMatrix` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 308 | `DEF_USE_FERT` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  | Fertilisation on crop |
-| 309 | `DEF_USE_FIRE` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | Fire MODULE |
-| 310 | `DEF_USE_IRRIGATION` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | use irrigation |
-| 311 | `DEF_USE_LAIFEEDBACK` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 312 | `DEF_USE_MEDLYNST` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | Medlyn stomata model |
-| 313 | `DEF_USE_NITRIF` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  | Nitrification and denitrification switch |
-| 314 | `DEF_USE_NOSTRESSNITROGEN` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | photosynthesis stress option |
-| 315 | `DEF_USE_OZONEDATA` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 316 | `DEF_USE_OZONESTRESS` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 317 | `DEF_USE_PLANTHYDRAULICS` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  | Plant Hydraulics |
-| 318 | `DEF_USE_PN` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | Punctuated nitrogen addition Spin up |
-| 319 | `DEF_USE_SASU` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | Semi-Analytic-Spin-Up |
-| 320 | `DEF_USE_SNICAR` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 321 | `DEF_USE_WUEST` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  | WUE stomata model |
-| 322 | `DEF_VEG_SNOW` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 323 | `DEF_WUE_LAMBDA` | 生态与生地化 | `nl_colm` | real | `-1.0` |  |  |  | WUE marginal water cost; valid override > 0 |
-| 324 | `DEF_file_Ozone` | 生态与生地化 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
-| 325 | `DEF_file_snowaging` | 生态与生地化 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
-| 326 | `DEF_file_snowoptics` | 生态与生地化 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 228 | `DEF_USE_CROP` | 生态与生地化 | `` | logical | `.false.` |  |  | 是 |  |
+| 229 | `DEF_Aerosol_Clim` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 230 | `DEF_Aerosol_Readin` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 231 | `DEF_BALL_BERRY_BINTER` | 生态与生地化 | `nl_colm` | real | `-1.0` |  |  |  | Ball-Berry intercept; valid override >= 0 |
+| 232 | `DEF_BALL_BERRY_GRADM` | 生态与生地化 | `nl_colm` | real | `-1.0` |  |  |  | Ball-Berry slope; valid override > 1.6 |
+| 233 | `DEF_FERT_SOURCE` | 生态与生地化 | `nl_colm` | integer | `1` | 1, 2 | CROP |  | Fertilisation data source |
+| 234 | `DEF_IRRIGATION_ALLOCATION` | 生态与生地化 | `nl_colm` | integer | `1` | 1, 2, 3 | CROP |  | irrigation allocated method |
+| 235 | `DEF_LC_BETA` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 236 | `DEF_LC_BINTER` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 237 | `DEF_LC_C3C4` | 生态与生地化 | `nl_colm` | integer | `-1` |  |  |  |  |
+| 238 | `DEF_LC_CHIL` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 239 | `DEF_LC_CK` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 240 | `DEF_LC_D50` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 241 | `DEF_LC_DISPLAR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 242 | `DEF_LC_EFFCON` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 243 | `DEF_LC_EXTKN` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 244 | `DEF_LC_FVEG0` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 245 | `DEF_LC_G0` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 246 | `DEF_LC_G1` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 247 | `DEF_LC_GRADM` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 248 | `DEF_LC_HBOT0` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 249 | `DEF_LC_HHTI` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 250 | `DEF_LC_HLTI` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 251 | `DEF_LC_HTOP0` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 252 | `DEF_LC_KMAX_ROOT` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 253 | `DEF_LC_KMAX_SHA` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 254 | `DEF_LC_KMAX_SUN` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 255 | `DEF_LC_KMAX_XYL` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 256 | `DEF_LC_LAMBDA` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 257 | `DEF_LC_PSI50_ROOT` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 258 | `DEF_LC_PSI50_SHA` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 259 | `DEF_LC_PSI50_SUN` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 260 | `DEF_LC_PSI50_XYL` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 261 | `DEF_LC_RESPCP` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 262 | `DEF_LC_RHOL_NIR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 263 | `DEF_LC_RHOL_VIS` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 264 | `DEF_LC_RHOS_NIR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 265 | `DEF_LC_RHOS_VIS` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 266 | `DEF_LC_SAI0` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 267 | `DEF_LC_SHTI` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 268 | `DEF_LC_SLTI` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 269 | `DEF_LC_SQRTDI` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 270 | `DEF_LC_TAUL_NIR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 271 | `DEF_LC_TAUL_VIS` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 272 | `DEF_LC_TAUS_NIR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 273 | `DEF_LC_TAUS_VIS` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 274 | `DEF_LC_TRDA` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 275 | `DEF_LC_TRDM` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 276 | `DEF_LC_TROP` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 277 | `DEF_LC_VMAX25` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 278 | `DEF_LC_YEAR` | 生态与生地化 | `nl_colm` | integer | `2005` |  |  |  |  |
+| 279 | `DEF_LC_Z0MR` | 生态与生地化 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 280 | `DEF_MEDLYN_G0` | 生态与生地化 | `nl_colm` | real | `-1.0` |  |  |  | Medlyn intercept; valid override >= 0 |
+| 281 | `DEF_MEDLYN_G1` | 生态与生地化 | `nl_colm` | real | `-1.0` |  |  |  | Medlyn slope; valid override >= 0 |
+| 282 | `DEF_NDEP_FREQUENCY` | 生态与生地化 | `nl_colm` | integer | `1` | 1, 2 |  |  |  |
+| 283 | `DEF_OZONE_KO3` | 生态与生地化 | `nl_colm` | real | `1.51` |  |  |  | Ozone stomatal-resistance coefficient [-] |
+| 284 | `DEF_PH_CROOT_LATERAL_LENGTH` | 生态与生地化 | `nl_colm` | real | `0.25` |  |  |  | Coarse-root lateral length [m] |
+| 285 | `DEF_PH_FROOT_CARBON` | 生态与生地化 | `nl_colm` | real | `288.392056287006` |  |  |  | Fine-root carbon stock [g C m-2] |
+| 286 | `DEF_PH_FROOT_LEAF` | 生态与生地化 | `nl_colm` | real | `1.5` |  |  |  | Fine-root to leaf-area allocation factor [-] |
+| 287 | `DEF_PH_KRMAX` | 生态与生地化 | `nl_colm` | real | `3.981071705534969e-009` |  |  |  | Maximum radial-root conductance coefficient |
+| 288 | `DEF_PH_K_AXS` | 生态与生地化 | `nl_colm` | real | `2.0e-1` |  |  |  | Root axial hydraulic-conductivity coefficient |
+| 289 | `DEF_PH_ROOT_DENSITY` | 生态与生地化 | `nl_colm` | real | `310000.` |  |  |  | Root tissue density [g biomass m-3] |
+| 290 | `DEF_PH_ROOT_RADIUS` | 生态与生地化 | `nl_colm` | real | `2.9e-4` |  |  |  | Fine-root radius [m] |
+| 291 | `DEF_PROSPECT` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 292 | `DEF_RSTFAC` | 生态与生地化 | `nl_colm` | integer | `1` | 1, 2 |  |  | root resistance factors option |
+| 293 | `DEF_SSP` | 生态与生地化 | `nl_colm` | character(len=256) | `off` | 126, 245, 370, 585, off |  |  | CMIP6 future CO2 path; off holds the last observed value. |
+| 294 | `DEF_TUNING_CROP_PLANTING_DAY` | 生态与生地化 | `nl_colm` | real | `0.0` |  | CROP |  | Single-point planting day; 0 reads runtime data [day of year] |
+| 295 | `DEF_TUNING_CSOILC` | 生态与生地化 | `nl_colm` | real | `0.004` |  |  |  | Soil drag coefficient below canopy [-] |
+| 296 | `DEF_TUNING_DEWMX` | 生态与生地化 | `nl_colm` | real | `0.1` |  |  |  | Maximum canopy dew storage [mm] |
+| 297 | `DEF_TUNING_IRRIGATION_DURATION_SEC` | 生态与生地化 | `nl_colm` | real | `14400.0` |  | CROP |  | Irrigation application duration [s] |
+| 298 | `DEF_TUNING_IRRIGATION_MAX_CPHASE` | 生态与生地化 | `nl_colm` | real | `4.0` |  | CROP |  | Exclusive last irrigated crop phase [-] |
+| 299 | `DEF_TUNING_IRRIGATION_MAX_DEPTH` | 生态与生地化 | `nl_colm` | real | `1.0` |  | CROP |  | Maximum irrigated soil depth [m] |
+| 300 | `DEF_TUNING_IRRIGATION_MIN_CPHASE` | 生态与生地化 | `nl_colm` | real | `1.0` |  | CROP |  | First irrigated crop phase [-] |
+| 301 | `DEF_TUNING_IRRIGATION_PONDMX` | 生态与生地化 | `nl_colm` | real | `100.0` |  |  |  | Paddy maximum ponding depth [mm] |
+| 302 | `DEF_TUNING_IRRIGATION_START_SEC` | 生态与生地化 | `nl_colm` | real | `21600.0` |  | CROP |  | Local irrigation start second [s] |
+| 303 | `DEF_TUNING_IRRIGATION_SUPPLY_FRACTION` | 生态与生地化 | `nl_colm` | real | `1.0` |  | CROP |  | Irrigation deficit supply fraction [-] |
+| 304 | `DEF_TUNING_IRRIGATION_THRESHOLD_FRACTION` | 生态与生地化 | `nl_colm` | real | `1.0` |  | CROP |  | Irrigation trigger fraction [-] |
+| 305 | `DEF_TUNING_TRSMX0` | 生态与生地化 | `nl_colm` | real | `2.e-4` |  |  |  | Maximum transpiration rate [mm s-1] |
+| 306 | `DEF_USE_BGC` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 307 | `DEF_USE_CNSOYFIXN` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  | Soy nitrogen fixation |
+| 308 | `DEF_USE_DiagMatrix` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 309 | `DEF_USE_FERT` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  | Fertilisation on crop |
+| 310 | `DEF_USE_FIRE` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | Fire MODULE |
+| 311 | `DEF_USE_IRRIGATION` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | use irrigation |
+| 312 | `DEF_USE_LAIFEEDBACK` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 313 | `DEF_USE_MEDLYNST` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | Medlyn stomata model |
+| 314 | `DEF_USE_NITRIF` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  | Nitrification and denitrification switch |
+| 315 | `DEF_USE_NOSTRESSNITROGEN` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | photosynthesis stress option |
+| 316 | `DEF_USE_OZONEDATA` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 317 | `DEF_USE_OZONESTRESS` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 318 | `DEF_USE_PLANTHYDRAULICS` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  | Plant Hydraulics |
+| 319 | `DEF_USE_PN` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | Punctuated nitrogen addition Spin up |
+| 320 | `DEF_USE_SASU` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  | Semi-Analytic-Spin-Up |
+| 321 | `DEF_USE_SNICAR` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 322 | `DEF_USE_WUEST` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  | WUE stomata model |
+| 323 | `DEF_VEG_SNOW` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 324 | `DEF_WUE_LAMBDA` | 生态与生地化 | `nl_colm` | real | `-1.0` |  |  |  | WUE marginal water cost; valid override > 0 |
+| 325 | `DEF_file_Ozone` | 生态与生地化 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 326 | `DEF_file_snowaging` | 生态与生地化 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 327 | `DEF_file_snowoptics` | 生态与生地化 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
 
 ## 站点
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 327 | `SITE_fsitedata` | 站点 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
-| 328 | `SITE_landtype` | 站点 | `nl_colm` | integer | `-1` |  |  |  |  |
-| 329 | `SITE_lat_location` | 站点 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 330 | `SITE_lon_location` | 站点 | `nl_colm` | real | `-1.e36` |  |  |  |  |
-| 331 | `USE_SITE_ForcingReadAhead` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 332 | `USE_SITE_LAI` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 333 | `USE_SITE_dbedrock` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 334 | `USE_SITE_htop` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 335 | `USE_SITE_lakedepth` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 336 | `USE_SITE_landtype` | 站点 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 337 | `USE_SITE_pctcrop` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 338 | `USE_SITE_pctpfts` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 339 | `USE_SITE_soilparameters` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 340 | `USE_SITE_soilreflectance` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 341 | `USE_SITE_topography` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 328 | `SITE_fsitedata` | 站点 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 329 | `SITE_landtype` | 站点 | `nl_colm` | integer | `-1` |  |  |  |  |
+| 330 | `SITE_lat_location` | 站点 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 331 | `SITE_lon_location` | 站点 | `nl_colm` | real | `-1.e36` |  |  |  |  |
+| 332 | `USE_SITE_ForcingReadAhead` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 333 | `USE_SITE_LAI` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 334 | `USE_SITE_dbedrock` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 335 | `USE_SITE_htop` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 336 | `USE_SITE_lakedepth` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 337 | `USE_SITE_landtype` | 站点 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 338 | `USE_SITE_pctcrop` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 339 | `USE_SITE_pctpfts` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 340 | `USE_SITE_soilparameters` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 341 | `USE_SITE_soilreflectance` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 342 | `USE_SITE_topography` | 站点 | `nl_colm` | logical | `.true.` |  |  |  |  |
 
 ## 算例
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 342 | `DEF_CASE_NAME` | 算例 | `nl_colm` | character(len=256) | `CASENAME` |  |  |  |  |
+| 343 | `DEF_CASE_NAME` | 算例 | `nl_colm` | character(len=256) | `CASENAME` |  |  |  |  |
 
 ## 网格与并行
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 343 | `DEF_AverageElementSize` | 网格与并行 | `nl_colm` | real | `-1.` |  |  |  |  |
-| 344 | `DEF_BlockInfoFile` | 网格与并行 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
-| 345 | `DEF_CatchmentMesh_data` | 网格与并行 | `nl_colm` | character(len=256) | `path/to/catchment/data` |  |  |  |  |
-| 346 | `DEF_GRIDBASED_lat_res` | 网格与并行 | `nl_colm` | real | `0.5` |  | GRIDBASED |  |  |
-| 347 | `DEF_GRIDBASED_lon_res` | 网格与并行 | `nl_colm` | real | `0.5` |  | GRIDBASED |  |  |
-| 348 | `DEF_PIO_groupsize` | 网格与并行 | `nl_colm` | integer | `12` |  |  |  |  |
-| 349 | `DEF_domain%edgee` | 网格与并行 | `nl_colm` | real | `180.0` |  |  |  |  |
-| 350 | `DEF_domain%edgen` | 网格与并行 | `nl_colm` | real | `90.0` |  |  |  |  |
-| 351 | `DEF_domain%edges` | 网格与并行 | `nl_colm` | real | `-90.0` |  |  |  |  |
-| 352 | `DEF_domain%edgew` | 网格与并行 | `nl_colm` | real | `-180.0` |  |  |  |  |
-| 353 | `DEF_file_mesh` | 网格与并行 | `nl_colm` | character(len=256) | `path/to/mesh/file` |  |  |  |  |
-| 354 | `DEF_file_mesh_filter` | 网格与并行 | `nl_colm` | character(len=256) | `path/to/mesh/filter` |  |  |  |  |
-| 355 | `DEF_nIO_eq_nBlock` | 网格与并行 | `nl_colm` | logical | `.false.` |  | USEMPI |  |  |
-| 356 | `DEF_nx_blocks` | 网格与并行 | `nl_colm` | integer | `72` |  |  |  |  |
-| 357 | `DEF_ny_blocks` | 网格与并行 | `nl_colm` | integer | `36` |  |  |  |  |
+| 344 | `DEF_AverageElementSize` | 网格与并行 | `nl_colm` | real | `-1.` |  |  |  |  |
+| 345 | `DEF_BlockInfoFile` | 网格与并行 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 346 | `DEF_CatchmentMesh_data` | 网格与并行 | `nl_colm` | character(len=256) | `path/to/catchment/data` |  |  |  |  |
+| 347 | `DEF_GRIDBASED_lat_res` | 网格与并行 | `nl_colm` | real | `0.5` |  | GRIDBASED |  |  |
+| 348 | `DEF_GRIDBASED_lon_res` | 网格与并行 | `nl_colm` | real | `0.5` |  | GRIDBASED |  |  |
+| 349 | `DEF_PIO_groupsize` | 网格与并行 | `nl_colm` | integer | `12` |  |  |  |  |
+| 350 | `DEF_domain%edgee` | 网格与并行 | `nl_colm` | real | `180.0` |  |  |  |  |
+| 351 | `DEF_domain%edgen` | 网格与并行 | `nl_colm` | real | `90.0` |  |  |  |  |
+| 352 | `DEF_domain%edges` | 网格与并行 | `nl_colm` | real | `-90.0` |  |  |  |  |
+| 353 | `DEF_domain%edgew` | 网格与并行 | `nl_colm` | real | `-180.0` |  |  |  |  |
+| 354 | `DEF_file_mesh` | 网格与并行 | `nl_colm` | character(len=256) | `path/to/mesh/file` |  |  |  |  |
+| 355 | `DEF_file_mesh_filter` | 网格与并行 | `nl_colm` | character(len=256) | `path/to/mesh/filter` |  |  |  |  |
+| 356 | `DEF_nIO_eq_nBlock` | 网格与并行 | `nl_colm` | logical | `.false.` |  | USEMPI |  |  |
+| 357 | `DEF_nx_blocks` | 网格与并行 | `nl_colm` | integer | `72` |  |  |  |  |
+| 358 | `DEF_ny_blocks` | 网格与并行 | `nl_colm` | integer | `36` |  |  |  |  |
 
 ## 调试与诊断
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 358 | `DEF_USE_CoLMDEBUG` | 调试与诊断 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 359 | `DEF_USE_RangeCheck` | 调试与诊断 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 360 | `DEF_USE_SrfdataDiag` | 调试与诊断 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 359 | `DEF_USE_CoLMDEBUG` | 调试与诊断 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 360 | `DEF_USE_RangeCheck` | 调试与诊断 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 361 | `DEF_USE_SrfdataDiag` | 调试与诊断 | `nl_colm` | logical | `.false.` |  |  |  |  |
 
 ## 输出与重启
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 361 | `DEF_dir_history` | 输出与重启 | `` | character(len=256) | `path/to/history` |  |  | 是 |  |
-| 362 | `DEF_dir_restart` | 输出与重启 | `` | character(len=256) | `path/to/restart` |  |  | 是 |  |
-| 363 | `DEF_HISTORY_IN_VECTOR` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 364 | `DEF_HIST_CompressLevel` | 输出与重启 | `nl_colm` | integer | `1` |  |  |  |  |
-| 365 | `DEF_HIST_FREQ` | 输出与重启 | `nl_colm` | character(len=256) | `none` | DAILY, HOURLY, MONTHLY, TIMESTEP, YEARLY, none |  |  | write history file frequency: TIMESTEP/HOURLY/DAILY/MONTHLY/YEARLY |
-| 366 | `DEF_HIST_WriteBack` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 367 | `DEF_HIST_grid_as_forcing` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 368 | `DEF_HIST_grid_as_model_mesh` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  |  |
-| 369 | `DEF_HIST_groupby` | 输出与重启 | `nl_colm` | character(len=256) | `MONTH` | DAY, MONTH, YEAR |  |  | history file in one file: DAY/MONTH/YEAR |
-| 370 | `DEF_HIST_lat_res` | 输出与重启 | `nl_colm` | real | `0.5` |  |  |  |  |
-| 371 | `DEF_HIST_lon_res` | 输出与重启 | `nl_colm` | real | `0.5` |  |  |  |  |
-| 372 | `DEF_HIST_mode` | 输出与重启 | `nl_colm` | character(len=256) | `one` | block, one |  |  |  |
-| 373 | `DEF_HIST_vars_namelist` | 输出与重启 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
-| 374 | `DEF_HIST_vars_out_default` | 输出与重启 | `nl_colm` | logical | `.true.` |  |  |  |  |
-| 375 | `DEF_Output_2mWMO` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  | 2m WMO temperature |
-| 376 | `DEF_REST_CompressLevel` | 输出与重启 | `nl_colm` | integer | `1` |  |  |  |  |
-| 377 | `DEF_WRST_FREQ` | 输出与重启 | `nl_colm` | character(len=256) | `none` | DAILY, HOURLY, MONTHLY, TIMESTEP, YEARLY, none |  |  | write restart file frequency: TIMESTEP/HOURLY/DAILY/MONTHLY/YEARLY |
-| 378 | `DEF_dir_output` | 输出与重启 | `nl_colm` | character(len=256) | `path/to/output/data` |  | CatchLateralFlow |  |  |
-| 379 | `USE_SITE_HistWriteBack` | 输出与重启 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 362 | `DEF_dir_history` | 输出与重启 | `` | character(len=256) | `path/to/history` |  |  | 是 |  |
+| 363 | `DEF_dir_restart` | 输出与重启 | `` | character(len=256) | `path/to/restart` |  |  | 是 |  |
+| 364 | `DEF_HISTORY_IN_VECTOR` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 365 | `DEF_HIST_CompressLevel` | 输出与重启 | `nl_colm` | integer | `1` |  |  |  |  |
+| 366 | `DEF_HIST_FREQ` | 输出与重启 | `nl_colm` | character(len=256) | `none` | DAILY, HOURLY, MONTHLY, TIMESTEP, YEARLY, none |  |  | write history file frequency: TIMESTEP/HOURLY/DAILY/MONTHLY/YEARLY |
+| 367 | `DEF_HIST_WriteBack` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 368 | `DEF_HIST_grid_as_forcing` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 369 | `DEF_HIST_grid_as_model_mesh` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  |  |
+| 370 | `DEF_HIST_groupby` | 输出与重启 | `nl_colm` | character(len=256) | `MONTH` | DAY, MONTH, YEAR |  |  | history file in one file: DAY/MONTH/YEAR |
+| 371 | `DEF_HIST_lat_res` | 输出与重启 | `nl_colm` | real | `0.5` |  |  |  |  |
+| 372 | `DEF_HIST_lon_res` | 输出与重启 | `nl_colm` | real | `0.5` |  |  |  |  |
+| 373 | `DEF_HIST_mode` | 输出与重启 | `nl_colm` | character(len=256) | `one` | block, one |  |  |  |
+| 374 | `DEF_HIST_vars_namelist` | 输出与重启 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
+| 375 | `DEF_HIST_vars_out_default` | 输出与重启 | `nl_colm` | logical | `.true.` |  |  |  |  |
+| 376 | `DEF_Output_2mWMO` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  | 2m WMO temperature |
+| 377 | `DEF_REST_CompressLevel` | 输出与重启 | `nl_colm` | integer | `1` |  |  |  |  |
+| 378 | `DEF_WRST_FREQ` | 输出与重启 | `nl_colm` | character(len=256) | `none` | DAILY, HOURLY, MONTHLY, TIMESTEP, YEARLY, none |  |  | write restart file frequency: TIMESTEP/HOURLY/DAILY/MONTHLY/YEARLY |
+| 379 | `DEF_dir_output` | 输出与重启 | `nl_colm` | character(len=256) | `path/to/output/data` |  | CatchLateralFlow |  |  |
+| 380 | `USE_SITE_HistWriteBack` | 输出与重启 | `nl_colm` | logical | `.true.` |  |  |  |  |
 
 ## 输出变量
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 380 | `DEF_hist_vars%BD_all` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 381 | `DEF_hist_vars%CONC_O2_UNSAT` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 382 | `DEF_hist_vars%DA_t_brt_fy3d` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 383 | `DEF_hist_vars%DA_t_brt_fy3d_a` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 384 | `DEF_hist_vars%DA_t_brt_fy3d_ens` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 385 | `DEF_hist_vars%DA_t_brt_fy3d_ens_std` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 386 | `DEF_hist_vars%DA_t_brt_smap` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 387 | `DEF_hist_vars%DA_t_brt_smap_a` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 388 | `DEF_hist_vars%DA_t_brt_smap_ens` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 389 | `DEF_hist_vars%DA_t_brt_smap_ens_std` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 390 | `DEF_hist_vars%DA_t_soisno_5cm` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 391 | `DEF_hist_vars%DA_t_soisno_5cm_a` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 392 | `DEF_hist_vars%DA_t_soisno_5cm_ens_std` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 393 | `DEF_hist_vars%DA_t_soisno_ens` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 394 | `DEF_hist_vars%DA_wliq_h2osoi_5cm` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 395 | `DEF_hist_vars%DA_wliq_h2osoi_5cm_a` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 396 | `DEF_hist_vars%DA_wliq_soisno_5cm_ens_std` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 397 | `DEF_hist_vars%DA_wliq_soisno_ens` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 398 | `DEF_hist_vars%O2_DECOMP_DEPTH_UNSAT` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 399 | `DEF_hist_vars%OM_density` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 400 | `DEF_hist_vars%abm` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 401 | `DEF_hist_vars%alb` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 402 | `DEF_hist_vars%alb_hires` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 403 | `DEF_hist_vars%ar` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 404 | `DEF_hist_vars%assim` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 405 | `DEF_hist_vars%assimsha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 406 | `DEF_hist_vars%assimsun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 407 | `DEF_hist_vars%baf_crop` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 408 | `DEF_hist_vars%baf_peatf` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 409 | `DEF_hist_vars%bedout` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 410 | `DEF_hist_vars%btran2` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 411 | `DEF_hist_vars%col_fire_closs` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 412 | `DEF_hist_vars%col_fire_nloss` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 413 | `DEF_hist_vars%cphase` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 414 | `DEF_hist_vars%cropprod1c` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 415 | `DEF_hist_vars%cropprod1c_loss` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 416 | `DEF_hist_vars%cropprodc_irrigated_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 417 | `DEF_hist_vars%cropprodc_irrigated_rice` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 418 | `DEF_hist_vars%cropprodc_irrigated_spwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 419 | `DEF_hist_vars%cropprodc_irrigated_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 420 | `DEF_hist_vars%cropprodc_irrigated_temp_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 421 | `DEF_hist_vars%cropprodc_irrigated_temp_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 422 | `DEF_hist_vars%cropprodc_irrigated_trop_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 423 | `DEF_hist_vars%cropprodc_irrigated_trop_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 424 | `DEF_hist_vars%cropprodc_irrigated_wtwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 425 | `DEF_hist_vars%cropprodc_rainfed_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 426 | `DEF_hist_vars%cropprodc_rainfed_rice` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 427 | `DEF_hist_vars%cropprodc_rainfed_spwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 428 | `DEF_hist_vars%cropprodc_rainfed_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 429 | `DEF_hist_vars%cropprodc_rainfed_temp_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 430 | `DEF_hist_vars%cropprodc_rainfed_temp_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 431 | `DEF_hist_vars%cropprodc_rainfed_trop_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 432 | `DEF_hist_vars%cropprodc_rainfed_trop_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 433 | `DEF_hist_vars%cropprodc_rainfed_wtwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 434 | `DEF_hist_vars%cropprodc_unmanagedcrop` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 435 | `DEF_hist_vars%cropseedc_deficit` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 436 | `DEF_hist_vars%cwdcCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 437 | `DEF_hist_vars%cwdc_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 438 | `DEF_hist_vars%cwddecomp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 439 | `DEF_hist_vars%cwdnCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 440 | `DEF_hist_vars%cwdn_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 441 | `DEF_hist_vars%cwdprod` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 442 | `DEF_hist_vars%deadcrootc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 443 | `DEF_hist_vars%deadcrootcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 444 | `DEF_hist_vars%deadcrootc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 445 | `DEF_hist_vars%deadcrootc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 446 | `DEF_hist_vars%deadcrootc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 447 | `DEF_hist_vars%deadcrootc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 448 | `DEF_hist_vars%deadcrootn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 449 | `DEF_hist_vars%deadcrootnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 450 | `DEF_hist_vars%deadcrootn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 451 | `DEF_hist_vars%deadcrootn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 452 | `DEF_hist_vars%deadcrootn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 453 | `DEF_hist_vars%deadcrootn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 454 | `DEF_hist_vars%deadstemc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 455 | `DEF_hist_vars%deadstemcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 456 | `DEF_hist_vars%deadstemc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 457 | `DEF_hist_vars%deadstemc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 458 | `DEF_hist_vars%deadstemc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 459 | `DEF_hist_vars%deadstemc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 460 | `DEF_hist_vars%deadstemn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 461 | `DEF_hist_vars%deadstemnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 462 | `DEF_hist_vars%deadstemn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 463 | `DEF_hist_vars%deadstemn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 464 | `DEF_hist_vars%deadstemn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 465 | `DEF_hist_vars%deadstemn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 466 | `DEF_hist_vars%discharge` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 467 | `DEF_hist_vars%downreg` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 468 | `DEF_hist_vars%dz_lake` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 469 | `DEF_hist_vars%emis` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 470 | `DEF_hist_vars%etr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 471 | `DEF_hist_vars%etrsha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 472 | `DEF_hist_vars%etrsun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 473 | `DEF_hist_vars%fach` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 474 | `DEF_hist_vars%farea_burned` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 475 | `DEF_hist_vars%fert_to_sminn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 476 | `DEF_hist_vars%fertnitro_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 477 | `DEF_hist_vars%fertnitro_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 478 | `DEF_hist_vars%fertnitro_rice1` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 479 | `DEF_hist_vars%fertnitro_rice2` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 480 | `DEF_hist_vars%fertnitro_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 481 | `DEF_hist_vars%fertnitro_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 482 | `DEF_hist_vars%fertnitro_swheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 483 | `DEF_hist_vars%fertnitro_wwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 484 | `DEF_hist_vars%fevpa` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 485 | `DEF_hist_vars%fevpg` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 486 | `DEF_hist_vars%fevpl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 487 | `DEF_hist_vars%fgrnd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 488 | `DEF_hist_vars%fh` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 489 | `DEF_hist_vars%fhac` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 490 | `DEF_hist_vars%fhah` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 491 | `DEF_hist_vars%fldarea` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 492 | `DEF_hist_vars%floodarea` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 493 | `DEF_hist_vars%floodfrc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 494 | `DEF_hist_vars%fm` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 495 | `DEF_hist_vars%fm10m` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 496 | `DEF_hist_vars%fpg` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 497 | `DEF_hist_vars%fpi` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 498 | `DEF_hist_vars%fq` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 499 | `DEF_hist_vars%frcsat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 500 | `DEF_hist_vars%frootc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 501 | `DEF_hist_vars%frootcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 502 | `DEF_hist_vars%frootc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 503 | `DEF_hist_vars%frootc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 504 | `DEF_hist_vars%frootc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 505 | `DEF_hist_vars%frootc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 506 | `DEF_hist_vars%frootn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 507 | `DEF_hist_vars%frootnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 508 | `DEF_hist_vars%frootn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 509 | `DEF_hist_vars%frootn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 510 | `DEF_hist_vars%frootn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 511 | `DEF_hist_vars%frootn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 512 | `DEF_hist_vars%fsen_gimp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 513 | `DEF_hist_vars%fsen_gper` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 514 | `DEF_hist_vars%fsen_roof` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 515 | `DEF_hist_vars%fsen_urbl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 516 | `DEF_hist_vars%fsen_wsha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 517 | `DEF_hist_vars%fsen_wsun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 518 | `DEF_hist_vars%fsena` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 519 | `DEF_hist_vars%fseng` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 520 | `DEF_hist_vars%fsenl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 521 | `DEF_hist_vars%fsno` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 522 | `DEF_hist_vars%fuelc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 523 | `DEF_hist_vars%fwst` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 524 | `DEF_hist_vars%gddmaturity` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 525 | `DEF_hist_vars%gddplant` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 526 | `DEF_hist_vars%gdp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 527 | `DEF_hist_vars%gpp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 528 | `DEF_hist_vars%gpp_c3arcgrass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 12 |
-| 529 | `DEF_hist_vars%gpp_c3grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 13 |
-| 530 | `DEF_hist_vars%gpp_c4grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 14 |
-| 531 | `DEF_hist_vars%gpp_dbfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 8 |
-| 532 | `DEF_hist_vars%gpp_dbftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 7 |
-| 533 | `DEF_hist_vars%gpp_dbftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 6 |
-| 534 | `DEF_hist_vars%gpp_dbsboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 11 |
-| 535 | `DEF_hist_vars%gpp_dbstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 10 |
-| 536 | `DEF_hist_vars%gpp_dnfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 3 |
-| 537 | `DEF_hist_vars%gpp_ebftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 5 |
-| 538 | `DEF_hist_vars%gpp_ebftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 4 |
-| 539 | `DEF_hist_vars%gpp_ebstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 9 |
-| 540 | `DEF_hist_vars%gpp_enfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 2 |
-| 541 | `DEF_hist_vars%gpp_enftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 1 |
-| 542 | `DEF_hist_vars%grainc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 543 | `DEF_hist_vars%grainc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 544 | `DEF_hist_vars%grainc_to_cropprodc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 545 | `DEF_hist_vars%grainc_to_seed` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 546 | `DEF_hist_vars%grainc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 547 | `DEF_hist_vars%grainn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 548 | `DEF_hist_vars%grainn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 549 | `DEF_hist_vars%grainn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 550 | `DEF_hist_vars%green` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 551 | `DEF_hist_vars%groundwater_demand` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 552 | `DEF_hist_vars%groundwater_supply` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 553 | `DEF_hist_vars%gssha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 554 | `DEF_hist_vars%gssun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 555 | `DEF_hist_vars%h2osoi` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 556 | `DEF_hist_vars%hdm` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 557 | `DEF_hist_vars%hr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 558 | `DEF_hist_vars%hui` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 559 | `DEF_hist_vars%huiswheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 560 | `DEF_hist_vars%irrig_method_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 561 | `DEF_hist_vars%irrig_method_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 562 | `DEF_hist_vars%irrig_method_rice1` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 563 | `DEF_hist_vars%irrig_method_rice2` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 564 | `DEF_hist_vars%irrig_method_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 565 | `DEF_hist_vars%irrig_method_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 566 | `DEF_hist_vars%irrig_method_swheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 567 | `DEF_hist_vars%irrig_method_wwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 568 | `DEF_hist_vars%lai` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 569 | `DEF_hist_vars%lai_c3arcgrass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 12 |
-| 570 | `DEF_hist_vars%lai_c3grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 13 |
-| 571 | `DEF_hist_vars%lai_c4grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 14 |
-| 572 | `DEF_hist_vars%lai_dbfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 8 |
-| 573 | `DEF_hist_vars%lai_dbftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 7 |
-| 574 | `DEF_hist_vars%lai_dbftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 6 |
-| 575 | `DEF_hist_vars%lai_dbsboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 11 |
-| 576 | `DEF_hist_vars%lai_dbstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 10 |
-| 577 | `DEF_hist_vars%lai_dnfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 3 |
-| 578 | `DEF_hist_vars%lai_ebftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 5 |
-| 579 | `DEF_hist_vars%lai_ebftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 4 |
-| 580 | `DEF_hist_vars%lai_ebstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 9 |
-| 581 | `DEF_hist_vars%lai_enfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 2 |
-| 582 | `DEF_hist_vars%lai_enftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 1 |
-| 583 | `DEF_hist_vars%laisha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 584 | `DEF_hist_vars%laisun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 585 | `DEF_hist_vars%lake_deficit` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 586 | `DEF_hist_vars%lake_icefrac` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 587 | `DEF_hist_vars%ldew` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 588 | `DEF_hist_vars%leafc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 589 | `DEF_hist_vars%leafcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 590 | `DEF_hist_vars%leafc_c3arcgrass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 12 |
-| 591 | `DEF_hist_vars%leafc_c3grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 13 |
-| 592 | `DEF_hist_vars%leafc_c4grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 14 |
-| 593 | `DEF_hist_vars%leafc_dbfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 8 |
-| 594 | `DEF_hist_vars%leafc_dbftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 7 |
-| 595 | `DEF_hist_vars%leafc_dbftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 6 |
-| 596 | `DEF_hist_vars%leafc_dbsboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 11 |
-| 597 | `DEF_hist_vars%leafc_dbstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 10 |
-| 598 | `DEF_hist_vars%leafc_dnfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 3 |
-| 599 | `DEF_hist_vars%leafc_ebftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 5 |
-| 600 | `DEF_hist_vars%leafc_ebftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 4 |
-| 601 | `DEF_hist_vars%leafc_ebstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 9 |
-| 602 | `DEF_hist_vars%leafc_enfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 2 |
-| 603 | `DEF_hist_vars%leafc_enftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 1 |
-| 604 | `DEF_hist_vars%leafc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 605 | `DEF_hist_vars%leafc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 606 | `DEF_hist_vars%leafc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 607 | `DEF_hist_vars%leafc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 608 | `DEF_hist_vars%leafn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 609 | `DEF_hist_vars%leafnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 610 | `DEF_hist_vars%leafn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 611 | `DEF_hist_vars%leafn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 612 | `DEF_hist_vars%leafn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 613 | `DEF_hist_vars%leafn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 614 | `DEF_hist_vars%lfevp_gimp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 615 | `DEF_hist_vars%lfevp_gper` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 616 | `DEF_hist_vars%lfevp_roof` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 617 | `DEF_hist_vars%lfevp_urbl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 618 | `DEF_hist_vars%lfevpa` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 619 | `DEF_hist_vars%litfire` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 620 | `DEF_hist_vars%litr1cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 621 | `DEF_hist_vars%litr1c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 622 | `DEF_hist_vars%litr1nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 623 | `DEF_hist_vars%litr1n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 624 | `DEF_hist_vars%litr2cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 625 | `DEF_hist_vars%litr2c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 626 | `DEF_hist_vars%litr2nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 627 | `DEF_hist_vars%litr2n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 628 | `DEF_hist_vars%litr3cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 629 | `DEF_hist_vars%litr3c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 630 | `DEF_hist_vars%litr3nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 631 | `DEF_hist_vars%litr3n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 632 | `DEF_hist_vars%livecrootc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 633 | `DEF_hist_vars%livecrootcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 634 | `DEF_hist_vars%livecrootc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 635 | `DEF_hist_vars%livecrootc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 636 | `DEF_hist_vars%livecrootc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 637 | `DEF_hist_vars%livecrootc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 638 | `DEF_hist_vars%livecrootn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 639 | `DEF_hist_vars%livecrootnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 640 | `DEF_hist_vars%livecrootn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 641 | `DEF_hist_vars%livecrootn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 642 | `DEF_hist_vars%livecrootn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 643 | `DEF_hist_vars%livecrootn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 644 | `DEF_hist_vars%livestemc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 645 | `DEF_hist_vars%livestemcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 646 | `DEF_hist_vars%livestemc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 647 | `DEF_hist_vars%livestemc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 648 | `DEF_hist_vars%livestemc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 649 | `DEF_hist_vars%livestemc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 650 | `DEF_hist_vars%livestemn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 651 | `DEF_hist_vars%livestemnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 652 | `DEF_hist_vars%livestemn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 653 | `DEF_hist_vars%livestemn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 654 | `DEF_hist_vars%livestemn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 655 | `DEF_hist_vars%livestemn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 656 | `DEF_hist_vars%lnfm` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 657 | `DEF_hist_vars%m_cwd_c_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 658 | `DEF_hist_vars%m_cwd_n_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 659 | `DEF_hist_vars%m_deadcrootc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 660 | `DEF_hist_vars%m_deadcrootc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 661 | `DEF_hist_vars%m_deadcrootc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 662 | `DEF_hist_vars%m_deadcrootc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 663 | `DEF_hist_vars%m_deadcrootc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 664 | `DEF_hist_vars%m_deadcrootc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 665 | `DEF_hist_vars%m_deadcrootn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 666 | `DEF_hist_vars%m_deadcrootn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 667 | `DEF_hist_vars%m_deadcrootn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 668 | `DEF_hist_vars%m_deadcrootn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 669 | `DEF_hist_vars%m_deadcrootn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 670 | `DEF_hist_vars%m_deadcrootn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 671 | `DEF_hist_vars%m_deadstemc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 672 | `DEF_hist_vars%m_deadstemc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 673 | `DEF_hist_vars%m_deadstemc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 674 | `DEF_hist_vars%m_deadstemc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 675 | `DEF_hist_vars%m_deadstemc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 676 | `DEF_hist_vars%m_deadstemc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 677 | `DEF_hist_vars%m_deadstemn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 678 | `DEF_hist_vars%m_deadstemn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 679 | `DEF_hist_vars%m_deadstemn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 680 | `DEF_hist_vars%m_deadstemn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 681 | `DEF_hist_vars%m_deadstemn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 682 | `DEF_hist_vars%m_deadstemn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 683 | `DEF_hist_vars%m_frootc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 684 | `DEF_hist_vars%m_frootc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 685 | `DEF_hist_vars%m_frootc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 686 | `DEF_hist_vars%m_frootc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 687 | `DEF_hist_vars%m_frootc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 688 | `DEF_hist_vars%m_frootc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 689 | `DEF_hist_vars%m_frootn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 690 | `DEF_hist_vars%m_frootn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 691 | `DEF_hist_vars%m_frootn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 692 | `DEF_hist_vars%m_frootn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 693 | `DEF_hist_vars%m_frootn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 694 | `DEF_hist_vars%m_frootn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 695 | `DEF_hist_vars%m_gresp_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 696 | `DEF_hist_vars%m_gresp_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 697 | `DEF_hist_vars%m_gresp_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 698 | `DEF_hist_vars%m_gresp_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 699 | `DEF_hist_vars%m_leafc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 700 | `DEF_hist_vars%m_leafc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 701 | `DEF_hist_vars%m_leafc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 702 | `DEF_hist_vars%m_leafc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 703 | `DEF_hist_vars%m_leafc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 704 | `DEF_hist_vars%m_leafc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 705 | `DEF_hist_vars%m_leafn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 706 | `DEF_hist_vars%m_leafn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 707 | `DEF_hist_vars%m_leafn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 708 | `DEF_hist_vars%m_leafn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 709 | `DEF_hist_vars%m_leafn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 710 | `DEF_hist_vars%m_leafn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 711 | `DEF_hist_vars%m_litr1_c_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 712 | `DEF_hist_vars%m_litr1_n_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 713 | `DEF_hist_vars%m_litr2_c_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 714 | `DEF_hist_vars%m_litr2_n_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 715 | `DEF_hist_vars%m_litr3_c_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 716 | `DEF_hist_vars%m_litr3_n_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 717 | `DEF_hist_vars%m_livecrootc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 718 | `DEF_hist_vars%m_livecrootc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 719 | `DEF_hist_vars%m_livecrootc_to_deadcrootc_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 720 | `DEF_hist_vars%m_livecrootc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 721 | `DEF_hist_vars%m_livecrootc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 722 | `DEF_hist_vars%m_livecrootc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 723 | `DEF_hist_vars%m_livecrootc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 724 | `DEF_hist_vars%m_livecrootn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 725 | `DEF_hist_vars%m_livecrootn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 726 | `DEF_hist_vars%m_livecrootn_to_deadcrootn_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 727 | `DEF_hist_vars%m_livecrootn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 728 | `DEF_hist_vars%m_livecrootn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 729 | `DEF_hist_vars%m_livecrootn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 730 | `DEF_hist_vars%m_livecrootn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 731 | `DEF_hist_vars%m_livestemc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 732 | `DEF_hist_vars%m_livestemc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 733 | `DEF_hist_vars%m_livestemc_to_deadstemc_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 734 | `DEF_hist_vars%m_livestemc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 735 | `DEF_hist_vars%m_livestemc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 736 | `DEF_hist_vars%m_livestemc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 737 | `DEF_hist_vars%m_livestemc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 738 | `DEF_hist_vars%m_livestemn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 739 | `DEF_hist_vars%m_livestemn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 740 | `DEF_hist_vars%m_livestemn_to_deadstemn_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 741 | `DEF_hist_vars%m_livestemn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 742 | `DEF_hist_vars%m_livestemn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 743 | `DEF_hist_vars%m_livestemn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 744 | `DEF_hist_vars%m_livestemn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 745 | `DEF_hist_vars%m_retransn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 746 | `DEF_hist_vars%m_retransn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 747 | `DEF_hist_vars%manunitro` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 748 | `DEF_hist_vars%meta` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 749 | `DEF_hist_vars%ndep_to_sminn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 750 | `DEF_hist_vars%netflw` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 751 | `DEF_hist_vars%nfire` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 752 | `DEF_hist_vars%npp_c3arcgrass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 12 |
-| 753 | `DEF_hist_vars%npp_c3grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 13 |
-| 754 | `DEF_hist_vars%npp_c4grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 14 |
-| 755 | `DEF_hist_vars%npp_dbfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 8 |
-| 756 | `DEF_hist_vars%npp_dbftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 7 |
-| 757 | `DEF_hist_vars%npp_dbftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 6 |
-| 758 | `DEF_hist_vars%npp_dbsboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 11 |
-| 759 | `DEF_hist_vars%npp_dbstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 10 |
-| 760 | `DEF_hist_vars%npp_dnfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 3 |
-| 761 | `DEF_hist_vars%npp_ebftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 5 |
-| 762 | `DEF_hist_vars%npp_ebftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 4 |
-| 763 | `DEF_hist_vars%npp_ebstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 9 |
-| 764 | `DEF_hist_vars%npp_enfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 2 |
-| 765 | `DEF_hist_vars%npp_enftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 1 |
-| 766 | `DEF_hist_vars%npptoleafc_c3arcgrass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 12 |
-| 767 | `DEF_hist_vars%npptoleafc_c3grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 13 |
-| 768 | `DEF_hist_vars%npptoleafc_c4grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 14 |
-| 769 | `DEF_hist_vars%npptoleafc_dbfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 8 |
-| 770 | `DEF_hist_vars%npptoleafc_dbftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 7 |
-| 771 | `DEF_hist_vars%npptoleafc_dbftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 6 |
-| 772 | `DEF_hist_vars%npptoleafc_dbsboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 11 |
-| 773 | `DEF_hist_vars%npptoleafc_dbstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 10 |
-| 774 | `DEF_hist_vars%npptoleafc_dnfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 3 |
-| 775 | `DEF_hist_vars%npptoleafc_ebftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 5 |
-| 776 | `DEF_hist_vars%npptoleafc_ebftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 4 |
-| 777 | `DEF_hist_vars%npptoleafc_ebstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 9 |
-| 778 | `DEF_hist_vars%npptoleafc_enfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 2 |
-| 779 | `DEF_hist_vars%npptoleafc_enftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 1 |
-| 780 | `DEF_hist_vars%o3uptakesha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 781 | `DEF_hist_vars%o3uptakesun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 782 | `DEF_hist_vars%olrg` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 783 | `DEF_hist_vars%pdcorn` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 784 | `DEF_hist_vars%pdcotton` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 785 | `DEF_hist_vars%pdrice1` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 786 | `DEF_hist_vars%pdrice2` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 787 | `DEF_hist_vars%pdsoybean` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 788 | `DEF_hist_vars%pdsugarcane` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 789 | `DEF_hist_vars%pdswheat` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 790 | `DEF_hist_vars%pdwwheat` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 791 | `DEF_hist_vars%peatf` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 792 | `DEF_hist_vars%pft_fire_closs` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 793 | `DEF_hist_vars%pft_fire_nloss` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 794 | `DEF_hist_vars%plantdate_irrigated_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 795 | `DEF_hist_vars%plantdate_irrigated_rice` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 796 | `DEF_hist_vars%plantdate_irrigated_spwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 797 | `DEF_hist_vars%plantdate_irrigated_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 798 | `DEF_hist_vars%plantdate_irrigated_temp_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 799 | `DEF_hist_vars%plantdate_irrigated_temp_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 800 | `DEF_hist_vars%plantdate_irrigated_trop_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 801 | `DEF_hist_vars%plantdate_irrigated_trop_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 802 | `DEF_hist_vars%plantdate_irrigated_wtwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 803 | `DEF_hist_vars%plantdate_rainfed_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 804 | `DEF_hist_vars%plantdate_rainfed_rice` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 805 | `DEF_hist_vars%plantdate_rainfed_spwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 806 | `DEF_hist_vars%plantdate_rainfed_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 807 | `DEF_hist_vars%plantdate_rainfed_temp_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 808 | `DEF_hist_vars%plantdate_rainfed_temp_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 809 | `DEF_hist_vars%plantdate_rainfed_trop_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 810 | `DEF_hist_vars%plantdate_rainfed_trop_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 811 | `DEF_hist_vars%plantdate_rainfed_wtwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 812 | `DEF_hist_vars%plantdate_unmanagedcrop` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 813 | `DEF_hist_vars%qcharge` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 814 | `DEF_hist_vars%qdrip` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 815 | `DEF_hist_vars%qinfl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 816 | `DEF_hist_vars%qintr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 817 | `DEF_hist_vars%qlayer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 818 | `DEF_hist_vars%qref` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 819 | `DEF_hist_vars%qresv_in` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 820 | `DEF_hist_vars%qresv_out` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 821 | `DEF_hist_vars%qstar` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 822 | `DEF_hist_vars%reflectance_out` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 823 | `DEF_hist_vars%reservoirriver_demand` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 824 | `DEF_hist_vars%reservoirriver_supply` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 825 | `DEF_hist_vars%respc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 826 | `DEF_hist_vars%retrasn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 827 | `DEF_hist_vars%rib` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 828 | `DEF_hist_vars%riv_height` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 829 | `DEF_hist_vars%riv_veloct` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 830 | `DEF_hist_vars%rnet` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 831 | `DEF_hist_vars%rnof` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 832 | `DEF_hist_vars%rootr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 833 | `DEF_hist_vars%rss` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 834 | `DEF_hist_vars%rstfacsha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 835 | `DEF_hist_vars%rstfacsun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 836 | `DEF_hist_vars%rsub` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 837 | `DEF_hist_vars%rsur` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 838 | `DEF_hist_vars%rsur_ie` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 839 | `DEF_hist_vars%rsur_se` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 840 | `DEF_hist_vars%sabg` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 841 | `DEF_hist_vars%sabvsha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 842 | `DEF_hist_vars%sabvsun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 843 | `DEF_hist_vars%sai` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 844 | `DEF_hist_vars%scv` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 845 | `DEF_hist_vars%sedcon` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 846 | `DEF_hist_vars%sedinp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 847 | `DEF_hist_vars%sedlayer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 848 | `DEF_hist_vars%sedout` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 849 | `DEF_hist_vars%sensors` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 850 | `DEF_hist_vars%shearvel` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 851 | `DEF_hist_vars%sigf` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 852 | `DEF_hist_vars%sminn_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 853 | `DEF_hist_vars%snowdp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 854 | `DEF_hist_vars%soil1cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 855 | `DEF_hist_vars%soil1c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 856 | `DEF_hist_vars%soil1nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 857 | `DEF_hist_vars%soil1n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 858 | `DEF_hist_vars%soil2cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 859 | `DEF_hist_vars%soil2c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 860 | `DEF_hist_vars%soil2nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 861 | `DEF_hist_vars%soil2n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 862 | `DEF_hist_vars%soil3cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 863 | `DEF_hist_vars%soil3c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 864 | `DEF_hist_vars%soil3nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 865 | `DEF_hist_vars%soil3n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 866 | `DEF_hist_vars%sol_dif_ln_hires` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 867 | `DEF_hist_vars%sol_dir_ln_hires` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 868 | `DEF_hist_vars%solnd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 869 | `DEF_hist_vars%solndln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 870 | `DEF_hist_vars%solni` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 871 | `DEF_hist_vars%solniln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 872 | `DEF_hist_vars%solvd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 873 | `DEF_hist_vars%solvdln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 874 | `DEF_hist_vars%solvi` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 875 | `DEF_hist_vars%solviln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 876 | `DEF_hist_vars%somc_fire` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 877 | `DEF_hist_vars%somfire` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 878 | `DEF_hist_vars%sr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 879 | `DEF_hist_vars%sr_dif_ln_hires` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 880 | `DEF_hist_vars%sr_dir_ln_hires` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 881 | `DEF_hist_vars%srnd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 882 | `DEF_hist_vars%srndln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 883 | `DEF_hist_vars%srni` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 884 | `DEF_hist_vars%srniln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 885 | `DEF_hist_vars%srvd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 886 | `DEF_hist_vars%srvdln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 887 | `DEF_hist_vars%srvi` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 888 | `DEF_hist_vars%srviln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 889 | `DEF_hist_vars%sum_deficit_irrig` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 890 | `DEF_hist_vars%sum_irrig` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 891 | `DEF_hist_vars%sum_irrig_count` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 892 | `DEF_hist_vars%t2m_wmo` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 893 | `DEF_hist_vars%t_grnd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 894 | `DEF_hist_vars%t_lake` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 895 | `DEF_hist_vars%t_roof` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 896 | `DEF_hist_vars%t_room` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 897 | `DEF_hist_vars%t_scalar` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 898 | `DEF_hist_vars%t_soisno` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 899 | `DEF_hist_vars%t_wall` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 900 | `DEF_hist_vars%tafu` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 901 | `DEF_hist_vars%taux` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 902 | `DEF_hist_vars%tauy` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 903 | `DEF_hist_vars%tleaf` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 904 | `DEF_hist_vars%totcolc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 905 | `DEF_hist_vars%totcoln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 906 | `DEF_hist_vars%totcwdc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 907 | `DEF_hist_vars%totcwdn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 908 | `DEF_hist_vars%totfire` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 909 | `DEF_hist_vars%totlitc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 910 | `DEF_hist_vars%totlitn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 911 | `DEF_hist_vars%totsoiln_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 912 | `DEF_hist_vars%totsomc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 913 | `DEF_hist_vars%totsomn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 914 | `DEF_hist_vars%totvegc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 915 | `DEF_hist_vars%totvegn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 916 | `DEF_hist_vars%trad` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 917 | `DEF_hist_vars%transmittance_out` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 918 | `DEF_hist_vars%tref` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 919 | `DEF_hist_vars%tstar` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 920 | `DEF_hist_vars%us10m` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 921 | `DEF_hist_vars%ustar` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 922 | `DEF_hist_vars%ustar2` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 923 | `DEF_hist_vars%vegwp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 924 | `DEF_hist_vars%vehc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 925 | `DEF_hist_vars%veloc_hru` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 926 | `DEF_hist_vars%vf` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 927 | `DEF_hist_vars%volresv` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 928 | `DEF_hist_vars%vs10m` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 929 | `DEF_hist_vars%w_scalar` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
-| 930 | `DEF_hist_vars%wa` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 931 | `DEF_hist_vars%wa_inst` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 932 | `DEF_hist_vars%wat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 933 | `DEF_hist_vars%wat_inst` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 934 | `DEF_hist_vars%waterstorage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 935 | `DEF_hist_vars%wdsrf` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 936 | `DEF_hist_vars%wdsrf_hru` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 937 | `DEF_hist_vars%wdsrf_inst` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 938 | `DEF_hist_vars%wetwat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 939 | `DEF_hist_vars%wetwat_inst` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 940 | `DEF_hist_vars%wetzwt` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 941 | `DEF_hist_vars%wfc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 942 | `DEF_hist_vars%wice_soisno` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 943 | `DEF_hist_vars%wliq_soisno` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 944 | `DEF_hist_vars%xerr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 945 | `DEF_hist_vars%xsubs_bsn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 946 | `DEF_hist_vars%xsubs_hru` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 947 | `DEF_hist_vars%xwsub` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 948 | `DEF_hist_vars%xwsur` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 949 | `DEF_hist_vars%xy_frl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 950 | `DEF_hist_vars%xy_hpbl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 951 | `DEF_hist_vars%xy_ozone` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 952 | `DEF_hist_vars%xy_pbot` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 953 | `DEF_hist_vars%xy_prc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 954 | `DEF_hist_vars%xy_prl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 955 | `DEF_hist_vars%xy_q` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 956 | `DEF_hist_vars%xy_rain` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 957 | `DEF_hist_vars%xy_snow` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 958 | `DEF_hist_vars%xy_solarin` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 959 | `DEF_hist_vars%xy_t` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 960 | `DEF_hist_vars%xy_us` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 961 | `DEF_hist_vars%xy_vs` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 962 | `DEF_hist_vars%z0m` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 963 | `DEF_hist_vars%zerr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 964 | `DEF_hist_vars%zol` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
-| 965 | `DEF_hist_vars%zwt` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 381 | `DEF_hist_vars%BD_all` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 382 | `DEF_hist_vars%CONC_O2_UNSAT` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 383 | `DEF_hist_vars%DA_t_brt_fy3d` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 384 | `DEF_hist_vars%DA_t_brt_fy3d_a` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 385 | `DEF_hist_vars%DA_t_brt_fy3d_ens` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 386 | `DEF_hist_vars%DA_t_brt_fy3d_ens_std` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 387 | `DEF_hist_vars%DA_t_brt_smap` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 388 | `DEF_hist_vars%DA_t_brt_smap_a` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 389 | `DEF_hist_vars%DA_t_brt_smap_ens` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 390 | `DEF_hist_vars%DA_t_brt_smap_ens_std` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 391 | `DEF_hist_vars%DA_t_soisno_5cm` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 392 | `DEF_hist_vars%DA_t_soisno_5cm_a` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 393 | `DEF_hist_vars%DA_t_soisno_5cm_ens_std` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 394 | `DEF_hist_vars%DA_t_soisno_ens` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 395 | `DEF_hist_vars%DA_wliq_h2osoi_5cm` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 396 | `DEF_hist_vars%DA_wliq_h2osoi_5cm_a` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 397 | `DEF_hist_vars%DA_wliq_soisno_5cm_ens_std` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 398 | `DEF_hist_vars%DA_wliq_soisno_ens` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 399 | `DEF_hist_vars%O2_DECOMP_DEPTH_UNSAT` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 400 | `DEF_hist_vars%OM_density` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 401 | `DEF_hist_vars%abm` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 402 | `DEF_hist_vars%alb` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 403 | `DEF_hist_vars%alb_hires` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 404 | `DEF_hist_vars%ar` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 405 | `DEF_hist_vars%assim` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 406 | `DEF_hist_vars%assimsha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 407 | `DEF_hist_vars%assimsun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 408 | `DEF_hist_vars%baf_crop` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 409 | `DEF_hist_vars%baf_peatf` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 410 | `DEF_hist_vars%bedout` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 411 | `DEF_hist_vars%btran2` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 412 | `DEF_hist_vars%col_fire_closs` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 413 | `DEF_hist_vars%col_fire_nloss` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 414 | `DEF_hist_vars%cphase` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 415 | `DEF_hist_vars%cropprod1c` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 416 | `DEF_hist_vars%cropprod1c_loss` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 417 | `DEF_hist_vars%cropprodc_irrigated_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 418 | `DEF_hist_vars%cropprodc_irrigated_rice` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 419 | `DEF_hist_vars%cropprodc_irrigated_spwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 420 | `DEF_hist_vars%cropprodc_irrigated_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 421 | `DEF_hist_vars%cropprodc_irrigated_temp_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 422 | `DEF_hist_vars%cropprodc_irrigated_temp_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 423 | `DEF_hist_vars%cropprodc_irrigated_trop_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 424 | `DEF_hist_vars%cropprodc_irrigated_trop_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 425 | `DEF_hist_vars%cropprodc_irrigated_wtwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 426 | `DEF_hist_vars%cropprodc_rainfed_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 427 | `DEF_hist_vars%cropprodc_rainfed_rice` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 428 | `DEF_hist_vars%cropprodc_rainfed_spwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 429 | `DEF_hist_vars%cropprodc_rainfed_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 430 | `DEF_hist_vars%cropprodc_rainfed_temp_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 431 | `DEF_hist_vars%cropprodc_rainfed_temp_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 432 | `DEF_hist_vars%cropprodc_rainfed_trop_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 433 | `DEF_hist_vars%cropprodc_rainfed_trop_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 434 | `DEF_hist_vars%cropprodc_rainfed_wtwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 435 | `DEF_hist_vars%cropprodc_unmanagedcrop` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 436 | `DEF_hist_vars%cropseedc_deficit` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 437 | `DEF_hist_vars%cwdcCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 438 | `DEF_hist_vars%cwdc_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 439 | `DEF_hist_vars%cwddecomp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 440 | `DEF_hist_vars%cwdnCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 441 | `DEF_hist_vars%cwdn_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 442 | `DEF_hist_vars%cwdprod` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 443 | `DEF_hist_vars%deadcrootc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 444 | `DEF_hist_vars%deadcrootcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 445 | `DEF_hist_vars%deadcrootc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 446 | `DEF_hist_vars%deadcrootc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 447 | `DEF_hist_vars%deadcrootc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 448 | `DEF_hist_vars%deadcrootc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 449 | `DEF_hist_vars%deadcrootn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 450 | `DEF_hist_vars%deadcrootnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 451 | `DEF_hist_vars%deadcrootn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 452 | `DEF_hist_vars%deadcrootn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 453 | `DEF_hist_vars%deadcrootn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 454 | `DEF_hist_vars%deadcrootn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 455 | `DEF_hist_vars%deadstemc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 456 | `DEF_hist_vars%deadstemcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 457 | `DEF_hist_vars%deadstemc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 458 | `DEF_hist_vars%deadstemc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 459 | `DEF_hist_vars%deadstemc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 460 | `DEF_hist_vars%deadstemc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 461 | `DEF_hist_vars%deadstemn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 462 | `DEF_hist_vars%deadstemnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 463 | `DEF_hist_vars%deadstemn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 464 | `DEF_hist_vars%deadstemn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 465 | `DEF_hist_vars%deadstemn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 466 | `DEF_hist_vars%deadstemn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 467 | `DEF_hist_vars%discharge` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 468 | `DEF_hist_vars%downreg` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 469 | `DEF_hist_vars%dz_lake` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 470 | `DEF_hist_vars%emis` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 471 | `DEF_hist_vars%etr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 472 | `DEF_hist_vars%etrsha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 473 | `DEF_hist_vars%etrsun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 474 | `DEF_hist_vars%fach` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 475 | `DEF_hist_vars%farea_burned` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 476 | `DEF_hist_vars%fert_to_sminn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 477 | `DEF_hist_vars%fertnitro_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 478 | `DEF_hist_vars%fertnitro_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 479 | `DEF_hist_vars%fertnitro_rice1` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 480 | `DEF_hist_vars%fertnitro_rice2` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 481 | `DEF_hist_vars%fertnitro_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 482 | `DEF_hist_vars%fertnitro_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 483 | `DEF_hist_vars%fertnitro_swheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 484 | `DEF_hist_vars%fertnitro_wwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 485 | `DEF_hist_vars%fevpa` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 486 | `DEF_hist_vars%fevpg` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 487 | `DEF_hist_vars%fevpl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 488 | `DEF_hist_vars%fgrnd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 489 | `DEF_hist_vars%fh` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 490 | `DEF_hist_vars%fhac` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 491 | `DEF_hist_vars%fhah` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 492 | `DEF_hist_vars%fldarea` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 493 | `DEF_hist_vars%floodarea` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 494 | `DEF_hist_vars%floodfrc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 495 | `DEF_hist_vars%fm` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 496 | `DEF_hist_vars%fm10m` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 497 | `DEF_hist_vars%fpg` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 498 | `DEF_hist_vars%fpi` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 499 | `DEF_hist_vars%fq` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 500 | `DEF_hist_vars%frcsat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 501 | `DEF_hist_vars%frootc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 502 | `DEF_hist_vars%frootcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 503 | `DEF_hist_vars%frootc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 504 | `DEF_hist_vars%frootc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 505 | `DEF_hist_vars%frootc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 506 | `DEF_hist_vars%frootc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 507 | `DEF_hist_vars%frootn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 508 | `DEF_hist_vars%frootnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 509 | `DEF_hist_vars%frootn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 510 | `DEF_hist_vars%frootn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 511 | `DEF_hist_vars%frootn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 512 | `DEF_hist_vars%frootn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 513 | `DEF_hist_vars%fsen_gimp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 514 | `DEF_hist_vars%fsen_gper` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 515 | `DEF_hist_vars%fsen_roof` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 516 | `DEF_hist_vars%fsen_urbl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 517 | `DEF_hist_vars%fsen_wsha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 518 | `DEF_hist_vars%fsen_wsun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 519 | `DEF_hist_vars%fsena` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 520 | `DEF_hist_vars%fseng` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 521 | `DEF_hist_vars%fsenl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 522 | `DEF_hist_vars%fsno` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 523 | `DEF_hist_vars%fuelc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 524 | `DEF_hist_vars%fwst` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 525 | `DEF_hist_vars%gddmaturity` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 526 | `DEF_hist_vars%gddplant` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 527 | `DEF_hist_vars%gdp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 528 | `DEF_hist_vars%gpp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 529 | `DEF_hist_vars%gpp_c3arcgrass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 12 |
+| 530 | `DEF_hist_vars%gpp_c3grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 13 |
+| 531 | `DEF_hist_vars%gpp_c4grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 14 |
+| 532 | `DEF_hist_vars%gpp_dbfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 8 |
+| 533 | `DEF_hist_vars%gpp_dbftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 7 |
+| 534 | `DEF_hist_vars%gpp_dbftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 6 |
+| 535 | `DEF_hist_vars%gpp_dbsboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 11 |
+| 536 | `DEF_hist_vars%gpp_dbstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 10 |
+| 537 | `DEF_hist_vars%gpp_dnfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 3 |
+| 538 | `DEF_hist_vars%gpp_ebftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 5 |
+| 539 | `DEF_hist_vars%gpp_ebftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 4 |
+| 540 | `DEF_hist_vars%gpp_ebstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 9 |
+| 541 | `DEF_hist_vars%gpp_enfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 2 |
+| 542 | `DEF_hist_vars%gpp_enftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 1 |
+| 543 | `DEF_hist_vars%grainc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 544 | `DEF_hist_vars%grainc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 545 | `DEF_hist_vars%grainc_to_cropprodc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 546 | `DEF_hist_vars%grainc_to_seed` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 547 | `DEF_hist_vars%grainc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 548 | `DEF_hist_vars%grainn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 549 | `DEF_hist_vars%grainn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 550 | `DEF_hist_vars%grainn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 551 | `DEF_hist_vars%green` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 552 | `DEF_hist_vars%groundwater_demand` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 553 | `DEF_hist_vars%groundwater_supply` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 554 | `DEF_hist_vars%gssha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 555 | `DEF_hist_vars%gssun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 556 | `DEF_hist_vars%h2osoi` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 557 | `DEF_hist_vars%hdm` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 558 | `DEF_hist_vars%hr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 559 | `DEF_hist_vars%hui` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 560 | `DEF_hist_vars%huiswheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 561 | `DEF_hist_vars%irrig_method_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 562 | `DEF_hist_vars%irrig_method_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 563 | `DEF_hist_vars%irrig_method_rice1` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 564 | `DEF_hist_vars%irrig_method_rice2` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 565 | `DEF_hist_vars%irrig_method_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 566 | `DEF_hist_vars%irrig_method_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 567 | `DEF_hist_vars%irrig_method_swheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 568 | `DEF_hist_vars%irrig_method_wwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 569 | `DEF_hist_vars%lai` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 570 | `DEF_hist_vars%lai_c3arcgrass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 12 |
+| 571 | `DEF_hist_vars%lai_c3grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 13 |
+| 572 | `DEF_hist_vars%lai_c4grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 14 |
+| 573 | `DEF_hist_vars%lai_dbfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 8 |
+| 574 | `DEF_hist_vars%lai_dbftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 7 |
+| 575 | `DEF_hist_vars%lai_dbftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 6 |
+| 576 | `DEF_hist_vars%lai_dbsboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 11 |
+| 577 | `DEF_hist_vars%lai_dbstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 10 |
+| 578 | `DEF_hist_vars%lai_dnfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 3 |
+| 579 | `DEF_hist_vars%lai_ebftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 5 |
+| 580 | `DEF_hist_vars%lai_ebftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 4 |
+| 581 | `DEF_hist_vars%lai_ebstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 9 |
+| 582 | `DEF_hist_vars%lai_enfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 2 |
+| 583 | `DEF_hist_vars%lai_enftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 1 |
+| 584 | `DEF_hist_vars%laisha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 585 | `DEF_hist_vars%laisun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 586 | `DEF_hist_vars%lake_deficit` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 587 | `DEF_hist_vars%lake_icefrac` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 588 | `DEF_hist_vars%ldew` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 589 | `DEF_hist_vars%leafc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 590 | `DEF_hist_vars%leafcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 591 | `DEF_hist_vars%leafc_c3arcgrass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 12 |
+| 592 | `DEF_hist_vars%leafc_c3grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 13 |
+| 593 | `DEF_hist_vars%leafc_c4grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 14 |
+| 594 | `DEF_hist_vars%leafc_dbfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 8 |
+| 595 | `DEF_hist_vars%leafc_dbftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 7 |
+| 596 | `DEF_hist_vars%leafc_dbftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 6 |
+| 597 | `DEF_hist_vars%leafc_dbsboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 11 |
+| 598 | `DEF_hist_vars%leafc_dbstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 10 |
+| 599 | `DEF_hist_vars%leafc_dnfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 3 |
+| 600 | `DEF_hist_vars%leafc_ebftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 5 |
+| 601 | `DEF_hist_vars%leafc_ebftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 4 |
+| 602 | `DEF_hist_vars%leafc_ebstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 9 |
+| 603 | `DEF_hist_vars%leafc_enfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 2 |
+| 604 | `DEF_hist_vars%leafc_enftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 1 |
+| 605 | `DEF_hist_vars%leafc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 606 | `DEF_hist_vars%leafc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 607 | `DEF_hist_vars%leafc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 608 | `DEF_hist_vars%leafc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 609 | `DEF_hist_vars%leafn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 610 | `DEF_hist_vars%leafnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 611 | `DEF_hist_vars%leafn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 612 | `DEF_hist_vars%leafn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 613 | `DEF_hist_vars%leafn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 614 | `DEF_hist_vars%leafn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 615 | `DEF_hist_vars%lfevp_gimp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 616 | `DEF_hist_vars%lfevp_gper` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 617 | `DEF_hist_vars%lfevp_roof` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 618 | `DEF_hist_vars%lfevp_urbl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 619 | `DEF_hist_vars%lfevpa` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 620 | `DEF_hist_vars%litfire` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 621 | `DEF_hist_vars%litr1cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 622 | `DEF_hist_vars%litr1c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 623 | `DEF_hist_vars%litr1nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 624 | `DEF_hist_vars%litr1n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 625 | `DEF_hist_vars%litr2cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 626 | `DEF_hist_vars%litr2c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 627 | `DEF_hist_vars%litr2nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 628 | `DEF_hist_vars%litr2n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 629 | `DEF_hist_vars%litr3cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 630 | `DEF_hist_vars%litr3c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 631 | `DEF_hist_vars%litr3nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 632 | `DEF_hist_vars%litr3n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 633 | `DEF_hist_vars%livecrootc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 634 | `DEF_hist_vars%livecrootcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 635 | `DEF_hist_vars%livecrootc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 636 | `DEF_hist_vars%livecrootc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 637 | `DEF_hist_vars%livecrootc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 638 | `DEF_hist_vars%livecrootc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 639 | `DEF_hist_vars%livecrootn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 640 | `DEF_hist_vars%livecrootnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 641 | `DEF_hist_vars%livecrootn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 642 | `DEF_hist_vars%livecrootn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 643 | `DEF_hist_vars%livecrootn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 644 | `DEF_hist_vars%livecrootn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 645 | `DEF_hist_vars%livestemc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 646 | `DEF_hist_vars%livestemcCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 647 | `DEF_hist_vars%livestemc_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 648 | `DEF_hist_vars%livestemc_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 649 | `DEF_hist_vars%livestemc_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 650 | `DEF_hist_vars%livestemc_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 651 | `DEF_hist_vars%livestemn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 652 | `DEF_hist_vars%livestemnCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 653 | `DEF_hist_vars%livestemn_storage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 654 | `DEF_hist_vars%livestemn_storageCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 655 | `DEF_hist_vars%livestemn_xfer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 656 | `DEF_hist_vars%livestemn_xferCap` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 657 | `DEF_hist_vars%lnfm` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 658 | `DEF_hist_vars%m_cwd_c_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 659 | `DEF_hist_vars%m_cwd_n_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 660 | `DEF_hist_vars%m_deadcrootc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 661 | `DEF_hist_vars%m_deadcrootc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 662 | `DEF_hist_vars%m_deadcrootc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 663 | `DEF_hist_vars%m_deadcrootc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 664 | `DEF_hist_vars%m_deadcrootc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 665 | `DEF_hist_vars%m_deadcrootc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 666 | `DEF_hist_vars%m_deadcrootn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 667 | `DEF_hist_vars%m_deadcrootn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 668 | `DEF_hist_vars%m_deadcrootn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 669 | `DEF_hist_vars%m_deadcrootn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 670 | `DEF_hist_vars%m_deadcrootn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 671 | `DEF_hist_vars%m_deadcrootn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 672 | `DEF_hist_vars%m_deadstemc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 673 | `DEF_hist_vars%m_deadstemc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 674 | `DEF_hist_vars%m_deadstemc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 675 | `DEF_hist_vars%m_deadstemc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 676 | `DEF_hist_vars%m_deadstemc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 677 | `DEF_hist_vars%m_deadstemc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 678 | `DEF_hist_vars%m_deadstemn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 679 | `DEF_hist_vars%m_deadstemn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 680 | `DEF_hist_vars%m_deadstemn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 681 | `DEF_hist_vars%m_deadstemn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 682 | `DEF_hist_vars%m_deadstemn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 683 | `DEF_hist_vars%m_deadstemn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 684 | `DEF_hist_vars%m_frootc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 685 | `DEF_hist_vars%m_frootc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 686 | `DEF_hist_vars%m_frootc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 687 | `DEF_hist_vars%m_frootc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 688 | `DEF_hist_vars%m_frootc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 689 | `DEF_hist_vars%m_frootc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 690 | `DEF_hist_vars%m_frootn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 691 | `DEF_hist_vars%m_frootn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 692 | `DEF_hist_vars%m_frootn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 693 | `DEF_hist_vars%m_frootn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 694 | `DEF_hist_vars%m_frootn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 695 | `DEF_hist_vars%m_frootn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 696 | `DEF_hist_vars%m_gresp_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 697 | `DEF_hist_vars%m_gresp_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 698 | `DEF_hist_vars%m_gresp_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 699 | `DEF_hist_vars%m_gresp_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 700 | `DEF_hist_vars%m_leafc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 701 | `DEF_hist_vars%m_leafc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 702 | `DEF_hist_vars%m_leafc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 703 | `DEF_hist_vars%m_leafc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 704 | `DEF_hist_vars%m_leafc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 705 | `DEF_hist_vars%m_leafc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 706 | `DEF_hist_vars%m_leafn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 707 | `DEF_hist_vars%m_leafn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 708 | `DEF_hist_vars%m_leafn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 709 | `DEF_hist_vars%m_leafn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 710 | `DEF_hist_vars%m_leafn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 711 | `DEF_hist_vars%m_leafn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 712 | `DEF_hist_vars%m_litr1_c_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 713 | `DEF_hist_vars%m_litr1_n_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 714 | `DEF_hist_vars%m_litr2_c_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 715 | `DEF_hist_vars%m_litr2_n_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 716 | `DEF_hist_vars%m_litr3_c_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 717 | `DEF_hist_vars%m_litr3_n_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 718 | `DEF_hist_vars%m_livecrootc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 719 | `DEF_hist_vars%m_livecrootc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 720 | `DEF_hist_vars%m_livecrootc_to_deadcrootc_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 721 | `DEF_hist_vars%m_livecrootc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 722 | `DEF_hist_vars%m_livecrootc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 723 | `DEF_hist_vars%m_livecrootc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 724 | `DEF_hist_vars%m_livecrootc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 725 | `DEF_hist_vars%m_livecrootn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 726 | `DEF_hist_vars%m_livecrootn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 727 | `DEF_hist_vars%m_livecrootn_to_deadcrootn_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 728 | `DEF_hist_vars%m_livecrootn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 729 | `DEF_hist_vars%m_livecrootn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 730 | `DEF_hist_vars%m_livecrootn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 731 | `DEF_hist_vars%m_livecrootn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 732 | `DEF_hist_vars%m_livestemc_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 733 | `DEF_hist_vars%m_livestemc_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 734 | `DEF_hist_vars%m_livestemc_to_deadstemc_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 735 | `DEF_hist_vars%m_livestemc_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 736 | `DEF_hist_vars%m_livestemc_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 737 | `DEF_hist_vars%m_livestemc_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 738 | `DEF_hist_vars%m_livestemc_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 739 | `DEF_hist_vars%m_livestemn_storage_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 740 | `DEF_hist_vars%m_livestemn_storage_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 741 | `DEF_hist_vars%m_livestemn_to_deadstemn_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 742 | `DEF_hist_vars%m_livestemn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 743 | `DEF_hist_vars%m_livestemn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 744 | `DEF_hist_vars%m_livestemn_xfer_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 745 | `DEF_hist_vars%m_livestemn_xfer_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 746 | `DEF_hist_vars%m_retransn_to_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 747 | `DEF_hist_vars%m_retransn_to_litter_fire` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 748 | `DEF_hist_vars%manunitro` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 749 | `DEF_hist_vars%meta` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 750 | `DEF_hist_vars%ndep_to_sminn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 751 | `DEF_hist_vars%netflw` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 752 | `DEF_hist_vars%nfire` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 753 | `DEF_hist_vars%npp_c3arcgrass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 12 |
+| 754 | `DEF_hist_vars%npp_c3grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 13 |
+| 755 | `DEF_hist_vars%npp_c4grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 14 |
+| 756 | `DEF_hist_vars%npp_dbfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 8 |
+| 757 | `DEF_hist_vars%npp_dbftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 7 |
+| 758 | `DEF_hist_vars%npp_dbftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 6 |
+| 759 | `DEF_hist_vars%npp_dbsboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 11 |
+| 760 | `DEF_hist_vars%npp_dbstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 10 |
+| 761 | `DEF_hist_vars%npp_dnfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 3 |
+| 762 | `DEF_hist_vars%npp_ebftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 5 |
+| 763 | `DEF_hist_vars%npp_ebftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 4 |
+| 764 | `DEF_hist_vars%npp_ebstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 9 |
+| 765 | `DEF_hist_vars%npp_enfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 2 |
+| 766 | `DEF_hist_vars%npp_enftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 1 |
+| 767 | `DEF_hist_vars%npptoleafc_c3arcgrass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 12 |
+| 768 | `DEF_hist_vars%npptoleafc_c3grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 13 |
+| 769 | `DEF_hist_vars%npptoleafc_c4grass` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 14 |
+| 770 | `DEF_hist_vars%npptoleafc_dbfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 8 |
+| 771 | `DEF_hist_vars%npptoleafc_dbftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 7 |
+| 772 | `DEF_hist_vars%npptoleafc_dbftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 6 |
+| 773 | `DEF_hist_vars%npptoleafc_dbsboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 11 |
+| 774 | `DEF_hist_vars%npptoleafc_dbstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 10 |
+| 775 | `DEF_hist_vars%npptoleafc_dnfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 3 |
+| 776 | `DEF_hist_vars%npptoleafc_ebftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 5 |
+| 777 | `DEF_hist_vars%npptoleafc_ebftrop` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 4 |
+| 778 | `DEF_hist_vars%npptoleafc_ebstemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 9 |
+| 779 | `DEF_hist_vars%npptoleafc_enfboreal` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 2 |
+| 780 | `DEF_hist_vars%npptoleafc_enftemp` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  | 1 |
+| 781 | `DEF_hist_vars%o3uptakesha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 782 | `DEF_hist_vars%o3uptakesun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 783 | `DEF_hist_vars%olrg` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 784 | `DEF_hist_vars%pdcorn` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 785 | `DEF_hist_vars%pdcotton` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 786 | `DEF_hist_vars%pdrice1` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 787 | `DEF_hist_vars%pdrice2` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 788 | `DEF_hist_vars%pdsoybean` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 789 | `DEF_hist_vars%pdsugarcane` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 790 | `DEF_hist_vars%pdswheat` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 791 | `DEF_hist_vars%pdwwheat` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 792 | `DEF_hist_vars%peatf` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 793 | `DEF_hist_vars%pft_fire_closs` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 794 | `DEF_hist_vars%pft_fire_nloss` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 795 | `DEF_hist_vars%plantdate_irrigated_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 796 | `DEF_hist_vars%plantdate_irrigated_rice` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 797 | `DEF_hist_vars%plantdate_irrigated_spwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 798 | `DEF_hist_vars%plantdate_irrigated_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 799 | `DEF_hist_vars%plantdate_irrigated_temp_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 800 | `DEF_hist_vars%plantdate_irrigated_temp_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 801 | `DEF_hist_vars%plantdate_irrigated_trop_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 802 | `DEF_hist_vars%plantdate_irrigated_trop_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 803 | `DEF_hist_vars%plantdate_irrigated_wtwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 804 | `DEF_hist_vars%plantdate_rainfed_cotton` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 805 | `DEF_hist_vars%plantdate_rainfed_rice` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 806 | `DEF_hist_vars%plantdate_rainfed_spwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 807 | `DEF_hist_vars%plantdate_rainfed_sugarcane` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 808 | `DEF_hist_vars%plantdate_rainfed_temp_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 809 | `DEF_hist_vars%plantdate_rainfed_temp_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 810 | `DEF_hist_vars%plantdate_rainfed_trop_corn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 811 | `DEF_hist_vars%plantdate_rainfed_trop_soybean` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 812 | `DEF_hist_vars%plantdate_rainfed_wtwheat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 813 | `DEF_hist_vars%plantdate_unmanagedcrop` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 814 | `DEF_hist_vars%qcharge` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 815 | `DEF_hist_vars%qdrip` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 816 | `DEF_hist_vars%qinfl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 817 | `DEF_hist_vars%qintr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 818 | `DEF_hist_vars%qlayer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 819 | `DEF_hist_vars%qref` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 820 | `DEF_hist_vars%qresv_in` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 821 | `DEF_hist_vars%qresv_out` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 822 | `DEF_hist_vars%qstar` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 823 | `DEF_hist_vars%reflectance_out` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 824 | `DEF_hist_vars%reservoirriver_demand` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 825 | `DEF_hist_vars%reservoirriver_supply` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 826 | `DEF_hist_vars%respc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 827 | `DEF_hist_vars%retrasn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 828 | `DEF_hist_vars%rib` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 829 | `DEF_hist_vars%riv_height` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 830 | `DEF_hist_vars%riv_veloct` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 831 | `DEF_hist_vars%rnet` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 832 | `DEF_hist_vars%rnof` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 833 | `DEF_hist_vars%rootr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 834 | `DEF_hist_vars%rss` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 835 | `DEF_hist_vars%rstfacsha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 836 | `DEF_hist_vars%rstfacsun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 837 | `DEF_hist_vars%rsub` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 838 | `DEF_hist_vars%rsur` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 839 | `DEF_hist_vars%rsur_ie` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 840 | `DEF_hist_vars%rsur_se` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 841 | `DEF_hist_vars%sabg` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 842 | `DEF_hist_vars%sabvsha` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 843 | `DEF_hist_vars%sabvsun` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 844 | `DEF_hist_vars%sai` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 845 | `DEF_hist_vars%scv` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 846 | `DEF_hist_vars%sedcon` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 847 | `DEF_hist_vars%sedinp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 848 | `DEF_hist_vars%sedlayer` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 849 | `DEF_hist_vars%sedout` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 850 | `DEF_hist_vars%sensors` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 851 | `DEF_hist_vars%shearvel` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 852 | `DEF_hist_vars%sigf` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 853 | `DEF_hist_vars%sminn_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 854 | `DEF_hist_vars%snowdp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 855 | `DEF_hist_vars%soil1cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 856 | `DEF_hist_vars%soil1c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 857 | `DEF_hist_vars%soil1nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 858 | `DEF_hist_vars%soil1n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 859 | `DEF_hist_vars%soil2cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 860 | `DEF_hist_vars%soil2c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 861 | `DEF_hist_vars%soil2nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 862 | `DEF_hist_vars%soil2n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 863 | `DEF_hist_vars%soil3cCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 864 | `DEF_hist_vars%soil3c_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 865 | `DEF_hist_vars%soil3nCap_vr` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 866 | `DEF_hist_vars%soil3n_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 867 | `DEF_hist_vars%sol_dif_ln_hires` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 868 | `DEF_hist_vars%sol_dir_ln_hires` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 869 | `DEF_hist_vars%solnd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 870 | `DEF_hist_vars%solndln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 871 | `DEF_hist_vars%solni` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 872 | `DEF_hist_vars%solniln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 873 | `DEF_hist_vars%solvd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 874 | `DEF_hist_vars%solvdln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 875 | `DEF_hist_vars%solvi` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 876 | `DEF_hist_vars%solviln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 877 | `DEF_hist_vars%somc_fire` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 878 | `DEF_hist_vars%somfire` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 879 | `DEF_hist_vars%sr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 880 | `DEF_hist_vars%sr_dif_ln_hires` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 881 | `DEF_hist_vars%sr_dir_ln_hires` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 882 | `DEF_hist_vars%srnd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 883 | `DEF_hist_vars%srndln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 884 | `DEF_hist_vars%srni` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 885 | `DEF_hist_vars%srniln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 886 | `DEF_hist_vars%srvd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 887 | `DEF_hist_vars%srvdln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 888 | `DEF_hist_vars%srvi` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 889 | `DEF_hist_vars%srviln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 890 | `DEF_hist_vars%sum_deficit_irrig` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 891 | `DEF_hist_vars%sum_irrig` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 892 | `DEF_hist_vars%sum_irrig_count` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 893 | `DEF_hist_vars%t2m_wmo` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 894 | `DEF_hist_vars%t_grnd` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 895 | `DEF_hist_vars%t_lake` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 896 | `DEF_hist_vars%t_roof` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 897 | `DEF_hist_vars%t_room` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 898 | `DEF_hist_vars%t_scalar` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 899 | `DEF_hist_vars%t_soisno` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 900 | `DEF_hist_vars%t_wall` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 901 | `DEF_hist_vars%tafu` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 902 | `DEF_hist_vars%taux` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 903 | `DEF_hist_vars%tauy` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 904 | `DEF_hist_vars%tleaf` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 905 | `DEF_hist_vars%totcolc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 906 | `DEF_hist_vars%totcoln` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 907 | `DEF_hist_vars%totcwdc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 908 | `DEF_hist_vars%totcwdn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 909 | `DEF_hist_vars%totfire` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 910 | `DEF_hist_vars%totlitc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 911 | `DEF_hist_vars%totlitn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 912 | `DEF_hist_vars%totsoiln_vr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 913 | `DEF_hist_vars%totsomc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 914 | `DEF_hist_vars%totsomn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 915 | `DEF_hist_vars%totvegc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 916 | `DEF_hist_vars%totvegn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 917 | `DEF_hist_vars%trad` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 918 | `DEF_hist_vars%transmittance_out` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 919 | `DEF_hist_vars%tref` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 920 | `DEF_hist_vars%tstar` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 921 | `DEF_hist_vars%us10m` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 922 | `DEF_hist_vars%ustar` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 923 | `DEF_hist_vars%ustar2` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 924 | `DEF_hist_vars%vegwp` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 925 | `DEF_hist_vars%vehc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 926 | `DEF_hist_vars%veloc_hru` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 927 | `DEF_hist_vars%vf` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 928 | `DEF_hist_vars%volresv` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 929 | `DEF_hist_vars%vs10m` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 930 | `DEF_hist_vars%w_scalar` | 输出变量 | `nl_colm_history` | logical | `.false.` |  |  |  |  |
+| 931 | `DEF_hist_vars%wa` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 932 | `DEF_hist_vars%wa_inst` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 933 | `DEF_hist_vars%wat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 934 | `DEF_hist_vars%wat_inst` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 935 | `DEF_hist_vars%waterstorage` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 936 | `DEF_hist_vars%wdsrf` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 937 | `DEF_hist_vars%wdsrf_hru` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 938 | `DEF_hist_vars%wdsrf_inst` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 939 | `DEF_hist_vars%wetwat` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 940 | `DEF_hist_vars%wetwat_inst` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 941 | `DEF_hist_vars%wetzwt` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 942 | `DEF_hist_vars%wfc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 943 | `DEF_hist_vars%wice_soisno` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 944 | `DEF_hist_vars%wliq_soisno` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 945 | `DEF_hist_vars%xerr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 946 | `DEF_hist_vars%xsubs_bsn` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 947 | `DEF_hist_vars%xsubs_hru` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 948 | `DEF_hist_vars%xwsub` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 949 | `DEF_hist_vars%xwsur` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 950 | `DEF_hist_vars%xy_frl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 951 | `DEF_hist_vars%xy_hpbl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 952 | `DEF_hist_vars%xy_ozone` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 953 | `DEF_hist_vars%xy_pbot` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 954 | `DEF_hist_vars%xy_prc` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 955 | `DEF_hist_vars%xy_prl` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 956 | `DEF_hist_vars%xy_q` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 957 | `DEF_hist_vars%xy_rain` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 958 | `DEF_hist_vars%xy_snow` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 959 | `DEF_hist_vars%xy_solarin` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 960 | `DEF_hist_vars%xy_t` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 961 | `DEF_hist_vars%xy_us` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 962 | `DEF_hist_vars%xy_vs` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 963 | `DEF_hist_vars%z0m` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 964 | `DEF_hist_vars%zerr` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 965 | `DEF_hist_vars%zol` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |
+| 966 | `DEF_hist_vars%zwt` | 输出变量 | `nl_colm_history` | logical | `.true.` |  |  |  |  |

@@ -2565,7 +2565,9 @@ fn field_runtime_state(
         return hidden("需要先启用基岩过程");
     }
 
-    if name == "DEF_PC_CROP_SPLIT" && (!c.pc || (c.single && !c.biological_land())) {
+    if matches!(name, "DEF_PC_CROP_SPLIT" | "DEF_PC_RAD_1D")
+        && (!c.pc || (c.single && !c.biological_land()))
+    {
         return hidden("仅 PC 次网格使用");
     }
     // Rust 只有月尺度 LAI 读取器：`.false.`（8 天 MODIS LAI）时 `colm-rs` 入口拒绝（运行中没有 8 天

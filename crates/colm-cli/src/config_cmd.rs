@@ -36,6 +36,138 @@ fn flag_is_true(opts: &Opts, name: &str) -> bool {
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)
+        .with_context(|| format!("cannot create directory {}", dst.display()))?;
+    for entry in std::fs::read_dir(src).with_context(|| format!("cannot list {}", src.display()))? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            copy_dir_all(&src_path, &dst_path)?;
+        } else {
+            std::fs::copy(&src_path, &dst_path).with_context(|| {
+                format!(
+                    "cannot copy {} to {}",
+                    src_path.display(),
+                    dst_path.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn discover_year_namelists(case_dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(case_dir)
+        .with_context(|| format!("cannot list {}", case_dir.display()))?
+    {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if let Some(stem) = name_str
+            .strip_prefix("case_")
+            .and_then(|s| s.strip_suffix(".nml"))
+        {
+            if stem.len() >= 4 && stem.bytes().all(|b| b.is_ascii_digit()) {
+                files.push(entry.path());
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn branch_local_from_spinup(
+    spinup_dir: &Path,
+    target_dir: &Path,
+    case_name: &str,
+    branch_year: i32,
+) -> Result<()> {
+    let spinup_out = spinup_dir.join("out").join(case_name);
+    let target_out = target_dir.join("out").join(case_name);
+    let rst_name = format!("{branch_year:04}-001-00000");
+    let src_rst = spinup_out.join("restart").join(&rst_name);
+    ensure!(
+        src_rst.is_dir(),
+        "shared spin-up restart directory not found: {}",
+        src_rst.display()
+    );
+    std::fs::create_dir_all(target_out.join("restart"))?;
+    std::fs::create_dir_all(target_out.join("history"))?;
+    for shared in ["landdata", "riverlake"] {
+        let src = spinup_out.join(shared);
+        let dst = target_out.join(shared);
+        if src.is_dir() && !dst.exists() {
+            copy_dir_all(&src, &dst)?;
+        }
+    }
+    let src_const = spinup_out.join("restart").join("const");
+    let dst_const = target_out.join("restart").join("const");
+    if src_const.is_dir() && !dst_const.exists() {
+        copy_dir_all(&src_const, &dst_const)?;
+    }
+    let dst_rst = target_out.join("restart").join(&rst_name);
+    if dst_rst.exists() {
+        std::fs::remove_dir_all(&dst_rst)?;
+    }
+    copy_dir_all(&src_rst, &dst_rst)?;
+    Ok(())
+}
+
+fn run_local_case_cmd(
+    exe: &Path,
+    case_dir: &Path,
+    kernel: &str,
+    cfg: &colm_config::ColmConfig,
+    opts: &Opts,
+    stage_override: Option<&str>,
+) -> Result<()> {
+    let mut cmd = Command::new(exe);
+    cmd.arg("run")
+        .arg(case_dir)
+        .arg("--kernel")
+        .arg(kernel)
+        .arg("--engine")
+        .arg(cfg.execution.engine.as_str())
+        .arg("--preprocessors")
+        .arg(cfg.execution.preprocessors.as_str())
+        .arg("--stream")
+        .arg("1");
+    if let Some(mv) = cfg
+        .execution
+        .model_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("official"))
+    {
+        cmd.arg("--model-version").arg(mv);
+        if let Some(ws_root) = opts.get("--workspace-root") {
+            cmd.arg("--workspace-root").arg(ws_root);
+        }
+    }
+    if let Some(st) = stage_override {
+        cmd.arg("--stage").arg(st);
+    }
+    let status = cmd
+        .status()
+        .with_context(|| format!("failed to run case {}", case_dir.display()))?;
+    ensure!(
+        status.success(),
+        "case {} failed with {status}",
+        case_dir.display()
+    );
+    Ok(())
+}
+
 fn cmd_init(opts: &Opts) -> Result<()> {
     let kind_raw = opts.get("--kind").unwrap_or_else(|| "latlon".to_owned());
     let kind = CaseKind::parse(&kind_raw).ok_or_else(|| {
@@ -180,21 +312,42 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
 
     if let Some(host) = &cfg.execution.host {
         if rendered.submit_script.is_some() {
+            let quoted_root = shell_single_quote(&cfg.paths.root);
+            let submit_path = format!("{}/scripts/submit_all.sh", cfg.paths.root);
+            let quoted_submit = shell_single_quote(&submit_path);
+            let local_src = format!("{}/", rendered.root.display());
+            let remote_dst = format!("{host}:{}/", cfg.paths.root);
             println!("rendered remote scripts under {}", rendered.root.display());
             println!("next steps for remote host {host}:");
             println!(
-                "  rsync -avz {}/ {host}:{}/",
-                rendered.root.display(),
-                cfg.paths.root
+                "  rsync -avz {} {}",
+                shell_single_quote(&local_src),
+                shell_single_quote(&remote_dst)
             );
-            println!(
-                "  ssh {host} 'bash {}/scripts/submit_all.sh'",
-                cfg.paths.root
-            );
+            println!("  ssh {host} \"bash {quoted_submit}\"");
             if flag_is_true(opts, "--submit-remote") {
+                let mkdir_status = Command::new("ssh")
+                    .arg(host)
+                    .arg(format!("mkdir -p {quoted_root}"))
+                    .status()
+                    .with_context(|| format!("failed to invoke ssh {host} mkdir"))?;
+                ensure!(
+                    mkdir_status.success(),
+                    "remote mkdir failed with {mkdir_status}"
+                );
+                let rsync_status = Command::new("rsync")
+                    .arg("-avz")
+                    .arg(&local_src)
+                    .arg(&remote_dst)
+                    .status()
+                    .with_context(|| format!("failed to rsync project to {host}"))?;
+                ensure!(
+                    rsync_status.success(),
+                    "rsync to {host} exited with {rsync_status}"
+                );
                 let status = Command::new("ssh")
                     .arg(host)
-                    .arg(format!("bash '{}/scripts/submit_all.sh'", cfg.paths.root))
+                    .arg(format!("bash {quoted_submit}"))
                     .status()
                     .with_context(|| format!("failed to invoke ssh {host}"))?;
                 ensure!(
@@ -229,25 +382,59 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
         .or_else(|| cfg.execution.kernel_dir.clone())
         .context("local execution requires --kernel <dir> or execution.kernel_dir")?;
 
+    let has_shared_spinup = cfg
+        .time
+        .spinup
+        .as_ref()
+        .is_some_and(|sp| sp.mode == colm_config::SpinupMode::SharedPrefix);
+    let branch_year: i32 = cfg
+        .time
+        .run
+        .start
+        .split('-')
+        .next()
+        .context("invalid time.run.start year")?
+        .parse()
+        .context("invalid time.run.start year")?;
+    let mut spinup_case_dir: Option<PathBuf> = None;
+
     for case in &rendered.cases {
-        let status = Command::new(&exe)
-            .arg("run")
-            .arg(&case.dir)
-            .arg("--kernel")
-            .arg(&kernel)
-            .arg("--engine")
-            .arg(cfg.execution.engine.as_str())
-            .arg("--preprocessors")
-            .arg(cfg.execution.preprocessors.as_str())
-            .arg("--stream")
-            .arg("1")
-            .status()
-            .with_context(|| format!("failed to run case {}", case.dir.display()))?;
-        ensure!(
-            status.success(),
-            "case {} failed with {status}",
-            case.dir.display()
-        );
+        let is_spinup = has_shared_spinup && case.role == "spinup";
+        let mut branched = false;
+        if !is_spinup {
+            if let Some(sp_dir) = &spinup_case_dir {
+                branch_local_from_spinup(sp_dir, &case.dir, &cfg.name, branch_year)?;
+                branched = true;
+            }
+        }
+
+        let year_nmls = if cfg.time.segment == colm_config::SegmentMode::Yearly {
+            discover_year_namelists(&case.dir)?
+        } else {
+            Vec::new()
+        };
+
+        if !year_nmls.is_empty() {
+            for (idx, year_nml) in year_nmls.iter().enumerate() {
+                std::fs::copy(year_nml, case.dir.join("case.nml")).with_context(|| {
+                    format!("failed to activate {} as case.nml", year_nml.display())
+                })?;
+                let stage_override = if idx == 0 && !branched {
+                    None
+                } else {
+                    Some("colm")
+                };
+                run_local_case_cmd(&exe, &case.dir, &kernel, cfg, opts, stage_override)?;
+            }
+        } else {
+            let stage_override = if branched { Some("colm") } else { None };
+            run_local_case_cmd(&exe, &case.dir, &kernel, cfg, opts, stage_override)?;
+        }
+
+        if is_spinup {
+            spinup_case_dir = Some(case.dir.clone());
+            continue;
+        }
         if let Some(eval) = &cfg.evaluation {
             let mut mcmd = Command::new(&exe);
             mcmd.arg("metrics")
@@ -423,6 +610,62 @@ postprocess:
         cmd_config("run", &run_opts, 0).unwrap();
         assert!(out_dir.join("study.json").is_file());
         assert!(out_dir.join("cases/dry_study_demo/case.nml").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_boolean_flags_accept_bare_and_equals_forms_without_breaking_json_payload() {
+        let to_vec = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+        let opts1 = Opts::parse(&to_vec(&[
+            "validate",
+            "colm.yaml",
+            "--no-path-check",
+            "--json",
+        ]))
+        .unwrap();
+        assert_eq!(opts1.positional, vec!["validate", "colm.yaml"]);
+        assert!(flag_is_true(&opts1, "--no-path-check"));
+        assert!(flag_is_true(&opts1, "--json"));
+
+        let opts2 = Opts::parse(&to_vec(&["validate", "--no-path-check", "colm.yaml"])).unwrap();
+        assert_eq!(opts2.positional, vec!["validate", "colm.yaml"]);
+        assert!(flag_is_true(&opts2, "--no-path-check"));
+
+        let opts3 = Opts::parse(&to_vec(&["run", "colm.yaml", "--dry-run=1"])).unwrap();
+        assert_eq!(opts3.positional, vec!["run", "colm.yaml"]);
+        assert!(flag_is_true(&opts3, "--dry-run"));
+
+        let opts4 = Opts::parse(&to_vec(&["case", "--json", "{\"enabled\":true}"])).unwrap();
+        assert_eq!(opts4.positional, vec!["case"]);
+        assert_eq!(opts4.get("--json").as_deref(), Some("{\"enabled\":true}"));
+
+        assert_eq!(shell_single_quote("/a/b's c"), "'/a/b'\\''s c'");
+    }
+
+    #[test]
+    fn branch_local_from_spinup_copies_restart_and_shared_dirs() {
+        let dir = std::env::temp_dir().join(format!("colm-cli-branch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spin = dir.join("spinup");
+        let exp = dir.join("erw");
+        let src_rst = spin.join("out/demo/restart/2016-001-00000");
+        let src_land = spin.join("out/demo/landdata");
+        std::fs::create_dir_all(&src_rst).unwrap();
+        std::fs::create_dir_all(&src_land).unwrap();
+        std::fs::write(src_rst.join("state.nc"), b"rst").unwrap();
+        std::fs::write(src_land.join("patch.nc"), b"land").unwrap();
+        std::fs::create_dir_all(&exp).unwrap();
+
+        branch_local_from_spinup(&spin, &exp, "demo", 2016).unwrap();
+        assert_eq!(
+            std::fs::read(exp.join("out/demo/restart/2016-001-00000/state.nc")).unwrap(),
+            b"rst"
+        );
+        assert_eq!(
+            std::fs::read(exp.join("out/demo/landdata/patch.nc")).unwrap(),
+            b"land"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

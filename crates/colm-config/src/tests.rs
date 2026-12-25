@@ -397,3 +397,265 @@ time:
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn relative_paths_root_resolves_against_yaml_directory() {
+    let root = temp_dir("rel-root");
+    let cfg_dir = root.join("project");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    let yaml_path = cfg_dir.join("colm.yaml");
+    std::fs::write(
+        &yaml_path,
+        r#"
+api_version: colm/v1
+name: rel_demo
+paths: { root: ./out_run }
+case:
+  kind: single_point
+  single_point: { lon: 11.3, lat: 47.1 }
+time:
+  run: { start: 2015-01-01, end: 2015-12-31 }
+"#,
+    )
+    .unwrap();
+    let loaded = load_config(&yaml_path).unwrap();
+    let res = render_project(&loaded, None).unwrap();
+    assert_eq!(res.root, cfg_dir.join("./out_run"));
+    assert!(cfg_dir.join("out_run/cases/rel_demo/case.nml").is_file());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn shared_prefix_zeroes_spinup_cdr_and_uses_dynamic_cdr_detection() {
+    let root = temp_dir("spinup-cdr-zero");
+    let yaml = r#"
+api_version: colm/v1
+name: erw_zero_spin
+paths: { root: /tmp/erw_zero_spin }
+case:
+  kind: latlon
+  latlon:
+    domain: { south: 20.0, north: 40.0, west: 100.0, east: 120.0 }
+    resolution: { dlon: 0.5, dlat: 0.5 }
+forcing:
+  preset: CMFDv2
+  dir: /tmp/cmfd
+time:
+  spinup: { mode: shared_prefix, start: 2014-01-01, end: 2014-12-31 }
+  run: { start: 2015-01-01, end: 2015-12-31 }
+  segment: yearly
+modules:
+  cdr:
+    enabled: true
+    pathways: [erw]
+    erw:
+      feedstock: { preset: Blue_Ridge_2_CaCO3, p80_um: 100.0, n_bins: 8 }
+      application:
+        mode: schedule
+        rate_t_ha: 50.0
+        application_map_file: /tmp/rate_map.nc
+        schedule: [[120, 50.0]]
+        years: [2015]
+experiments:
+  - id: erw
+    overrides: {}
+  - id: ctrl
+    overrides:
+      modules.cdr.erw.application.rate_t_ha: 0.0
+execution:
+  target: slurm
+"#;
+    let loaded = parse_config_str(yaml).unwrap();
+    let res = render_project(&loaded, Some(&root)).unwrap();
+    let spin_cdr =
+        std::fs::read_to_string(root.join("cases/erw_zero_spin_spinup/cdr.toml")).unwrap();
+    let parsed: toml::Value = toml::from_str(&spin_cdr).unwrap();
+    let app = &parsed["erw"]["application"];
+    assert_eq!(app["rate_t_ha"].as_float(), Some(0.0));
+    assert_eq!(app["mode"].as_str(), Some("annual"));
+    assert!(app.get("application_map_file").is_none());
+    assert!(app.get("schedule").is_none());
+    assert!(app.get("years").is_none());
+
+    // Experiment-only CDR: scripts still check cdr.toml dynamically.
+    let yaml_exp_only = r#"
+api_version: colm/v1
+name: exp_only_cdr
+paths: { root: /tmp/exp_only_cdr }
+case:
+  kind: latlon
+  latlon:
+    domain: { south: 20.0, north: 40.0, west: 100.0, east: 120.0 }
+    resolution: { dlon: 0.5, dlat: 0.5 }
+forcing:
+  preset: CMFDv2
+  dir: /tmp/cmfd
+time:
+  run: { start: 2015-01-01, end: 2015-12-31 }
+  segment: none
+experiments:
+  - id: erw
+    overrides:
+      modules.cdr:
+        enabled: true
+        pathways: [erw]
+  - id: ctrl
+    overrides: {}
+execution:
+  target: slurm
+"#;
+    let loaded2 = parse_config_str(yaml_exp_only).unwrap();
+    let root2 = root.join("exp_only");
+    let _res2 = render_project(&loaded2, Some(&root2)).unwrap();
+    let prep = std::fs::read_to_string(root2.join("scripts/prep.sbatch")).unwrap();
+    let seg = std::fs::read_to_string(root2.join("scripts/run_segment.sbatch")).unwrap();
+    let submit = std::fs::read_to_string(root2.join("scripts/submit_all.sh")).unwrap();
+    assert!(prep.contains("exp_only_cdr_erw"), "{prep}");
+    assert!(prep.contains("exp_only_cdr_ctrl"), "{prep}");
+    assert!(prep.contains("[ -f \"$CASE_DIR/cdr.toml\" ]"), "{prep}");
+    assert!(seg.contains("[ -f \"$CASE_DIR/cdr.toml\" ]"), "{seg}");
+    assert!(submit.contains("\"all\""), "{submit}");
+    assert_eq!(res.cases.len(), 3);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn pbs_lsf_scripts_do_not_use_srun_and_support_segment_none() {
+    let root = temp_dir("pbs-lsf-runtime");
+    for (target, expected_env, ext) in [
+        ("pbs", "NCPUS:-${PBS_NP:-32}", "pbs"),
+        ("lsf", "LSB_DJOB_NUMPROC:-32", "lsf"),
+    ] {
+        let yaml = format!(
+            r#"
+api_version: colm/v1
+name: sched_rt
+paths: {{ root: /tmp/sched_rt }}
+case:
+  kind: latlon
+  latlon:
+    domain: {{ south: 20.0, north: 40.0, west: 100.0, east: 120.0 }}
+    resolution: {{ dlon: 0.25, dlat: 0.25 }}
+forcing:
+  preset: CMFDv2
+  dir: /tmp/cmfd
+time:
+  run: {{ start: 2015-01-01, end: 2016-12-31 }}
+  segment: none
+execution:
+  target: {target}
+  resources: {{ partition: batch, nodes: 1, cpus_per_task: 32, time: 12:00:00 }}
+"#
+        );
+        let sub = root.join(target);
+        let loaded = parse_config_str(&yaml).unwrap();
+        let res = render_project(&loaded, Some(&sub)).unwrap();
+        let seg = std::fs::read_to_string(sub.join(format!("scripts/run_segment.{ext}"))).unwrap();
+        let submit = std::fs::read_to_string(res.submit_script.unwrap()).unwrap();
+        assert!(!seg.contains("srun "), "{target}: {seg}");
+        assert!(seg.contains("CASE_DIR=\"${1:-${CASE_DIR:-}}\""), "{seg}");
+        assert!(seg.contains("YEAR=\"${2:-${YEAR:-}}\""), "{seg}");
+        assert!(seg.contains(expected_env), "{seg}");
+        assert!(submit.contains("all"), "{submit}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn single_point_met_file_renders_forcing_nml_and_round_trips_meta() {
+    let root = temp_dir("sp-met-file");
+    let yaml = r#"
+api_version: colm/v1
+name: sp_demo
+paths: { root: /tmp/sp_demo }
+case:
+  kind: single_point
+  single_point:
+    site_file: /tmp/AT-Neu_Sitedata.nc
+    met_file: /tmp/Forcing/AT-Neu_Met.nc
+  land_cover: usgs
+  subgrid: lct
+  physics:
+    crop: true
+time:
+  run: { start: 2002-01-01, end: 2003-12-31 }
+execution:
+  engine: fortran
+  target: slurm
+"#;
+    let loaded = parse_config_str(yaml).unwrap();
+    let res = render_project(&loaded, Some(&root)).unwrap();
+    let case_dir = &res.cases[0].dir;
+    let case_nml = std::fs::read_to_string(case_dir.join("case.nml")).unwrap();
+    let forcing_nml = std::fs::read_to_string(case_dir.join("forcing.nml")).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(case_dir.join(".colm-desktop.json")).unwrap(),
+    )
+    .unwrap();
+    let prep = std::fs::read_to_string(root.join("scripts/prep.sbatch")).unwrap();
+
+    assert!(case_nml.contains("DEF_forcing_namelist"), "{case_nml}");
+    assert!(forcing_nml.contains("DEF_forcing%dataset          = 'POINT'"));
+    assert!(forcing_nml.contains("DEF_forcing%fprefix(1)       = 'AT-Neu_Met.nc'"));
+    assert_eq!(meta["mode"].as_str(), Some("usgs"));
+    assert_eq!(meta["engine"].as_str(), Some("fortran"));
+    assert_eq!(meta["crop"].as_bool(), Some(true));
+    assert!(!prep.contains("--grid-kind single_point"), "{prep}");
+    assert!(prep.contains("--crop"), "{prep}");
+
+    let exported = export_case(case_dir).unwrap();
+    let re = parse_config_str(&exported).unwrap();
+    assert_eq!(re.config.case.land_cover, crate::LandCoverKind::Usgs);
+    assert_eq!(
+        re.config
+            .case
+            .single_point
+            .as_ref()
+            .and_then(|s| s.met_file.as_deref()),
+        Some("/tmp/Forcing/AT-Neu_Met.nc")
+    );
+    assert!(re.config.forcing.is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn export_preserves_standalone_root_and_forcing_overrides() {
+    let root = temp_dir("export-overrides");
+    let case_dir = root.join("standalone_case");
+    std::fs::create_dir_all(&case_dir).unwrap();
+    let yaml = r#"
+api_version: colm/v1
+name: forc_ovr
+paths: { root: /tmp/forc_ovr }
+case:
+  kind: latlon
+  latlon:
+    domain: { south: 20.0, north: 40.0, west: 100.0, east: 120.0 }
+    resolution: { dlon: 0.25, dlat: 0.25 }
+  land_cover: usgs
+forcing:
+  preset: CMFDv2
+  dir: /tmp/cmfd
+  overrides:
+    DEF_forcing%startyr: 1995
+time:
+  run: { start: 2015-01-01, end: 2015-12-31 }
+"#;
+    let loaded = parse_config_str(yaml).unwrap();
+    let rendered = render_project(&loaded, Some(&root)).unwrap();
+    // Copy rendered files into standalone directory outside `cases/`.
+    for f in &rendered.cases[0].files {
+        let name = f.file_name().unwrap();
+        std::fs::copy(f, case_dir.join(name)).unwrap();
+    }
+    let exported = export_case(&case_dir).unwrap();
+    let re = parse_config_str(&exported).unwrap();
+    assert_eq!(re.config.paths.root, case_dir.to_string_lossy());
+    assert_eq!(re.config.case.land_cover, crate::LandCoverKind::Usgs);
+    let ovr = &re.config.forcing.as_ref().unwrap().overrides;
+    assert_eq!(
+        ovr.get("DEF_forcing%startyr").and_then(|v| v.as_i64()),
+        Some(1995)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

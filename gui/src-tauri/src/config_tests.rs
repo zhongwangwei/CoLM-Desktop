@@ -1868,6 +1868,7 @@ fn natural_lct_singlepoint_hides_unreachable_and_overwritten_fields() {
         "DEF_SOLO_PFT",
         "DEF_FAST_PC",
         "DEF_PC_CROP_SPLIT",
+        "DEF_PC_RAD_1D",
         "DEF_SUBGRID_SCHEME",
         "DEF_LANDONLY",
         "DEF_USE_DOMINANT_PATCHTYPE",
@@ -2177,6 +2178,7 @@ fn subgrid_bgc_crop_urban_and_landtype_constraints_are_composed() {
     // 可以消费这些比例和生地化子过程。
     for natural_only in [
         "DEF_PC_CROP_SPLIT",
+        "DEF_PC_RAD_1D",
         "USE_SITE_pctpfts",
         "USE_SITE_pctcrop",
         "DEF_USE_FERT",

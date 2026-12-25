@@ -162,7 +162,7 @@ pub fn init_template(kind: CaseKind) -> String {
 #   colm-cli config validate <file.yaml>
 #   colm-cli config render   <file.yaml>
 #   colm-cli config run      <file.yaml> [--dry-run 1]
-#   colm-cli config export   <case-dir> -o <file.yaml>
+#   colm-cli config export   <case-dir> --out <file.yaml>
 # ==============================================================================
 api_version: colm/v1
 name: my_colm_case

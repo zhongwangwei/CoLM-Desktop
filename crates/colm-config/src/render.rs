@@ -32,9 +32,24 @@ pub struct RenderResult {
 /// Render a validated [`LoadedConfig`] into concrete CoLM case directories and optional scripts.
 pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Result<RenderResult> {
     let cfg = &loaded.config;
-    let root = out_override
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(&cfg.paths.root));
+    let root = if let Some(override_dir) = out_override {
+        override_dir.to_path_buf()
+    } else {
+        let candidate = PathBuf::from(&cfg.paths.root);
+        if candidate.is_relative() {
+            match loaded
+                .source_path
+                .as_deref()
+                .and_then(Path::parent)
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                Some(base_dir) => base_dir.join(candidate),
+                None => candidate,
+            }
+        } else {
+            candidate
+        }
+    };
     let root_str = root.to_string_lossy().to_string();
 
     let mut cases = Vec::new();
@@ -59,7 +74,17 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
         let s_date = SimpleDate::parse(start_s)?;
         let e_date = SimpleDate::parse(end_s)?;
         spinup_years = (s_date.year..=e_date.year).collect();
-        let rendered = write_case_dir(cfg, &spinup_case_dir, "spinup", start_s, end_s, true, true)?;
+        let mut spinup_cfg = cfg.clone();
+        spinup_cfg.modules.cdr = spinup_cfg.modules.cdr.as_ref().map(zero_cdr_application);
+        let rendered = write_case_dir(
+            &spinup_cfg,
+            &spinup_case_dir,
+            "spinup",
+            start_s,
+            end_s,
+            true,
+            true,
+        )?;
         cases.push(rendered);
     }
 
@@ -116,18 +141,15 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
         std::fs::create_dir_all(&scripts_dir)?;
         std::fs::create_dir_all(root.join("logs"))?;
 
-        let primary_case = if has_shared_spinup {
-            &spinup_case_dir
+        let prep_cases: Vec<PathBuf> = if has_shared_spinup {
+            vec![spinup_case_dir.clone()]
         } else {
-            &exp_entries[0].1
+            exp_entries.iter().map(|(_, d, _)| d.clone()).collect()
         };
 
         let ext = script_ext(cfg.execution.target);
         let prep_path = scripts_dir.join(format!("prep.{ext}"));
-        std::fs::write(
-            &prep_path,
-            render_prep_script(cfg, &root_str, primary_case, has_shared_spinup),
-        )?;
+        std::fs::write(&prep_path, render_prep_script(cfg, &root_str, &prep_cases))?;
         scripts.push(prep_path);
 
         let seg_path = scripts_dir.join(format!("run_segment.{ext}"));
@@ -260,6 +282,46 @@ fn write_case_dir(
         std::fs::write(&hybrid_path, hybrid_text)?;
         files.push(hybrid_path);
     }
+
+    // .colm-desktop.json so GUI openCase preserves land_cover (USGS/IGBP), engine, crop, run_host.
+    let meta_path = case_dir.join(".colm-desktop.json");
+    let base_mode = match cfg.case.subgrid {
+        crate::schema::SubgridKind::Pft => "pft",
+        crate::schema::SubgridKind::Pc => "pc",
+        crate::schema::SubgridKind::Lct => match cfg.case.land_cover {
+            crate::schema::LandCoverKind::Igbp => "igbp",
+            crate::schema::LandCoverKind::Usgs => "usgs",
+        },
+    };
+    let mode = if cfg.case.physics.urban {
+        format!("urban-{base_mode}")
+    } else {
+        base_mode.to_owned()
+    };
+    let mut meta = serde_json::Map::new();
+    meta.insert("mode".to_owned(), JsonValue::String(mode));
+    meta.insert(
+        "engine".to_owned(),
+        JsonValue::String(cfg.execution.engine.as_str().to_owned()),
+    );
+    if cfg.case.physics.crop {
+        meta.insert("crop".to_owned(), JsonValue::Bool(true));
+    }
+    if let Some(host) = cfg
+        .execution
+        .host
+        .as_deref()
+        .filter(|h| !h.trim().is_empty())
+    {
+        meta.insert("run_host".to_owned(), JsonValue::String(host.to_owned()));
+    }
+    if let Some(eval) = &cfg.evaluation {
+        if !eval.obs.trim().is_empty() {
+            meta.insert("obs_file".to_owned(), JsonValue::String(eval.obs.clone()));
+        }
+    }
+    std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
+    files.push(meta_path);
 
     Ok(RenderedCase {
         role: role.to_owned(),
@@ -432,7 +494,7 @@ pub fn render_case_nml(
         push("DEF_dir_runtime", nml_str(&ensure_trailing_slash(rt)));
     }
     push("DEF_dir_output", nml_str(&out_dir));
-    if cfg.forcing.is_some() {
+    if has_forcing(cfg) {
         push("DEF_forcing_namelist", nml_str(&forcing_nml));
     }
 
@@ -578,9 +640,57 @@ pub fn render_case_nml(
     Ok(buf)
 }
 
-/// Render `forcing.nml` from a preset template or external file path.
+fn has_forcing(cfg: &ColmConfig) -> bool {
+    cfg.forcing.is_some()
+        || (cfg.case.kind == CaseKind::SinglePoint
+            && cfg
+                .case
+                .single_point
+                .as_ref()
+                .and_then(|s| s.met_file.as_deref())
+                .is_some_and(|s| !s.trim().is_empty()))
+}
+
+/// Zero out all ERW rock application fields for a shared no-perturbation spin-up prefix.
+fn zero_cdr_application(cdr: &JsonValue) -> JsonValue {
+    let mut out = cdr.clone();
+    if let Some(app) = out
+        .get_mut("erw")
+        .and_then(JsonValue::as_object_mut)
+        .and_then(|erw| erw.get_mut("application"))
+        .and_then(JsonValue::as_object_mut)
+    {
+        app.insert("rate_t_ha".to_owned(), JsonValue::from(0.0));
+        app.remove("application_map_file");
+        app.remove("schedule");
+        app.remove("years");
+        if app
+            .get("mode")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|m| m.eq_ignore_ascii_case("schedule"))
+        {
+            app.insert("mode".to_owned(), JsonValue::String("annual".to_owned()));
+        }
+    }
+    out
+}
+
+/// Render `forcing.nml` from a preset template, custom forcing block, external file path,
+/// or single-point `case.single_point.met_file`.
 pub fn render_forcing_nml(cfg: &ColmConfig) -> Result<Option<String>> {
     let Some(f) = &cfg.forcing else {
+        if cfg.case.kind == CaseKind::SinglePoint {
+            if let Some(met) = cfg
+                .case
+                .single_point
+                .as_ref()
+                .and_then(|s| s.met_file.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(Some(render_single_point_forcing_nml(cfg, met)?));
+            }
+        }
         return Ok(None);
     };
     let mut text = if let Some(preset) = f.preset.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -610,6 +720,53 @@ pub fn render_forcing_nml(cfg: &ColmConfig) -> Result<Option<String>> {
         text = replace_nml_key(&text, k, &rendered);
     }
     Ok(Some(text))
+}
+
+fn render_single_point_forcing_nml(cfg: &ColmConfig, met_file: &str) -> Result<String> {
+    let p = Path::new(met_file);
+    let file_name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .with_context(|| format!("invalid case.single_point.met_file {met_file:?}"))?;
+    let dir_raw = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".".to_owned());
+    let start_s = match cfg.time.spinup.as_ref() {
+        Some(sp) if sp.mode == SpinupMode::SharedPrefix => {
+            sp.start.as_deref().unwrap_or(&cfg.time.run.start)
+        }
+        _ => &cfg.time.run.start,
+    };
+    let s = SimpleDate::parse(start_s)?;
+    let e = SimpleDate::parse(&cfg.time.run.end)?;
+    Ok(format!(
+        "&nl_colm_forcing\n\
+         \n\
+         \x20  DEF_dir_forcing              = {dir}\n\
+         \x20  DEF_forcing%dataset          = 'POINT'\n\
+         \x20  DEF_forcing%solarin_all_band = .true.\n\
+         \x20  DEF_forcing%HEIGHT_V         = 10.\n\
+         \x20  DEF_forcing%HEIGHT_T         = 10.\n\
+         \x20  DEF_forcing%HEIGHT_Q         = 10.\n\
+         \x20  DEF_forcing%NVAR             = 8\n\
+         \x20  DEF_forcing%startyr          = {sy}\n\
+         \x20  DEF_forcing%startmo          = {sm}\n\
+         \x20  DEF_forcing%endyr            = {ey}\n\
+         \x20  DEF_forcing%endmo            = {em}\n\
+         \x20  DEF_forcing%fprefix(1)       = {file}\n\
+         \x20  DEF_forcing%vname            = 'Tair' 'Qair' 'Psurf' 'Precip' 'NULL' 'Wind' 'SWdown' 'LWdown'\n\
+         \x20  DEF_forcing%tintalgo         = 'linear' 'linear' 'linear' 'nearest' 'NULL' 'linear' 'coszen' 'linear'\n\
+         /\n",
+        dir = nml_str(&ensure_trailing_slash(&dir_raw)),
+        sy = s.year,
+        sm = s.month,
+        ey = e.year,
+        em = e.month,
+        file = nml_str(file_name),
+    ))
 }
 
 fn render_custom_forcing_nml(c: &crate::schema::CustomForcingConfig) -> String {
@@ -957,7 +1114,24 @@ fn scheduler_header(cfg: &ColmConfig, job_name: &str, root: &str, single_node: b
     for (k, v) in envs {
         lines.push(format!("export {k}=\"{v}\""));
     }
-    lines.push("export RAYON_NUM_THREADS=\"${SLURM_CPUS_PER_TASK:-64}\"".to_owned());
+    let fallback_cpus = res.and_then(|r| r.cpus_per_task).unwrap_or(64);
+    match cfg.execution.target {
+        crate::schema::ExecutionTarget::Pbs => {
+            lines.push(format!(
+                "export RAYON_NUM_THREADS=\"${{NCPUS:-${{PBS_NP:-{fallback_cpus}}}}}\""
+            ));
+        }
+        crate::schema::ExecutionTarget::Lsf => {
+            lines.push(format!(
+                "export RAYON_NUM_THREADS=\"${{LSB_DJOB_NUMPROC:-{fallback_cpus}}}\""
+            ));
+        }
+        _ => {
+            lines.push(format!(
+                "export RAYON_NUM_THREADS=\"${{SLURM_CPUS_PER_TASK:-{fallback_cpus}}}\""
+            ));
+        }
+    }
     lines.join("\n")
 }
 
@@ -968,12 +1142,7 @@ fn bin_dir(cfg: &ColmConfig, root: &str) -> String {
         .unwrap_or_else(|| format!("{root}/bin"))
 }
 
-fn render_prep_script(
-    cfg: &ColmConfig,
-    root: &str,
-    primary_case: &Path,
-    _has_shared_spinup: bool,
-) -> String {
+fn render_prep_script(cfg: &ColmConfig, root: &str, prep_cases: &[PathBuf]) -> String {
     let hdr = scheduler_header(cfg, &format!("{}_prep", cfg.name), root, true);
     let bin = bin_dir(cfg, root);
     let lc = cfg.case.land_cover.as_str();
@@ -989,20 +1158,40 @@ fn render_prep_script(
     } else {
         ""
     };
-    let cdr_flag = if cfg.modules.cdr.is_some() {
-        format!(" --cdr \"{}/cdr.toml\"", primary_case.display())
+    let lateral_flag = if cfg.case.physics.lateral_flow && cfg.case.kind.is_spatial() {
+        " --catch-lateral"
     } else {
-        String::new()
+        ""
     };
-    let grid_kind = match cfg.case.kind {
-        CaseKind::LatLon => "latlon",
-        CaseKind::Unstructured => "unstructured",
-        CaseKind::Catchment => "catchment",
-        CaseKind::SinglePoint => "single_point",
+    let crop_flag = if cfg.case.physics.crop { " --crop" } else { "" };
+    let grid_kind_flag = match cfg.case.kind {
+        CaseKind::LatLon => " --grid-kind latlon",
+        CaseKind::Unstructured => " --grid-kind unstructured",
+        CaseKind::Catchment => " --grid-kind catchment",
+        CaseKind::SinglePoint => "",
     };
+    let case_list = prep_cases
+        .iter()
+        .map(|p| format!("\"{}\"", p.display()))
+        .collect::<Vec<_>>()
+        .join(" ");
     format!(
-        "{hdr}\n\nBIN=\"{bin}\"\nCASE_DIR=\"{}\"\necho \"[$(date)] Running mksrfdata-rs...\"\n\"$BIN/mksrfdata-rs\" \"$CASE_DIR/case.nml\" --land-cover {lc} --subgrid {sg} --grid-kind {grid_kind}\necho \"[$(date)] Running mkinidata-rs...\"\n\"$BIN/mkinidata-rs\" \"$CASE_DIR/case.nml\" --land-cover {lc} --subgrid {sg}{river_flag}\necho \"[$(date)] Running preflight...\"\n\"$BIN/colm-rs\" \"$CASE_DIR\" --land-cover {lc} --case-outputs{cdr_flag} --preflight\n",
-        primary_case.display()
+        r#"{hdr}
+
+BIN="{bin}"
+for CASE_DIR in {case_list}; do
+  CDR_ARGS=()
+  if [ -f "$CASE_DIR/cdr.toml" ]; then
+    CDR_ARGS=(--cdr "$CASE_DIR/cdr.toml")
+  fi
+  echo "[$(date)] Running mksrfdata-rs for $CASE_DIR..."
+  "$BIN/mksrfdata-rs" "$CASE_DIR/case.nml" --land-cover {lc} --subgrid {sg}{grid_kind_flag}{crop_flag}
+  echo "[$(date)] Running mkinidata-rs for $CASE_DIR..."
+  "$BIN/mkinidata-rs" "$CASE_DIR/case.nml" --land-cover {lc} --subgrid {sg}{river_flag}{lateral_flag}{crop_flag}
+  echo "[$(date)] Running preflight for $CASE_DIR..."
+  "$BIN/colm-rs" "$CASE_DIR" --land-cover {lc} --case-outputs "${{CDR_ARGS[@]}}" --preflight
+done
+"#
     )
 }
 
@@ -1011,35 +1200,58 @@ fn render_segment_script(cfg: &ColmConfig, root: &str) -> String {
     let bin = bin_dir(cfg, root);
     let lc = cfg.case.land_cover.as_str();
     let case_name = &cfg.name;
-    let cdr_block = if cfg.modules.cdr.is_some() {
-        "CDR_ARGS=(--cdr \"$CASE_DIR/cdr.toml\")"
-    } else {
-        "CDR_ARGS=()"
+    let res = cfg.execution.resources.as_ref();
+    let total_ranks =
+        res.and_then(|r| r.nodes).unwrap_or(1) * res.and_then(|r| r.ntasks_per_node).unwrap_or(1);
+    let launcher = match cfg.execution.target {
+        crate::schema::ExecutionTarget::Slurm => {
+            format!("srun \"$BIN/colm-rs\" \"$CASE_DIR\" --land-cover {lc} --case-outputs \"${{CDR_ARGS[@]}}\"")
+        }
+        crate::schema::ExecutionTarget::Pbs | crate::schema::ExecutionTarget::Lsf
+            if total_ranks > 1 =>
+        {
+            format!("mpirun \"$BIN/colm-rs\" \"$CASE_DIR\" --land-cover {lc} --case-outputs \"${{CDR_ARGS[@]}}\"")
+        }
+        _ => {
+            format!("\"$BIN/colm-rs\" \"$CASE_DIR\" --land-cover {lc} --case-outputs \"${{CDR_ARGS[@]}}\"")
+        }
     };
     format!(
         r#"{hdr}
 
-if [ $# -lt 2 ]; then
-  echo "Usage: $0 <CASE_DIR> <YEAR>" >&2
+CASE_DIR="${{1:-${{CASE_DIR:-}}}}"
+YEAR="${{2:-${{YEAR:-}}}}"
+if [ -z "$CASE_DIR" ]; then
+  echo "Usage: $0 <CASE_DIR> [YEAR|all]" >&2
   exit 2
 fi
-CASE_DIR="$1"
-YEAR="$2"
-NEXT_YEAR=$((YEAR + 1))
 BIN="{bin}"
 OUT="$CASE_DIR/out/{case_name}"
-{cdr_block}
+CDR_ARGS=()
+if [ -f "$CASE_DIR/cdr.toml" ]; then
+  CDR_ARGS=(--cdr "$CASE_DIR/cdr.toml")
+fi
 
-test -f "$CASE_DIR/case_${{YEAR}}.nml"
-test -d "$OUT/restart/${{YEAR}}-001-00000"
-cp -f "$CASE_DIR/case_${{YEAR}}.nml" "$CASE_DIR/case.nml"
 mkdir -p "$OUT/history" "$OUT/.colm-spmd"
 rm -f "$OUT/.colm-spmd"/endpoint-*
 
-echo "[$(date)] Starting $CASE_DIR year=$YEAR on nodes=${{SLURM_JOB_NODELIST:-local}}"
-srun "$BIN/colm-rs" "$CASE_DIR" --land-cover {lc} --case-outputs "${{CDR_ARGS[@]}}"
-test -d "$OUT/restart/${{NEXT_YEAR}}-001-00000"
-echo "[$(date)] Finished $CASE_DIR year=$YEAR"
+if [ -n "$YEAR" ] && [ "$YEAR" != "all" ]; then
+  NEXT_YEAR=$((YEAR + 1))
+  test -f "$CASE_DIR/case_${{YEAR}}.nml"
+  test -d "$OUT/restart/${{YEAR}}-001-00000"
+  cp -f "$CASE_DIR/case_${{YEAR}}.nml" "$CASE_DIR/case.nml"
+  echo "[$(date)] Starting $CASE_DIR year=$YEAR on nodes=${{SLURM_JOB_NODELIST:-${{PBS_NODEFILE:-local}}}}"
+  {launcher}
+  if [ -f "$CASE_DIR/case_${{NEXT_YEAR}}.nml" ]; then
+    test -d "$OUT/restart/${{NEXT_YEAR}}-001-00000"
+  fi
+  echo "[$(date)] Finished $CASE_DIR year=$YEAR"
+else
+  test -f "$CASE_DIR/case.nml"
+  echo "[$(date)] Starting $CASE_DIR (full run) on nodes=${{SLURM_JOB_NODELIST:-${{PBS_NODEFILE:-local}}}}"
+  {launcher}
+  echo "[$(date)] Finished $CASE_DIR"
+fi
 "#
     )
 }
@@ -1060,11 +1272,6 @@ fn render_branch_script(
         .map(|p| format!("\"{}\"", p.display()))
         .collect::<Vec<_>>()
         .join(" ");
-    let cdr_flag = if cfg.modules.cdr.is_some() {
-        " --cdr \"$TARGET_CASE/cdr.toml\""
-    } else {
-        ""
-    };
     format!(
         r#"{hdr}
 
@@ -1091,8 +1298,14 @@ for TARGET_CASE in {target_list}; do
   cp -a "$SRC_RST" "$TARGET_RST"
   rm -rf "$TARGET_OUT/history/"*
   rm -f "$TARGET_OUT/.colm-spmd/"endpoint-*
-  cp -f "$TARGET_CASE/case_{branch_year:04}.nml" "$TARGET_CASE/case.nml"
-  "$BIN/colm-rs" "$TARGET_CASE" --land-cover {lc} --case-outputs{cdr_flag} --preflight
+  if [ -f "$TARGET_CASE/case_{branch_year:04}.nml" ]; then
+    cp -f "$TARGET_CASE/case_{branch_year:04}.nml" "$TARGET_CASE/case.nml"
+  fi
+  CDR_ARGS=()
+  if [ -f "$TARGET_CASE/cdr.toml" ]; then
+    CDR_ARGS=(--cdr "$TARGET_CASE/cdr.toml")
+  fi
+  "$BIN/colm-rs" "$TARGET_CASE" --land-cover {lc} --case-outputs "${{CDR_ARGS[@]}}" --preflight
 done
 echo "[$(date)] Branch completed cleanly"
 "#,
@@ -1142,17 +1355,17 @@ fn render_submit_script(
             }
         }
     };
-    let submit_seg = |dep: &str, name: &str, case_dir: &Path, y: i32| -> String {
+    let submit_seg = |dep: &str, name: &str, case_dir: &Path, year_arg: &str| -> String {
         let dir_s = case_dir.display();
         match target {
             crate::schema::ExecutionTarget::Pbs => format!(
-                "qsub -W depend=afterok:{dep} -N \"{name}\" -v CASE_DIR=\"{dir_s}\",YEAR=\"{y}\" \"$ROOT/scripts/run_segment.{ext}\""
+                "qsub -W depend=afterok:{dep} -N \"{name}\" -v CASE_DIR=\"{dir_s}\",YEAR=\"{year_arg}\" \"$ROOT/scripts/run_segment.{ext}\""
             ),
             crate::schema::ExecutionTarget::Lsf => format!(
-                "bsub -w \"done({dep})\" -J \"{name}\" -o \"$ROOT/logs/{name}_%J.out\" -e \"$ROOT/logs/{name}_%J.err\" bash \"$ROOT/scripts/run_segment.{ext}\" \"{dir_s}\" {y} | sed -n 's/.*<\\([0-9][0-9]*\\)>.*/\\1/p'"
+                "bsub -w \"done({dep})\" -J \"{name}\" -o \"$ROOT/logs/{name}_%J.out\" -e \"$ROOT/logs/{name}_%J.err\" bash \"$ROOT/scripts/run_segment.{ext}\" \"{dir_s}\" \"{year_arg}\" | sed -n 's/.*<\\([0-9][0-9]*\\)>.*/\\1/p'"
             ),
             _ => format!(
-                "sbatch --parsable --dependency=afterok:{dep} --job-name=\"{name}\" --output=\"$ROOT/logs/{name}_%j.out\" --error=\"$ROOT/logs/{name}_%j.err\" \"$ROOT/scripts/run_segment.{ext}\" \"{dir_s}\" {y}"
+                "sbatch --parsable --dependency=afterok:{dep} --job-name=\"{name}\" --output=\"$ROOT/logs/{name}_%j.out\" --error=\"$ROOT/logs/{name}_%j.err\" \"$ROOT/scripts/run_segment.{ext}\" \"{dir_s}\" \"{year_arg}\""
             ),
         }
     };
@@ -1168,15 +1381,26 @@ fn render_submit_script(
         "echo \"PREP=$PREP_ID\"".to_owned(),
         "BRANCH_DEP=\"$PREP_ID\"".to_owned(),
     ];
+    let yearly = cfg.time.segment == SegmentMode::Yearly;
     if has_shared_spinup {
         lines.push("PREV=\"$PREP_ID\"".to_owned());
-        for y in spinup_years {
-            let name = format!("spinup_y{y}");
+        if yearly {
+            for y in spinup_years {
+                let name = format!("spinup_y{y}");
+                let y_str = y.to_string();
+                lines.push(format!(
+                    "JID=$({})",
+                    submit_seg("$PREV", &name, spinup_case, &y_str)
+                ));
+                lines.push(format!("echo \"SPINUP_{y}=$JID\""));
+                lines.push("PREV=\"$JID\"".to_owned());
+            }
+        } else {
             lines.push(format!(
                 "JID=$({})",
-                submit_seg("$PREV", &name, spinup_case, *y)
+                submit_seg("$PREV", "spinup_all", spinup_case, "all")
             ));
-            lines.push(format!("echo \"SPINUP_{y}=$JID\""));
+            lines.push("echo \"SPINUP_ALL=$JID\"".to_owned());
             lines.push("PREV=\"$JID\"".to_owned());
         }
         lines.push(format!(
@@ -1192,10 +1416,21 @@ fn render_submit_script(
     }
     for (id, dir) in experiments {
         lines.push("PREV=\"$BRANCH_DEP\"".to_owned());
-        for y in run_years {
-            let name = format!("{id}_y{y}");
-            lines.push(format!("JID=$({})", submit_seg("$PREV", &name, dir, *y)));
-            lines.push(format!("echo \"{id}_{y}=$JID\""));
+        if yearly {
+            for y in run_years {
+                let name = format!("{id}_y{y}");
+                let y_str = y.to_string();
+                lines.push(format!(
+                    "JID=$({})",
+                    submit_seg("$PREV", &name, dir, &y_str)
+                ));
+                lines.push(format!("echo \"{id}_{y}=$JID\""));
+                lines.push("PREV=\"$JID\"".to_owned());
+            }
+        } else {
+            let name = format!("{id}_all");
+            lines.push(format!("JID=$({})", submit_seg("$PREV", &name, dir, "all")));
+            lines.push(format!("echo \"{id}_ALL=$JID\""));
             lines.push("PREV=\"$JID\"".to_owned());
         }
     }

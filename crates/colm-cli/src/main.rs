@@ -1268,22 +1268,47 @@ impl Opts {
                 break;
             }
             // 自由文本还支持 `--note=--example`：文本以 `--` 开头且后面还有参数时，这是无歧义写法。
+            // 常用布尔开关也支持 `--flag=val`。
             if let Some((name, value)) = args[i]
                 .strip_prefix("--")
                 .and_then(|rest| rest.split_once('='))
-                .filter(|(name, _)| matches!(*name, "note" | "directive"))
+                .filter(|(name, _)| {
+                    matches!(
+                        *name,
+                        "note"
+                            | "directive"
+                            | "offline"
+                            | "dry-run"
+                            | "json"
+                            | "no-path-check"
+                            | "submit-remote"
+                    )
+                })
             {
                 flags.push((format!("--{name}"), value.to_owned()));
                 i += 1;
                 continue;
             }
             if let Some(name) = args[i].strip_prefix("--") {
-                // `--offline` is a boolean history-sync switch. Accept both its bare
-                // form (as documented) and the older `--offline 1`; every other flag
-                // still requires an explicit value so typos cannot silently swallow
-                // the next positional argument.
+                // `--offline`, `--dry-run`, `--no-path-check`, `--submit-remote`, and `--json`
+                // accept bare boolean forms as well as explicit values (`--flag 1` or `--flag=1`).
+                // For `--json`, only treat it as bare when followed by EOF or another `--flag`
+                // so commands taking `--json '{...}'` keep working unchanged.
                 let next = args.get(i + 1);
-                if name == "offline" && next.is_none_or(|value| value.starts_with("--")) {
+                let is_bool_lit = |v: &str| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "0" | "1" | "true" | "false" | "yes" | "no"
+                    )
+                };
+                let bare_bool = (name == "json"
+                    && next.is_none_or(|value| value.starts_with("--")))
+                    || (matches!(
+                        name,
+                        "offline" | "dry-run" | "no-path-check" | "submit-remote"
+                    ) && next
+                        .is_none_or(|value| value.starts_with("--") || !is_bool_lit(value)));
+                if bare_bool {
                     flags.push((format!("--{name}"), "1".to_owned()));
                     i += 1;
                 } else {

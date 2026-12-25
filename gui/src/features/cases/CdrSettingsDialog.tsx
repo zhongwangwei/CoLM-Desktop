@@ -741,8 +741,8 @@ export default function CdrSettingsDialog({
             'Spatial application dose map NetCDF (optional)',
           )}
           hint={t(
-            `含 rate_t_ha(lat,lon)；默认可填 ${doseMapHint}`,
-            `Contains rate_t_ha(lat,lon); prepared dataset at ${doseMapHint}`,
+            `含 rate_t_ha(lat,lon)；若该图已按农田占比加权，请关闭「仅在农田像元施岩」以免在 PFT/PC 模式下双重乘算。默认可填 ${doseMapHint}`,
+            `Contains rate_t_ha(lat,lon). If already weighted by cropland fraction, disable "Apply on cropland patches only" to avoid double-scaling in PFT/PC mode. Prepared dataset: ${doseMapHint}`,
           )}
         >
           <div className="browse-input">
@@ -760,7 +760,7 @@ export default function CdrSettingsDialog({
             </Button>
             <Button
               disabled={disabled || saving}
-              onClick={() => patch({ application_map_file: doseMapHint, cropland_only: true })}
+              onClick={() => patch({ application_map_file: doseMapHint })}
             >
               {t('用预备农田施岩图', 'Use prepared map')}
             </Button>
