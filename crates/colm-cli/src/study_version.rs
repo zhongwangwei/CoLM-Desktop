@@ -16,6 +16,24 @@ use crate::study;
 
 pub(crate) const FILE: &str = "model-version.json";
 pub(crate) const DELEGATED_ENV: &str = "COLM_STUDY_BY_PARENT";
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DELEGATED_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn is_delegated() -> bool {
+    TEST_DELEGATED_OVERRIDE
+        .with(std::cell::Cell::get)
+        .unwrap_or_else(|| std::env::var_os(DELEGATED_ENV).is_some())
+}
+
+#[cfg(not(test))]
+fn is_delegated() -> bool {
+    std::env::var_os(DELEGATED_ENV).is_some()
+}
 /// 快照里的程序：编排、主循环、两个前处理。
 const PROGRAMS: [&str; 4] = ["colm-cli", "colm-rs", "mksrfdata-rs", "mkinidata-rs"];
 
@@ -504,7 +522,7 @@ pub(crate) fn pinned_command_decision(
 /// 判定整条命令的归属。已经由父进程交出来的程序不再转交：它的 `current_exe` 可能不是 pin 里
 /// 记的那条路径，再按 pin 转交会套娃。
 pub(crate) fn pinned_command_plan(command: &str, opts: &crate::Opts) -> Result<PinnedCommand> {
-    if std::env::var_os(DELEGATED_ENV).is_some() {
+    if is_delegated() {
         return Ok(PinnedCommand::Local);
     }
     let current =
@@ -652,7 +670,7 @@ pub(crate) fn delegate_creation(
     spec_file: &Path,
 ) -> Result<Option<String>> {
     // 已经由父进程交出来的程序不再转交：它自己就是那份修订的 colm-cli。
-    if std::env::var_os(DELEGATED_ENV).is_some() {
+    if is_delegated() {
         return Ok(None);
     }
     let Some(version) = crate::model_version::selected(opts)? else {

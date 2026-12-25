@@ -1472,22 +1472,18 @@ fn comparison_opts(a: &Path, b: &Path) -> crate::Opts {
     }
 }
 
-struct DelegatedEnv(Option<std::ffi::OsString>);
+struct DelegatedEnv(Option<bool>);
 
 impl DelegatedEnv {
     fn set() -> Self {
-        let previous = std::env::var_os(DELEGATED_ENV);
-        std::env::set_var(DELEGATED_ENV, "1");
+        let previous = TEST_DELEGATED_OVERRIDE.with(|cell| cell.replace(Some(true)));
         Self(previous)
     }
 }
 
 impl Drop for DelegatedEnv {
     fn drop(&mut self) {
-        match self.0.take() {
-            Some(value) => std::env::set_var(DELEGATED_ENV, value),
-            None => std::env::remove_var(DELEGATED_ENV),
-        }
+        TEST_DELEGATED_OVERRIDE.with(|cell| cell.set(self.0));
     }
 }
 

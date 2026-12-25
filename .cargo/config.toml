@@ -3,3 +3,8 @@
 # gui/src-tauri finds this file too. Packaged applications are not affected.
 [env]
 COLM_HISTORY_DB = { value = "target/test-history/history.sqlite3", relative = true }
+# libhdf5 opens files without O_CLOEXEC and takes flock() by default; in parallel `cargo test`,
+# any sibling thread spawning a child process inherits the fd and keeps the lock alive after
+# the parent closes it, causing spurious NetCDF HDF error (-101). Setting this before process
+# startup avoids the race (and matches colm-kernel/colm-config runtime defaults).
+HDF5_USE_FILE_LOCKING = "FALSE"
