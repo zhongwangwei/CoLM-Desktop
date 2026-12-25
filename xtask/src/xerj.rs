@@ -600,28 +600,34 @@ fn extracted_file(extraction: &Path, relative: &str) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-fn verify_version(binary: &Path, release: &str) -> Result<String> {
+#[cfg(unix)]
+fn run_version_command(binary: &Path) -> std::io::Result<std::process::Output> {
     let mut attempts = 0u32;
-    let output = loop {
+    loop {
         match Command::new(binary).arg("--version").output() {
-            Ok(out) => break out,
-            #[cfg(unix)]
             Err(err) if err.raw_os_error() == Some(26) && attempts < 20 => {
                 // Concurrent test threads can transiently trigger ETXTBSY while
                 // another thread forks after staging the executable script.
                 attempts += 1;
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            Err(err) => {
-                return Err(err).with_context(|| {
-                    format!(
-                        "cannot run {} --version; the pinned Xerj binary is not runnable on this host",
-                        binary.display()
-                    )
-                });
-            }
+            result => return result,
         }
-    };
+    }
+}
+
+#[cfg(not(unix))]
+fn run_version_command(binary: &Path) -> std::io::Result<std::process::Output> {
+    Command::new(binary).arg("--version").output()
+}
+
+fn verify_version(binary: &Path, release: &str) -> Result<String> {
+    let output = run_version_command(binary).with_context(|| {
+        format!(
+            "cannot run {} --version; the pinned Xerj binary is not runnable on this host",
+            binary.display()
+        )
+    })?;
     let mut text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if text.is_empty() {
         text = String::from_utf8_lossy(&output.stderr).trim().to_string();

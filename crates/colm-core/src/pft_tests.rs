@@ -202,20 +202,38 @@ fn pc_rad_1d_uses_two_stream_for_all_pfts_and_preserves_shade_fraction() {
         diffuse_extinction: 0.0,
     };
     let mut patch_3d = make_patch(false);
-    pc_canopy_radiation(&mut patch_3d, ground, cosine_zenith, lsai, false, &mut rad_3d).unwrap();
+    pc_canopy_radiation(
+        &mut patch_3d,
+        ground,
+        cosine_zenith,
+        lsai,
+        false,
+        &mut rad_3d,
+    )
+    .unwrap();
 
     let mut rad_1d = rad_3d.clone();
     rad_1d.thermal_gap_fraction = 0.5;
     let mut patch_1d = make_patch(true);
-    pc_canopy_radiation(&mut patch_1d, ground, cosine_zenith, lsai, false, &mut rad_1d).unwrap();
+    pc_canopy_radiation(
+        &mut patch_1d,
+        ground,
+        cosine_zenith,
+        lsai,
+        false,
+        &mut rad_1d,
+    )
+    .unwrap();
 
     // Compare against pure PFT 1D two-stream aggregation.
     let mut patch_pft = make_patch(false);
     patch_pft.plant_community = false;
-    let mut rad_pft = rad_3d.clone();
-    rad_pft.thermal_gap_fraction = 0.5;
     let mut states = Vec::new();
-    for (p, c) in patch_pft.parameters.iter().zip(patch_pft.columns.iter_mut()) {
+    for (p, c) in patch_pft
+        .parameters
+        .iter()
+        .zip(patch_pft.columns.iter_mut())
+    {
         states.push(pft_two_stream(p, c, ground, cosine_zenith, false).unwrap());
     }
     let fracs: Vec<f64> = patch_pft.fractions().collect();
@@ -225,8 +243,14 @@ fn pc_rad_1d_uses_two_stream_for_all_pfts_and_preserves_shade_fraction() {
     assert_eq!(rad_1d.sunlit_absorption, expected.sunlit_absorption);
     assert_eq!(rad_1d.shaded_absorption, expected.shaded_absorption);
     // Natural PFTs keep the 3D shade_fraction for LeafTemperaturePC.
-    assert_eq!(patch_1d.columns[0].shade_fraction, patch_3d.columns[0].shade_fraction);
-    assert_eq!(patch_1d.columns[1].shade_fraction, patch_3d.columns[1].shade_fraction);
+    assert_eq!(
+        patch_1d.columns[0].shade_fraction,
+        patch_3d.columns[0].shade_fraction
+    );
+    assert_eq!(
+        patch_1d.columns[1].shade_fraction,
+        patch_3d.columns[1].shade_fraction
+    );
     assert!(patch_1d.columns[0].shade_fraction.is_finite());
     // Crop PFT keeps sentinel.
     assert_eq!(patch_1d.columns[2].shade_fraction, MISSING);
