@@ -94,7 +94,11 @@ pub(crate) fn row_targets(
             let value = absolute_target(network, output, parameters, land_classes, class)?;
             if output.relative {
                 let base = *row.values.get(&format!("physics:{}", output.name))?;
-                (base != 0.0).then(|| value / base)
+                if base != 0.0 {
+                    Some(value / base)
+                } else {
+                    None
+                }
             } else {
                 Some(value)
             }

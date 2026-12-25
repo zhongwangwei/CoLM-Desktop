@@ -906,7 +906,11 @@ pub fn build_soil_column_forcing(
                 .copied()
                 .filter(|v| v.is_finite() && *v > 0.0 && *v > -1.0e20)
                 .fold((0.0_f64, 0usize), |(s, c), v| (s + v, c + 1));
-            (count > 0).then(|| sum / count as f64)
+            if count > 0 {
+                Some(sum / count as f64)
+            } else {
+                None
+            }
         })
         .unwrap_or(600.0);
 
