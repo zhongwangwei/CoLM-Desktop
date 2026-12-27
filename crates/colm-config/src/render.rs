@@ -1239,6 +1239,7 @@ if [ -n "$YEAR" ] && [ "$YEAR" != "all" ]; then
   NEXT_YEAR=$((YEAR + 1))
   test -f "$CASE_DIR/case_${{YEAR}}.nml"
   test -d "$OUT/restart/${{YEAR}}-001-00000"
+  mkdir -p "$OUT/restart/${{NEXT_YEAR}}-001-00000"
   cp -f "$CASE_DIR/case_${{YEAR}}.nml" "$CASE_DIR/case.nml"
   echo "[$(date)] Starting $CASE_DIR year=$YEAR on nodes=${{SLURM_JOB_NODELIST:-${{PBS_NODEFILE:-local}}}}"
   {launcher}

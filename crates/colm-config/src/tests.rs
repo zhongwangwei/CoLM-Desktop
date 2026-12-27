@@ -231,6 +231,10 @@ execution:
     assert!(seg.contains("HDF5_USE_FILE_LOCKING=\"FALSE\""), "{seg}");
     assert!(seg.contains("#SBATCH --nodes=2"), "{seg}");
     assert!(seg.contains("#SBATCH --partition=h3c"), "{seg}");
+    assert!(
+        seg.contains("mkdir -p \"$OUT/restart/${NEXT_YEAR}-001-00000\""),
+        "{seg}"
+    );
 
     // Export round-trip check.
     let exported = export_case(&root.join("cases/china_erw_0p1deg_erw")).unwrap();
