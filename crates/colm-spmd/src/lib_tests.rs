@@ -268,6 +268,49 @@ fn a_worker_follows_a_rendezvous_that_root_rewrites() {
 }
 
 #[test]
+fn a_worker_finds_rendezvous_after_parent_dir_is_created_late() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after the epoch")
+        .as_nanos();
+    let root_dir = std::env::temp_dir().join(format!(
+        "colm-spmd-late-dir-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root_dir).expect("create root scratch dir");
+    let rendezvous = root_dir.join(".colm-spmd").join("endpoint");
+
+    let worker = {
+        let rendezvous = rendezvous.clone();
+        std::thread::spawn(move || {
+            let info = RankInfo::new(1, 2).unwrap();
+            let mut comms =
+                Comms::open_with_timeout(&rendezvous, info, None, Duration::from_secs(10))?;
+            comms.barrier()?;
+            Ok::<_, anyhow::Error>(comms)
+        })
+    };
+    // Let the worker poll while `.colm-spmd/` itself does not yet exist.
+    std::thread::sleep(Duration::from_millis(650));
+    assert!(!root_dir.join(".colm-spmd").exists());
+
+    let info = RankInfo::new(0, 2).unwrap();
+    let mut root = Comms::open_with_timeout(
+        &rendezvous,
+        info,
+        Some("127.0.0.1"),
+        Duration::from_secs(10),
+    )
+    .expect("root must create .colm-spmd and open");
+    root.barrier().unwrap();
+    worker
+        .join()
+        .unwrap()
+        .expect("worker must revalidate and connect after parent dir is created");
+    let _ = std::fs::remove_dir_all(&root_dir);
+}
+
+#[test]
 fn optional_resolution_only_returns_multi_process_ranks() {
     let explicit = RankInfo::resolve_optional(Some(1), Some(2))
         .unwrap()

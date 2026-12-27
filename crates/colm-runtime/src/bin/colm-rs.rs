@@ -2984,10 +2984,9 @@ fn run_spatial_segment(
             spatial_cdr_history = Some(acc);
         }
     }
-    let block_identities = topology
-        .blocks
-        .iter()
-        .zip(&block_files)
+    let block_pairs: Vec<_> = topology.blocks.iter().zip(&block_files).collect();
+    let block_identities = block_pairs
+        .par_iter()
         .map(|((_, patches), files)| {
             let slice = &templates[patches.clone()];
             capture_restart_template_identity(
@@ -7243,12 +7242,227 @@ struct CheckpointReadGuard {
     _lock: std::fs::File,
 }
 
+/// Pure-Rust FIPS 180-4 / RFC 6234 SHA-256 (zero external crate dependency and zero `unsafe`)
+/// used to verify restart file content when NFSv4.2 delayed commit/delegation return drifts
+/// `mtime` while inode and byte length remain identical.
+struct Sha256 {
+    state: [u32; 8],
+    block: [u8; 64],
+    block_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    const K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09_e667,
+                0xbb67_ae85,
+                0x3c6e_f372,
+                0xa54f_f53a,
+                0x510e_527f,
+                0x9b05_688c,
+                0x1f83_d9ab,
+                0x5be0_cd19,
+            ],
+            block: [0u8; 64],
+            block_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], chunk: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for (slot, bytes) in w.iter_mut().take(16).zip(chunk.chunks_exact(4)) {
+            *slot = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for (&ki, &wi) in Self::K.iter().zip(w.iter()) {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(ki)
+                .wrapping_add(wi);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.block_len > 0 {
+            let take = (64 - self.block_len).min(data.len());
+            self.block[self.block_len..self.block_len + take].copy_from_slice(&data[..take]);
+            self.block_len += take;
+            data = &data[take..];
+            if self.block_len == 64 {
+                let chunk = self.block;
+                Self::compress(&mut self.state, &chunk);
+                self.block_len = 0;
+            }
+        }
+        let mut chunks = data.chunks_exact(64);
+        for chunk in chunks.by_ref() {
+            let arr: &[u8; 64] = chunk.try_into().expect("64-byte chunk");
+            Self::compress(&mut self.state, arr);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            self.block[..rem.len()].copy_from_slice(rem);
+            self.block_len = rem.len();
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.block[self.block_len] = 0x80;
+        self.block_len += 1;
+        if self.block_len > 56 {
+            self.block[self.block_len..64].fill(0);
+            let chunk = self.block;
+            Self::compress(&mut self.state, &chunk);
+            self.block_len = 0;
+        }
+        self.block[self.block_len..56].fill(0);
+        self.block[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let chunk = self.block;
+        Self::compress(&mut self.state, &chunk);
+
+        let mut out = [0u8; 32];
+        for (slot, word) in out.chunks_exact_mut(4).zip(self.state.iter()) {
+            slot.copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+fn file_sha256(path: &Path) -> Result<[u8; 32]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("cannot open restart file {} for digest", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .with_context(|| format!("cannot read restart file {} for digest", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct FileIdentity {
+struct FileStat {
     len: u64,
     modified_ns: Option<i128>,
     #[cfg(unix)]
     dev_ino: (u64, u64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    stat: FileStat,
+    sha256: [u8; 32],
 }
 
 #[derive(Clone, Debug)]
@@ -7269,7 +7483,7 @@ fn urban_restart_path(path: &Path) -> Result<PathBuf> {
     Ok(path.with_file_name(name.replacen("_restart_", "_restart_urban_", 1)))
 }
 
-fn capture_file_identity(path: &Path) -> Result<FileIdentity> {
+fn capture_file_stat(path: &Path) -> Result<FileStat> {
     let meta = std::fs::metadata(path)
         .with_context(|| format!("cannot inspect restart file {}", path.display()))?;
     let modified_ns = meta
@@ -7282,12 +7496,55 @@ fn capture_file_identity(path: &Path) -> Result<FileIdentity> {
         use std::os::unix::fs::MetadataExt;
         (meta.dev(), meta.ino())
     };
-    Ok(FileIdentity {
+    Ok(FileStat {
         len: meta.len(),
         modified_ns,
         #[cfg(unix)]
         dev_ino,
     })
+}
+
+fn capture_file_identity(path: &Path) -> Result<FileIdentity> {
+    let stat = capture_file_stat(path)?;
+    let sha256 = file_sha256(path)?;
+    Ok(FileIdentity { stat, sha256 })
+}
+
+fn verify_file_identity(path: &Path, expected: &FileIdentity, label: Option<&str>) -> Result<()> {
+    let actual = capture_file_stat(path)?;
+    if actual == expected.stat {
+        return Ok(());
+    }
+    let changed_msg = match label {
+        None => format!(
+            "input restart file {} changed or was replaced by another checkpoint generation since startup; refusing to mix generations when writing checkpoint",
+            path.display()
+        ),
+        Some(l) => format!(
+            "input {l} restart file {} changed or was replaced by another checkpoint generation since startup; refusing to mix generations when writing checkpoint",
+            path.display()
+        ),
+    };
+    if actual.len != expected.stat.len {
+        bail!("{changed_msg}");
+    }
+    #[cfg(unix)]
+    if actual.dev_ino != expected.stat.dev_ino {
+        bail!("{changed_msg}");
+    }
+    let actual_sha256 = file_sha256(path)?;
+    if actual_sha256 == expected.sha256 {
+        eprintln!(
+            "colm-rs: warning: input {}restart file {} mtime changed ({:?} -> {:?}) with identical inode, size ({} bytes), and SHA-256 digest (likely NFSv4 delayed commit/delegation return); continuing checkpoint write",
+            label.map(|l| format!("{l} ")).unwrap_or_default(),
+            path.display(),
+            expected.stat.modified_ns,
+            actual.modified_ns,
+            actual.len
+        );
+        return Ok(());
+    }
+    bail!("{changed_msg}");
 }
 
 fn capture_restart_template_identity(
@@ -7333,12 +7590,7 @@ fn verify_restart_template_identity(
         expected.main_path.display(),
         main_path.display()
     );
-    let actual_main = capture_file_identity(main_path)?;
-    ensure!(
-        actual_main == expected.main_file,
-        "input restart file {} changed or was replaced by another checkpoint generation since startup; refusing to mix generations when writing checkpoint",
-        main_path.display()
-    );
+    verify_file_identity(main_path, &expected.main_file, None)?;
     let actual_ckpt_id = colm_runtime::cdr_io::read_restart_checkpoint_id(main_path)?;
     ensure!(
         actual_ckpt_id == expected.main_cdr_checkpoint_id,
@@ -7353,12 +7605,7 @@ fn verify_restart_template_identity(
         ("urban", &expected.urban, needs_urban),
     ] {
         if let Some((sub_path, expected_sub)) = captured {
-            let actual_sub = capture_file_identity(sub_path)?;
-            ensure!(
-                actual_sub == *expected_sub,
-                "input {label} restart file {} changed or was replaced by another checkpoint generation since startup; refusing to mix generations when writing checkpoint",
-                sub_path.display()
-            );
+            verify_file_identity(sub_path, expected_sub, Some(label))?;
         } else if needed {
             bail!(
                 "template uses {label} subgrid for {}, but startup identity did not capture a {label} restart",
@@ -7802,6 +8049,23 @@ fn recover_incomplete_checkpoint_publish_locked(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// Drain a directory iterator so Linux NFSv4 issues `getdents64` / `READDIRPLUS`
+/// instead of only `opendir`/`closedir`, clearing stale negative dentries even when
+/// the parent directory's `mtime` has not changed.
+fn revalidate_nfs_dir(dir: &Path, target: Option<&std::ffi::OsStr>) {
+    if dir.as_os_str().is_empty() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for (idx, entry) in entries.flatten().enumerate() {
+            if idx < 64 || target.is_some_and(|t| t == entry.file_name().as_os_str()) {
+                let _ = entry.file_type();
+                let _ = std::fs::symlink_metadata(entry.path());
+            }
+        }
+    }
+}
+
 fn ensure_dir_nfs_safe(dir: &Path) -> std::io::Result<()> {
     if std::fs::read_dir(dir).is_ok() {
         return Ok(());
@@ -7832,7 +8096,14 @@ fn ensure_dir_nfs_safe(dir: &Path) -> std::io::Result<()> {
                             {
                                 let _ = std::fs::remove_file(&probe);
                             }
-                            let _ = std::fs::read_dir(parent);
+                            if let Some(grandparent) = parent.parent() {
+                                if !grandparent.as_os_str().is_empty()
+                                    && std::fs::read_dir(parent).is_err()
+                                {
+                                    revalidate_nfs_dir(grandparent, parent.file_name());
+                                }
+                            }
+                            revalidate_nfs_dir(parent, dir.file_name());
                         }
                     }
                 }
@@ -7905,6 +8176,19 @@ fn publish_staged_checkpoint_dir(
     // Publish sidecars/auxiliary restart files before main restart files so an interruption never
     // leaves a main restart file without its matching CDR/material/history sidecar.
     let ordered: Vec<(PathBuf, std::ffi::OsString)> = sidecars.into_iter().chain(mains).collect();
+
+    // Flush staged checkpoint files to NFSv4 backing store before publishing via rename,
+    // preventing delayed COMMIT / write-delegation return from shifting mtime after launch.
+    for (src, _) in &ordered {
+        if let Ok(f) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(src)
+            .or_else(|_| std::fs::File::open(src))
+        {
+            let _ = f.sync_all();
+        }
+    }
 
     let mut ordered_names = Vec::with_capacity(ordered.len());
     for (_, name) in &ordered {
@@ -8042,6 +8326,9 @@ fn publish_staged_checkpoint_dir(
     // Commit point: remove journal first, then backup directory.
     std::fs::remove_file(&txn_path)
         .with_context(|| format!("cannot commit checkpoint txn {}", txn_path.display()))?;
+    if let Ok(d) = std::fs::File::open(final_dir) {
+        let _ = d.sync_all();
+    }
     if bak_root.is_dir() {
         if let Err(e) = std::fs::remove_dir_all(&bak_root) {
             eprintln!(

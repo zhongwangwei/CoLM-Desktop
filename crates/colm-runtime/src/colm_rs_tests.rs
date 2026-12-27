@@ -1740,3 +1740,114 @@ fn ensure_dir_nfs_safe_accepts_existing_dir_and_rejects_regular_file() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn sha256_matches_nist_test_vectors() {
+    fn hex(bytes: &[u8; 32]) -> String {
+        let mut s = String::with_capacity(64);
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut s, "{b:02x}");
+        }
+        s
+    }
+
+    let hash = |data: &[u8]| {
+        let mut h = Sha256::new();
+        h.update(data);
+        h.finalize()
+    };
+
+    assert_eq!(
+        hex(&hash(b"")),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        hex(&hash(b"abc")),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        hex(&hash(
+            b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+        )),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    );
+
+    // Multi-block (>128 bytes) fed across arbitrary chunk boundaries.
+    let payload: Vec<u8> = b"0123456789abcdef".repeat(12); // 192 bytes
+    let mut streamed = Sha256::new();
+    streamed.update(&payload[..13]);
+    streamed.update(&payload[13..77]);
+    streamed.update(&payload[77..140]);
+    streamed.update(&payload[140..]);
+    assert_eq!(hex(&streamed.finalize()), hex(&hash(&payload)));
+    assert_eq!(
+        hex(&hash(&payload)),
+        "3d9a6592b3096b64bba3fae887dbb547da24079ce4310bccf181eafa828451d3"
+    );
+}
+
+#[test]
+fn verify_restart_template_identity_tolerates_mtime_only_drift_and_rejects_inplace_edit() {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let tmp_dir = std::env::temp_dir().join(format!("colm_rs_mtime_drift_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let restart_in = tmp_dir.join("case_restart_2017-001-00000_lc2020_e080_n30.nc");
+    let pft_in = colm_runtime::pft::pft_restart_path(&restart_in).unwrap();
+    let bgc_in = colm_runtime::bgc::bgc_time_path(&restart_in).unwrap();
+    let urban_in = urban_restart_path(&restart_in).unwrap();
+    {
+        let mut f = netcdf::create(&restart_in).unwrap();
+        f.add_attribute("cdr_checkpoint_id", "gen1").unwrap();
+        let mut fp = netcdf::create(&pft_in).unwrap();
+        fp.add_attribute("tag", "pft-gen1-payload").unwrap();
+        let mut fb = netcdf::create(&bgc_in).unwrap();
+        fb.add_attribute("tag", "bgc-gen1").unwrap();
+        let mut fu = netcdf::create(&urban_in).unwrap();
+        fu.add_attribute("tag", "urban-gen1").unwrap();
+    }
+
+    let id = capture_restart_template_identity(&restart_in, true, true, true).unwrap();
+    let shifted_time = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
+
+    // 1. Advance ONLY `mtime` on `pft_in` with unchanged inode, size, and content -> allowed.
+    {
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pft_in)
+            .unwrap();
+        f.set_modified(shifted_time).unwrap();
+    }
+    verify_restart_template_identity(&id, &restart_in, true, true, true).unwrap();
+
+    // 2. Flip 1 byte in-place (same inode, same size, different content) -> rejected.
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pft_in)
+            .unwrap();
+        let len = f.metadata().unwrap().len();
+        assert!(len > 16);
+        let pos = len - 1;
+        f.seek(SeekFrom::Start(pos)).unwrap();
+        let mut byte = [0u8; 1];
+        f.read_exact(&mut byte).unwrap();
+        byte[0] ^= 0xFF;
+        f.seek(SeekFrom::Start(pos)).unwrap();
+        f.write_all(&byte).unwrap();
+        f.set_modified(shifted_time + std::time::Duration::from_secs(10))
+            .unwrap();
+    }
+    let err = verify_restart_template_identity(&id, &restart_in, true, true, true).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("input PFT restart file")
+            && msg.contains("changed or was replaced by another checkpoint generation"),
+        "unexpected error: {msg}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

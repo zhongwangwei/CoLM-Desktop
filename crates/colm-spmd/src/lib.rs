@@ -249,6 +249,7 @@ impl Comms {
         let deadline = Instant::now() + timeout;
         // 每轮都重新读端点文件。被 kill 掉的旧运行会留下指向旧端口的端点文件；若只在开头
         // 读一次、之后一直重试同一个地址，root 覆盖文件后 worker 仍然连不上（bd 上实测挂死）。
+        let mut last_revalidate: Option<Instant> = None;
         let mut stream = loop {
             let (host, port) = match read_endpoint(rendezvous) {
                 Ok(endpoint) => endpoint,
@@ -259,17 +260,16 @@ impl Comms {
                         timeout.as_secs(),
                         rendezvous.display()
                     );
-                    if let Some(parent) = rendezvous.parent() {
-                        if let Some(grandparent) = parent.parent() {
-                            if !grandparent.as_os_str().is_empty() {
+                    if last_revalidate.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                        last_revalidate = Some(Instant::now());
+                        if let Some(parent) = rendezvous.parent() {
+                            if let Some(grandparent) = parent.parent() {
                                 // Revalidate the parent directory too in case `.colm-spmd/` was
                                 // recreated and cached as a negative dentry on another NFS node.
-                                let _ = std::fs::read_dir(grandparent);
+                                revalidate_nfs_dir(grandparent, parent.file_name());
                             }
-                        }
-                        if !parent.as_os_str().is_empty() {
                             // Force NFS client dentry/directory cache revalidation across nodes.
-                            let _ = std::fs::read_dir(parent);
+                            revalidate_nfs_dir(parent, rendezvous.file_name());
                         }
                     }
                     std::thread::sleep(CONNECT_RETRY);
@@ -459,6 +459,23 @@ fn default_host() -> Option<String> {
         .filter(|host| !host.is_empty())
 }
 
+/// Drain a directory iterator so Linux NFSv4 issues `getdents64` / `READDIRPLUS`
+/// instead of only `opendir`/`closedir`, clearing stale negative dentries even when
+/// the parent directory's `mtime` has not changed.
+fn revalidate_nfs_dir(dir: &Path, target: Option<&std::ffi::OsStr>) {
+    if dir.as_os_str().is_empty() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for (idx, entry) in entries.flatten().enumerate() {
+            if idx < 64 || target.is_some_and(|t| t == entry.file_name().as_os_str()) {
+                let _ = entry.file_type();
+                let _ = std::fs::symlink_metadata(entry.path());
+            }
+        }
+    }
+}
+
 fn write_rendezvous(path: &Path, host: &str, port: u16) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| {
@@ -469,10 +486,21 @@ fn write_rendezvous(path: &Path, host: &str, port: u16) -> Result<()> {
         })?;
     }
     let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&temporary, format!("{host}\n{port}\n"))
-        .with_context(|| format!("cannot write {}", temporary.display()))?;
+    {
+        let mut file = std::fs::File::create(&temporary)
+            .with_context(|| format!("cannot create {}", temporary.display()))?;
+        file.write_all(format!("{host}\n{port}\n").as_bytes())
+            .with_context(|| format!("cannot write {}", temporary.display()))?;
+        file.sync_all()
+            .with_context(|| format!("cannot sync {}", temporary.display()))?;
+    }
     std::fs::rename(&temporary, path)
         .with_context(|| format!("cannot publish the rendezvous file {}", path.display()))?;
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
     Ok(())
 }
 
