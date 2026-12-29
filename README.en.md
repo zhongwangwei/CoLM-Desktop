@@ -280,6 +280,21 @@ The startup log reports the WebView/backend connection, resolved `colm-cli` path
 
 ### Command line
 
+Run `colm-cli` in a terminal to open the main menu, or use `colm-cli init` to start a new simulation. From source, use `cargo run -p colm-cli -- wizard`. The wizard works over SSH without an AI service.
+
+- Enter a number to choose, press Enter for a default, type `back` to revisit a question, or `q` to cancel. At the main menu, `0` exits. Each completed task returns to the shell.
+- Choose a site, lat-lon grid, unstructured mesh or catchment. The wizard covers geometry, physics, data, forcing, time, spin-up, outputs and execution. It expands relative paths from the current directory. Leave history switches blank for model defaults, or enter e.g. `rnet,fsena,fevpa` for `case.output.hist_vars`. Physics and engine constraints still apply.
+- For sites, the wizard reads coordinates, date bounds, time basis and cadence from the input files. Review the settings and revisit a section before saving. By default the wizard saves and exits. Keep the original weather file and the new `<filename>.inputs/` directory next to the site YAML. It holds the prepared site copy and `forcing.nml`. A dry run writes or updates case files and scheduler scripts. Running or submitting a job requires confirmation. Open an existing YAML file, a project directory containing `colm.yaml`, or a case directory containing `case.nml`.
+- The menu also offers input checks, evaluation, studies using an existing `study.json`, remote queries using SSH, and the [terminal assistant](docs/terminal-assistant.md).
+
+Scripts can keep passing explicit arguments. The menu starts automatically only when both standard input and output are terminals.
+
+```bash
+colm-cli config init --kind latlon --out colm.yaml  # edit this template before validation
+colm-cli config validate colm.yaml
+colm-cli config run colm.yaml --dry-run             # writes files without running the model
+```
+
 The GUI drives cases through the same `colm-cli`, which you can also use on its own:
 
 ```bash
@@ -315,7 +330,7 @@ cargo run -p colm-cli -- series /path/to/cases/site-name \
   --vars f_rnet --max-points 2400
 ```
 
-The `--kernel` folder supplies the compile-time configuration (site, lat-lon, unstructured or catchment grid; IGBP or USGS; crop). Run `cargo run -p colm-cli --` for every command and option.
+The `--kernel` folder supplies the compile-time configuration (site, lat-lon, unstructured or catchment grid; IGBP or USGS; crop). Run `cargo run -p colm-cli -- --help` for every command and option.
 
 ## Architecture
 

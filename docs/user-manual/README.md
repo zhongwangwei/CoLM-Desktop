@@ -1,9 +1,9 @@
 # CoLM Desktop 用户手册
 
-**适用版本：** `0.3.0-beta.20`（测试版）\
+**适用版本：** `0.3.0-beta.21`（测试版）\
 **平台：** macOS（Apple Silicon / Intel）、Windows x86_64、Linux x86_64  
 **手册截图：** 2026-11-07/08 在 macOS 上由真实窗口采集；示例项目为 `~/Desktop/Github/CoLM-Desktop/tmp/manual-project`（CN-Cng 示例算例，缩到 2008-01-01 → 2008-01-03 便于演示）。  
-**附录：** [CLI 命令参考](appendices/appendix-cli.md) · [配置字段总表（964 项）](appendices/appendix-config-fields.md) · [参数库索引（1369 项）](appendices/appendix-tuning-parameters.md)
+**附录：** [CLI 命令参考](appendices/appendix-cli.md) · [配置字段总表（966 项）](appendices/appendix-config-fields.md) · [参数库索引（1371 项）](appendices/appendix-tuning-parameters.md)
 
 > **警告：** 当前是 **Beta** 版本。请保留原始数据与算例备份；正式科研使用前独立核验结果。
 
@@ -43,11 +43,11 @@
 |---|---|
 | [`README.md`](README.md) | 源文件（Markdown，适合 GitHub 浏览与继续编辑） |
 | [`CoLM-Desktop-用户手册.html`](CoLM-Desktop-用户手册.html) | 单文件 HTML（含封面，图片已内嵌，可直接浏览器打开/打印） |
-| [`CoLM-Desktop-用户手册.pdf`](CoLM-Desktop-用户手册.pdf) | PDF（含封面、全部附录与 48 张标注截图，适合分发/打印） |
+| [`CoLM-Desktop-用户手册.pdf`](CoLM-Desktop-用户手册.pdf) | PDF（含封面、全部附录与 46 张标注截图，适合分发/打印） |
 | [`CoLM-Desktop-用户手册.md`](CoLM-Desktop-用户手册.md) | 合并版 Markdown（正文 + 三个附录，便于全文搜索） |
 | [`images/`](images/) | 48 张真实窗口截图（含编号标注，JPEG） |
 | [`cover.html`](cover.html) / [`cover-preview.jpg`](cover-preview.jpg) | 封面设计稿（HTML 可视化 / 图片预览） |
-| [`appendices/`](appendices/) | CLI 命令、964 项配置字段、1369 项参数库三个附录 |
+| [`appendices/`](appendices/) | CLI 命令、966 项配置字段、1371 项参数库三个附录 |
 
 > 截图里的红色圆圈数字就是操作顺序；图下方文字给出每个编号对应控件。示例运行环境：macOS + 本机 Rust 引擎，示例项目缩到 3 天以控制演示时间。
 
@@ -108,6 +108,8 @@ cargo build --release -p colm-cli    # 产物 target/release/colm-cli
 ---
 
 ## 2. 10 分钟快速开始
+
+如果在终端或 SSH 会话中操作，请直接看[第 18.1 节的单点示例](#181-交互式终端向导)。
 
 下面用内置 CN-Cng 草地示例，从"打开项目"到"看到结果"走一遍。全过程本机运行、不依赖服务器。
 
@@ -225,7 +227,7 @@ CoLM Execution Completed.
 - **第 4 步 模型结构与方案**：地类方案、土壤水力、变饱和流、河湖汇流、LUC、BGC、城市、作物、材料过程等开关，以及"完整参数目录"。其中 USGS 地类方案已退休、未全面测试，不建议新研究使用。
 - **第 5 步 检查与运行**：时间步长/输出设置、变量选择、编译配置、提交阶段，最后"开始运行"。
 
-各字段的完整清单见[附录 A：配置字段总表](appendices/appendix-config-fields.md)（964 项，按页面分组）。
+各字段的完整清单见[附录 A：配置字段总表](appendices/appendix-config-fields.md)（966 项，按页面分组）。
 
 ---
 
@@ -289,7 +291,7 @@ CoLM Execution Completed.
 
 - **土壤水力方案**：Campbell 或 van Genuchten；van Genuchten 必须开启变饱和流。
 - **过程开关**：变饱和流、河湖汇流、土地覆盖变化、BGC、城市、作物、材料过程等。是否可用取决于当前内核编译宏与算例尺度（例如 SinglePoint 不支持土地覆盖变化）。
-- **参数卡片**：次网格与植被、土壤方案、水热过程、生态与生地化、其他模型选项；点"完整参数目录"可搜索全部 1369 个参数。
+- **参数卡片**：次网格与植被、土壤方案、水热过程、生态与生地化、其他模型选项；点"完整参数目录"可搜索全部 1371 个参数。
 - 参数修改只写入当前算例的覆盖，不派生新版本；要形成可复用版本，请用"研究 → 新建修改版"并冻结。
 
 ### 6.5 第 5 步：检查与运行
@@ -603,41 +605,91 @@ Slurm 用户先点击“检查连接”，再到“高级设置”中的“分�
 
 ## 18. 命令行 `colm-cli`
 
-`colm-cli` 与桌面端使用同一套引擎/算例/模型注册表。安装包内路径（macOS）：
+在本机终端或 SSH 会话中，运行 `colm-cli` 即可打开中文主菜单。只想新建模拟时，直接运行 `colm-cli init`。向导使用和桌面端相同的引擎，可以独立于图形界面和 AI 服务运行。
 
-```text
-/Applications/CoLM Desktop.app/Contents/MacOS/colm-cli
-# 或源码构建产物
-target/release/colm-cli
-```
+### 18.1 交互式终端向导
 
-查看全部命令：
+在有写入权限的工作目录中启动。下面三条命令任选一条，取决于程序的位置。
 
 ```bash
-colm-cli --help
+colm-cli wizard                                         # 已加入 PATH
+./target/debug/colm-cli                                 # 在仓库根目录使用调试构建
+"/Applications/CoLM Desktop.app/Contents/MacOS/colm-cli" # macOS 正式安装包
 ```
 
-> 完整命令索引与 `--help` 原文见[附录 C：CLI 命令参考](appendices/appendix-cli.md)（68 组用法、`.--help` 全文）。
+无参数启动时，只有标准输入和输出都连接到终端才会显示菜单。输入编号后按回车，直接回车接受方括号内的默认值。`back` 返回上一项，`q` 退出，主菜单也可用 `0` 退出。完成一项任务后会回到终端。
 
-### 18.1 通用约定
+| 主菜单 | 可以做什么 |
+|---|---|
+| 1　新建模拟 | 按九步向导填写并保存 YAML，可预演或运行。 |
+| 2　打开已有项目 | 输入 YAML 文件、含 `colm.yaml` 的项目目录或含 `case.nml` 的算例目录。可查看配置或运行记录。 |
+| 3　检查数据与配置 | 检查 YAML 和输入路径、仅检查配置，或扫描站点目录。 |
+| 4　运行模拟 | 选择已有配置进行预演或运行。直接运行已有算例时需要指定内核目录和引擎。 |
+| 5　模型评估 | 指定已运行的算例目录和观测文件，选择原始值或能量闭合订正值。 |
+| 6　参数率定与不确定性分析 | 用已有的 `study.json` 预检或创建研究，也可查询状态、运行研究。 |
+| 7　远程服务器管理 | 确认 SSH 连接后，探测环境、列出内核或查询已提交作业的状态。 |
+| 8　AI 助手 | 启动 `colm-agent chat`，需要可用的助手程序和服务配置。 |
 
-- 大多数命令支持 `--json 1` 输出机器可读结果；
-- 模型相关命令可带 `--model-root <目录>`（默认 `~/Library/Application Support/CoLM-Desktop/models` 或对应平台目录）与 `--model-id/--model-revision`；
-- 远程命令共享 `--host`、`--root`、`--scheduler`、`--partition`、`--walltime`、`--env-script` 等选项；
-- 错误信息同时给中英文时，脚本可按固定文本匹配；退出码非 0 表示失败。
+**模拟类型。** 单点模拟从站点文件读取经纬度。规则经纬度网格需要边界和分辨率，非结构网格和流域网格需要网格文件。空间模拟还需提供 RawData、Runtime 和强迫场，可选择内置数据集并指定目录，或使用现有的 `forcing.nml`。
+
+**预热方式。** 可以不预热，也可以循环模拟开头的若干年（`inline`）。循环预热时请保持 `time.segment: none`。如需按年分段（`yearly`）且保留预热，请选独立前序预热（`shared_prefix`），让预热运行至 12 月 31 日结束，正式模拟从次年 1 月 1 日零点开始。强迫场须覆盖两个时段。
+
+**服务器执行。** 在服务器上可选直接运行，或选择 Slurm、PBS、LSF 并填写程序目录、队列和核数。确认提交前核对执行位置。若打开的调度配置已指定 `execution.host`，向导会生成脚本和传输说明，需按提示另行提交。
+
+#### 跟做一次 CN-Cng 单点模拟
+
+以下示例在仓库根目录运行 `./target/debug/colm-cli init`，模拟 2008 年 1 月 1 日至 2 日。请使用新的输出目录和配置文件名。实际运行需要与 `colm-cli` 同目录的 `mksrfdata-rs`、`mkinidata-rs` 和 `colm-rs`。使用 macOS 正式安装包时，可将下表的 `examples/` 和 `kernels/` 路径补全为以 `/Applications/CoLM Desktop.app/Contents/Resources/` 开头的完整路径。
+
+| 步骤 | 本例填写内容 |
+|---|---|
+| 1　模拟类型 | 选单点站点，名称填 `Demo`。 |
+| 2　空间范围 | 输入 `examples/Sitedata/CN-Cng_2008-2009_FLUXNET2015_site.nc`，向导读取经纬度。 |
+| 3　物理方案 | 接受默认的 IGBP · LCT 和 TOPMODEL。 |
+| 4　数据目录 | 输出根目录填 `simulation`。本例的 RawData 和 Runtime 均留空。 |
+| 5　气象强迫 | 核对自动匹配的文件，或输入 `examples/Forcing/CN-Cng_2008-2009_FLUXNET2015_Met.nc`。 |
+| 6　时间与预热 | 填 `2008-01-01` 和 `2008-01-02`，步长 1800 秒，使用当地时间，不预热。 |
+| 7　输出变量 | 选逐小时，填 `rnet,fsena,fevpa`。开关名省略 `f_` 前缀，留空则使用模型默认值。 |
+| 8　执行环境 | 选本机、Rust，内核目录为 `kernels/default`，其中应有 `manifest.json`。 |
+| 9　检查与保存 | 核对配置和路径提示，保存到 `colm.yaml`。选 1 仅保存，选 2 预演，选 3 运行并再次确认，选 4 返回指定步骤。 |
+
+向导按启动目录解析相对路径。输入路径时直接填写，不加引号，不能用 `~` 代替主目录。返回指定步骤后，需要重新确认后续选项。
+
+> **请保留单点输入文件。** 保存会在配置旁新建 `colm.yaml.inputs/`，其中有补齐字段的 `site.nc` 副本和引用原始气象文件的 `forcing.nml`。原始站点文件保持不变。若配置或配套目录已存在，请换一个新文件名。本例有 7 个字段采用模块默认值，正式研究前请核对保存时打印的字段清单。
+
+#### 从保存的配置到模拟结果
+
+- **先检查。** 重新打开主菜单，选 3 → 1，输入 `colm.yaml`。仅检查配置时会跳过路径检查。
+- **再预演。** 在主菜单选 4，输入 `colm.yaml`，选 2。预演会在 `simulation/cases/Demo/` 写出或更新 `case.nml`、`forcing.nml` 和本例的 `history.nml`，不会启动模型。调度作业还会生成脚本。
+- **运行并核对。** 在主菜单选 4，输入 `colm.yaml`，选 3 并确认执行。完成后，重新打开主菜单，选 2，输入 `simulation/cases/Demo`，选“查看输出变量”。本例计算 96 步，得到 48 条逐小时记录，含 `f_rnet`、`f_fsena` 和 `f_fevpa`。
+- **与观测比较。** 在主菜单选 5，算例目录填 `simulation/cases/Demo`，观测文件填 `examples/Observation/CN-Cng_2008-2009_FLUXNET2015_Flux.nc`，选原始值。各变量的有效配对数可能因观测缺测而不同。
+
+#### 在脚本中复用配置
+
+下面的命令假设 `colm-cli` 在 PATH 中，示例配置已保存。请先检查输入路径，再预演。
+
+```bash
+colm-cli config validate colm.yaml
+colm-cli config run colm.yaml --dry-run 1
+colm-cli config run colm.yaml                 # 立即按配置执行
+colm-cli history-catalog simulation/cases/Demo
+```
+
+`colm-cli init` 会逐项提问。`colm-cli config init --kind latlon` 直接打印模板，加 `--out` 会写入指定文件并覆盖同名文件。运行 `colm-cli --help` 或查阅[附录 C](appendices/appendix-cli.md)可查看用法。
+
+源码的发布构建产物位于 `target/release/colm-cli`。支持 `--json 1` 的命令可输出机器可读结果。脚本应检查退出码，非零表示执行失败。模型版本选项见第 18.4 节，远程连接与调度选项见第 18.6 节。
 
 ### 18.2 站点与强迫场
 
 ```bash
 # 扫描站点目录（--quick 跳过强迫场读取）
-colm-cli scan --dir "$HOME/Library/Application Support/edu.sysu.colm.desktop/examples/Sitedata" --quick 1
+colm-cli scan --dir examples/Sitedata --quick 1
 
-# 从 CSV/TXT 建站点文件（带 rawdata 可抽取土壤等字段）
+# 用经纬度创建站点文件（提供 RawData 可抽取土壤等字段）
 colm-cli site-new --out ./CN-Demo_site.nc --lon 113.5 --lat 23.5 \
   --mode igbp --rawdata /path/to/rawdata --json 1
 
-# 强迫场目录探测/修复
-colm-cli forcing-directory-probe --help   # 见 --help 中 remote/forcing 组
+# 探测空间强迫场目录
+colm-cli forcing-directory-probe --path /path/to/forcing
 ```
 
 **实际运行示例**（本手册验证时执行）：
@@ -665,14 +717,15 @@ colm-cli run ./my-project/CN-Cng --kernel ./kernels/default --stage mksrfdata
 colm-cli history-catalog ./my-project/CN-Cng
 
 # 导出/裁剪历史
-colm-cli history-subset ./my-project/CN-Cng --out ./subset --vars f_fevpa,f_fsena --from 2008-01 --to 2008-01
+colm-cli history-subset ./my-project/CN-Cng --out ./subset \
+  --vars f_fevpa,f_fsena --from 2008-01 --to 2008-01
 ```
 
-本次演示实际运行的 `history-catalog` 输出：
+第 18.1 节的 `history-catalog` 输出中，净辐射变量的记录如下。
 
 ```json
-{"files":1,"steps":48,"start":1199147400,"end":1199316600,
- "variables":[{"name":"f_alb","units":"-","long_name":"averaged albedo","kind":"category", ...}]}
+{"name":"f_rnet","units":"W/m2","long_name":"net radiation",
+ "dimensions":[{"name":"time","len":48},{"name":"patch","len":1}],"kind":"series"}
 ```
 
 ### 18.4 模型版本
@@ -689,7 +742,7 @@ colm-cli model-freeze --model-root ... --model-id <draft-id> --asset-root ./asse
 
 ```bash
 colm-cli evaluation-plan <case> --obs <Flux.nc> --kernel <kernel-dir>
-colm-cli study-params
+colm-cli study-parameters
 colm-cli history-subset ...
 colm-cli model-changes --model-root ... --version <id> --revision <n>
 ```
@@ -881,9 +934,9 @@ EXIT:0
 
 ## 20. 配置参数总览
 
-界面里所有可编辑字段来自 CoLM namelist schema，共 **964 项**；参数库（研究/助手用）共 **1369 项**。
+界面里所有可编辑字段来自 CoLM namelist schema，共 **966 项**；参数库（研究/助手用）共 **1371 项**。
 
-### 19.1 按页面的参数分组
+### 20.1 按页面的参数分组
 
 | 页面/分组 | 主要字段 |
 |---|---|
@@ -894,7 +947,7 @@ EXIT:0
 | 检查与运行 | `DEF_simulation_time%timestep`、输出/重启频率、历史变量、提交阶段、指纹开关 |
 | 运行/配置（高级） | 并行、调试、诊断、数据同化等 |
 
-### 19.2 字段表怎么查
+### 20.2 字段表怎么查
 
 - 完整字段表：[附录 A](appendices/appendix-config-fields.md)（按页面分组，含类型、默认值、可选值、依赖宏、派生标记与说明）；
 - 参数库：[附录 B](appendices/appendix-tuning-parameters.md)（按分类，含参数 ID、原始键、默认值、作用域、可见性、源码位置）。
@@ -919,7 +972,12 @@ EXIT:0
 ## 21. 文件与目录布局
 
 ```text
-# 项目
+# 终端向导的单点示例（第 18.1 节）
+colm.yaml                         # 配置文件
+colm.yaml.inputs/                 # 准备好的站点副本和强迫配置
+simulation/cases/Demo/            # 预演或运行时生成的算例
+
+# 桌面项目
 <project>/
 ├── <case>/
 │   ├── case.nml                 # 算例配置
@@ -953,6 +1011,8 @@ EXIT:0
 
 | 现象 | 可能原因 | 处理 |
 |---|---|---|
+| 运行 `colm-cli` 只显示帮助 | 输入或输出被重定向，或使用了旧版程序 | 在交互终端运行 `colm-cli wizard`，用 `--help` 核对当前程序是否列出向导 |
+| 单点 YAML 重新打开后找不到数据 | 配套目录或气象文件已移动 | 核对 YAML 中的站点与强迫配置路径，以及 `forcing.nml` 中的气象目录，再选菜单 3 检查 |
 | 启动后看不到项目/算例 | 项目目录选择不对 | 首页"打开项目 → 选择目录"，或检查 `recent.json` |
 | 新建模拟提示无权/路径无效 | 目标目录不存在/不可写 | 换目录；检查磁盘权限 |
 | 运行时缺 `site.nc`/`forcing.nml` | 输入路径被移动 | 第 3 步重新选择；或修复强迫场配置引用 |
@@ -974,8 +1034,8 @@ EXIT:0
 
 ## 23. 附录
 
-- [附录 A：配置字段总表（964 项）](appendices/appendix-config-fields.md)
-- [附录 B：参数库索引（1369 项）](appendices/appendix-tuning-parameters.md)
+- [附录 A：配置字段总表（966 项）](appendices/appendix-config-fields.md)
+- [附录 B：参数库索引（1371 项）](appendices/appendix-tuning-parameters.md)
 - [附录 C：CLI 命令参考（含完整 `--help`）](appendices/appendix-cli.md)
 
 ---
@@ -989,9 +1049,10 @@ EXIT:0
 | Heihe 区域算例（latlon 0.25°，JRA3Q） | CLI 实跑 EXIT 0（96 步） | 图 35–40；`tmp/manual/data/region-run.log` |
 | Heihe 流域算例（huahai 边界→unstructured，0.5°） | GUI 实跑完成：113 空间单元/267 LCT patch、2084 单元流域/77 河系、96 步 EXIT ok | 图 41–48 |
 | Heihe 流域算例（huangwei 边界→unstructured，0.5°） | CLI 实跑 EXIT 0：59 活跃单元/177 patch、96 步 | `tmp/manual/data/huangwei-run.log` |
+| CLI 单点向导（CN-Cng，两天） | Rust 引擎完成预处理和 96 步模拟 | 三个指定变量各有 48 条逐小时记录，菜单 5 完成观测评估 |
 | CLI `scan` | 实际执行 | 输出 AT-Neu/CN-Cng 等 4 个示例站点 JSON |
 | CLI `site-new` | 实际执行 | 生成 `CN-Demo_site.nc` 与 JSON 字段摘要 |
 | CLI `history-catalog` | 实际执行 | 输出 48 步、变量目录 JSON |
 | 真实远程 Slurm（Rust/Fortran、pack、ranks=1） | 已在 tianhe 实测 | 见 `docs/implementation-verification.md` 2026-11-07 验收章节 |
 
-*手册生成日期：2026-11-19；软件版本 0.3.0-beta.20。*
+*手册生成日期：2026-12-29；软件版本 0.3.0-beta.21。*

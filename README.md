@@ -280,6 +280,21 @@ cargo tauri dev
 
 ### 命令行工作流
 
+在交互终端运行 `colm-cli` 打开主菜单，或运行 `colm-cli init` 直接新建模拟。从源码启动可用 `cargo run -p colm-cli -- wizard`。向导不依赖 AI，在 SSH 终端也能使用。
+
+- 输入编号选择，回车接受默认值，`back` 返回上一项，`q` 取消。主菜单输入 `0` 退出。完成一项任务后返回终端。
+- 新建流程支持单点、经纬度、非结构和流域网格。按提示填写空间范围、物理方案、数据目录、强迫场、时间与预热、输出和执行环境。相对路径按启动目录展开。输出变量留空使用模型默认值，也可输入 `rnet,fsena,fevpa` 设置 `case.output.hist_vars`，实际输出受物理方案和引擎约束。
+- 单点向导从站点和气象文件读取经纬度、时间范围、时区和步长。核对配置后可回到指定步骤修改，默认保存后退出。单点配置旁会新建 `<文件名>.inputs/`，存放补齐的站点副本和 `forcing.nml`。请保留该目录和原始气象文件。预演会生成或更新算例文件和调度脚本，正式运行或提交作业前会再次确认。可在已有项目中打开 YAML、含 `colm.yaml` 的项目目录或含 `case.nml` 的算例目录。
+- 主菜单还提供数据检查、观测评估、研究方案、远程服务器查询和 [AI 助手](docs/terminal-assistant.md)。研究使用已有的 `study.json`，SSH 查询使用已有的连接配置。
+
+脚本仍可直接传参数。无参数时仅在标准输入和输出都是终端的情况下自动进入菜单。
+
+```bash
+colm-cli config init --kind latlon --out colm.yaml  # 生成模板，编辑后再校验
+colm-cli config validate colm.yaml
+colm-cli config run colm.yaml --dry-run             # 写出算例，不启动模型
+```
+
 GUI 通过同一个 `colm-cli` 编排算例；命令行也可以独立使用：
 
 ```bash
@@ -315,7 +330,7 @@ cargo run -p colm-cli -- series /path/to/cases/site-name \
   --vars f_rnet --max-points 2400
 ```
 
-`--kernel` 指向的内核目录提供编译期配置（站点/经纬度/非结构/流域网格，IGBP/USGS，作物）。运行 `cargo run -p colm-cli --` 可查看完整命令和参数。
+`--kernel` 指向的内核目录提供编译期配置（站点/经纬度/非结构/流域网格，IGBP/USGS，作物）。运行 `cargo run -p colm-cli -- --help` 可查看完整命令和参数。
 
 ## 架构
 

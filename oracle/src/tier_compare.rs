@@ -104,6 +104,13 @@ pub fn compare_within(
     }
     report.dimensions = golden.dimensions().count();
 
+    crate::judge::compare_attrs(
+        "global",
+        golden.attributes(),
+        produced.attributes(),
+        &mut report.schema_problems,
+    )?;
+
     let names_golden: BTreeSet<String> = golden.variables().map(|v| v.name()).collect();
     let names_produced: BTreeSet<String> = produced.variables().map(|v| v.name()).collect();
     for name in names_golden.difference(&names_produced) {
@@ -140,6 +147,12 @@ pub fn compare_within(
             ));
             continue;
         }
+        crate::judge::compare_attrs(
+            name,
+            a.attributes(),
+            b.attributes(),
+            &mut report.schema_problems,
+        )?;
         let is_integer = matches!(a.vartype(), netcdf::types::NcVariableType::Int(_));
         if is_integer {
             // 整数不经 f64：相邻的 64 位 ID 在 2^53 之后会舍入成同一个值。

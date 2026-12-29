@@ -66,7 +66,8 @@ if ! command -v cargo-zigbuild >/dev/null 2>&1; then
 fi
 
 source_id() {
-  cargo run --quiet --locked --manifest-path "$SRC/xtask/Cargo.toml" -- engine-source-id "$SRC"
+  CARGO_TARGET_DIR="$OUT/target-xtask" \
+    cargo run --quiet --locked --manifest-path "$SRC/xtask/Cargo.toml" -- engine-source-id "$SRC"
 }
 SOURCE_ID=$(source_id)
 echo "== source snapshot $SOURCE_ID"

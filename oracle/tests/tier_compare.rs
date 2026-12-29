@@ -323,3 +323,41 @@ fn the_repository_rule_still_rejects_urban_rss_fill_becoming_a_local_value() {
         .iter()
         .any(|failure| failure.variable == "f_rss"));
 }
+
+#[test]
+fn tiers_require_matching_attributes_except_create_time() {
+    let dir = workdir("attributes");
+    let a = dir.join("golden.nc");
+    let b = dir.join("produced.nc");
+    let entries = [
+        ("f_bit", Values::Float([0.; 3])),
+        ("f_int", Values::Integer([1; 3])),
+    ];
+    write_file(&a, &entries);
+    write_file(&b, &entries);
+    let table = Tolerances::parse(TABLE).unwrap();
+    {
+        let mut file = netcdf::append(&b).unwrap();
+        file.add_attribute("create_time", "today").unwrap();
+    }
+    assert!(compare_within(&a, &b, &table).unwrap().passed());
+    {
+        let mut file = netcdf::append(&b).unwrap();
+        file.add_attribute("title", "different").unwrap();
+        file.variable_mut("f_bit")
+            .unwrap()
+            .put_attribute("units", "K")
+            .unwrap();
+        file.variable_mut("f_int")
+            .unwrap()
+            .put_attribute("missing_value", -999_i32)
+            .unwrap();
+    }
+    let report = compare_within(&a, &b, &table).unwrap();
+    assert!(!report.passed());
+    assert_eq!(report.schema_problems.len(), 3, "{report:?}");
+    for attr in ["title", "units", "missing_value"] {
+        assert!(report.schema_problems.iter().any(|s| s.contains(attr)));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

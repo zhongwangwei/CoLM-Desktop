@@ -59,3 +59,13 @@ table:not(:has(thead th:nth-child(10))):has(thead th:nth-child(9)) th:nth-child(
 .appendix-b table th:nth-child(9), .appendix-b table td:nth-child(9) { width: 8%; }
 .appendix-b table th:nth-child(10), .appendix-b table td:nth-child(10) { width: 8%; }
 .appendix-b table th:nth-child(11), .appendix-b table td:nth-child(11) { width: 10%; }
+
+/* 打印时让九步示例和运行说明从新的一页开始。 */
+[id="跟做一次-cn-cng-单点模拟"] { break-before: page; }
+[id="18-命令行-colm-cli"] code { font-size: inherit; }
+[id="181-交互式终端向导"] + p + div + p + table th:first-child,
+[id="跟做一次-cn-cng-单点模拟"] + p + table th:first-child { width: 26%; }
+.appendix-c th:nth-child(1) { width: 7%; }
+.appendix-c th:nth-child(2) { width: 53%; }
+.appendix-c tr { break-inside: avoid; }
+.appendix-c td code { font-size: inherit; overflow-wrap: anywhere; }

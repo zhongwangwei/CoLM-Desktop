@@ -65,6 +65,24 @@ class DistributionTests(unittest.TestCase):
         struct.pack_into("<IIIIII", data, 32, 0x32, 24, 1, 13 << 16, 0, 0)
         self.assertEqual(builder.binary_platform(data, "aarch64-apple-darwin"), "macosx_13_0_arm64")
 
+    def test_macho_rejects_truncated_load_commands(self):
+        target = "aarch64-apple-darwin"
+        header = struct.pack("<IIIIIIII", 0xfeedfacf, 0x100000C, 0, 2, 1, 24, 0, 0)
+        build = struct.pack("<IIIIII", 0x32, 24, 1, 13 << 16, 0, 0)
+        legacy = struct.pack("<IIII", 0x24, 16, 10 << 16 | 15 << 8, 0)
+        legacy_header = header[:20] + struct.pack("<I", 16) + header[24:]
+        self.assertEqual(builder.binary_platform(legacy_header + legacy, target), "macosx_10_15_arm64")
+        for data in (
+            header[:7], header + build[:-1],
+            header + struct.pack("<II", 0x32, 8) + build[8:],
+            legacy_header + struct.pack("<II", 0x24, 8) + legacy[8:],
+            legacy_header + build,
+            header + build[:-4] + struct.pack("<I", 1),
+            header[:16] + struct.pack("<I", 2) + header[20:] + build,
+        ):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                builder.binary_platform(data, target)
+
     def test_wheel_integrity_resources_and_modes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

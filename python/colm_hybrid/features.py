@@ -40,5 +40,8 @@ def read_features(case: Path, features, patch: int = 0):
             else:
                 if layer is None:
                     raise ValueError(f"{feature}: name a layer as {name}[k]")
-                values.append(float(v[patch, int(layer) - 1]))
+                k = int(layer)
+                if not 1 <= k <= v.shape[1]:
+                    raise ValueError(f"{feature}: {name} has layers 1 to {v.shape[1]}")
+                values.append(float(v[patch, k - 1]))
         return values

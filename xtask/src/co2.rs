@@ -22,8 +22,8 @@ pub const LAST_YEAR: i32 = 2100;
 /// 观测段的最后一年；2023 起由 `DEF_SSP` 情景接管。
 const OBSERVED_LAST_YEAR: i32 = 2022;
 
-/// 一个情景块：逐年行，外加可选的上游扩展规则 `(起始年, 源月份)`。
-type ScenarioBlock = (BTreeMap<i32, [String; 12]>, Option<(i32, usize)>);
+/// 一个情景块：逐年行，外加可选的上游扩展规则 `(起始年, 源值)`。
+type ScenarioBlock = (BTreeMap<i32, YearRow>, Option<(i32, String)>);
 
 /// 一年 12 个月的字面量。
 type YearRow = [String; 12];
@@ -37,8 +37,8 @@ pub struct Series {
 }
 
 pub fn series(text: &str) -> Result<Vec<Series>> {
-    let mut historical = BTreeMap::new();
-    // `label -> (rows, extend_from_month)`；`extend_from` 是 `co2mlo(2023:eyear,:) = co2mlo(2022,12)`
+    let mut historical: BTreeMap<i32, YearRow> = BTreeMap::new();
+    // `label -> (rows, extend_from)`；`extend_from` 是 `co2mlo(2023:eyear,:) = co2mlo(2022,12)`
     // 那一条，暂存到收尾时展开。
     let mut scenarios: BTreeMap<String, ScenarioBlock> = BTreeMap::new();
     let mut current: Option<String> = None;
@@ -125,8 +125,15 @@ pub fn series(text: &str) -> Result<Vec<Series>> {
             if entry.1.is_some() {
                 bail!("line {line}: two extensions for the same scenario");
             }
-            entry.1 = Some((start, from_month));
-            let _ = from_year;
+            if !(1..=12).contains(&from_month) {
+                bail!("line {line}: extension month {from_month} is outside 1..=12");
+            }
+            let source_row = entry
+                .0
+                .get(&from_year)
+                .or_else(|| historical.get(&from_year))
+                .with_context(|| format!("line {line}: no CO2 data for source year {from_year}"))?;
+            entry.1 = Some((start, source_row[from_month - 1].clone()));
             continue;
         }
 
@@ -184,12 +191,7 @@ pub fn series(text: &str) -> Result<Vec<Series>> {
         rows: historical.clone(),
     }];
     for (label, (mut rows, extension)) in scenarios {
-        if let Some((start, from_month)) = extension {
-            let last = *historical
-                .keys()
-                .next_back()
-                .expect("the observed block was validated");
-            let seed = historical[&last][from_month - 1].clone();
+        if let Some((start, seed)) = extension {
             for year in start..=LAST_YEAR {
                 rows.insert(year, std::array::from_fn(|_| seed.clone()));
             }
@@ -334,4 +336,21 @@ fn render_series(out: &mut String, name: &str, series: &Series) -> Result<()> {
     }
     out.push_str("];\n\n");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extension_uses_the_specified_observation_and_rejects_invalid_dates() {
+        let source = include_str!("../../vendor/CoLM202X/main/MOD_MonthlyinSituCO2MaunaLoa.F90");
+        let replace = |date: &str| source.replace("co2mlo(2022,12)", &format!("co2mlo({date})"));
+        let tables = series(&replace("2021,5")).unwrap();
+        let off = tables.iter().find(|table| table.label == "off").unwrap();
+        assert_eq!(off.rows[&2023][0], tables[0].rows[&2021][4]);
+        for date in ["2022,0", "2022,13", "1800,1"] {
+            assert!(series(&replace(date)).is_err(), "{date}");
+        }
+    }
 }

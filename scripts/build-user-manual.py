@@ -10,7 +10,6 @@ import os
 import pathlib
 import re
 import subprocess
-import unicodedata
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen import canvas
 from reportlab.pdfbase import pdfmetrics
@@ -52,13 +51,6 @@ CHAPTERS = [
     "22. 故障排查",
     "23. 附录",
 ]
-
-
-def norm(t: str) -> str:
-    t = unicodedata.normalize("NFKC", t)
-    for a, b in [("⻚", "页"), ("⻅", "见"), ("⻆", "角"), ("⻓", "长"), ("⻔", "门")]:
-        t = t.replace(a, b)
-    return re.sub(r"\s+", "", t)
 
 
 def sync_version(path: pathlib.Path, prefix: str, count: int) -> None:
@@ -157,15 +149,16 @@ def chrome_pdf(html: pathlib.Path, pdf: pathlib.Path):
 
 def page_map(pdf: pathlib.Path, offset: int = 2):
     r = PdfReader(str(pdf))
-    texts = [norm(p.extract_text() or "") for p in r.pages]
-    m = {}
+    # Chrome 保留目录链接的目标页，正文中再次引用章名不会改变它。
+    destinations = r.named_destinations
+    pages = {}
     for h in CHAPTERS:
-        hn = norm(h)
-        hits = [i for i, t in enumerate(texts) if hn in t]
-        if not hits:
-            raise SystemExit(f"cannot find chapter in PDF: {h}")
-        m[h] = max(hits) + offset
-    return m
+        prefix = h.split(".", 1)[0] + "-"
+        hits = [d for name, d in destinations.items() if name.lstrip("/").startswith(prefix)]
+        if len(hits) != 1 or (page := r.get_destination_page_number(hits[0])) < 0:
+            raise SystemExit(f"cannot resolve unique chapter link in PDF: {h}")
+        pages[h] = page + offset
+    return pages
 
 
 def inject_toc(html: str, pages: dict) -> str:
@@ -200,14 +193,15 @@ def stamp_and_merge(body_pdf: pathlib.Path, cover_pdf: pathlib.Path, out: pathli
     c.save()
     buf.seek(0)
     overlay = PdfReader(buf)
-    w = PdfWriter()
-    for i, p in enumerate(body.pages):
+    # Cloning the document preserves Chrome's named destinations for the TOC.
+    final = PdfWriter(clone_from=body)
+    for i, p in enumerate(final.pages):
         p.merge_page(overlay.pages[i])
-        w.add_page(p)
     cover = PdfReader(str(cover_pdf))
-    final = PdfWriter()
-    for p in list(cover.pages) + list(w.pages):
-        final.add_page(p)
+    for i, p in enumerate(cover.pages):
+        final.insert_page(p, index=i)
+    if len(final.named_destinations) != len(body.named_destinations):
+        raise SystemExit("lost PDF link destinations while adding the cover")
     final.add_metadata(
         {"/Title": f"CoLM Desktop 用户手册 v{VERSION}", "/Author": "CoLM Desktop"}
     )

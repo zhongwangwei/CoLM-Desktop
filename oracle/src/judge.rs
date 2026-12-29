@@ -8,7 +8,7 @@
 //! 而两次都只有靠手工命令才发现。库形态让 `oracle/tests/judge.rs` 能把
 //! 每一类差异都钉成自动化测试。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -57,18 +57,7 @@ pub fn compare(a_path: &Path, b_path: &Path) -> Result<Report> {
     }
 
     // --- 全局属性 ---
-    compare_attrs(
-        "global",
-        &a.attributes()
-            .map(|x| x.name().to_string())
-            .collect::<Vec<_>>(),
-        &b.attributes()
-            .map(|x| x.name().to_string())
-            .collect::<Vec<_>>(),
-        |n| a.attribute(n).and_then(|x| x.value().ok()).map(fmt_attr),
-        |n| b.attribute(n).and_then(|x| x.value().ok()).map(fmt_attr),
-        &mut problems,
-    );
+    compare_attrs("global", a.attributes(), b.attributes(), &mut problems)?;
 
     // --- 变量 ---
     let names_a: BTreeSet<String> = a.variables().map(|v| v.name()).collect();
@@ -119,18 +108,7 @@ pub fn compare(a_path: &Path, b_path: &Path) -> Result<Report> {
 
         // 变量级属性也要比。units / long_name / missing_value 是文件契约的一部分，
         // 下游的评估与绘图都依赖它们；只比全局属性会让这类回归静默通过。
-        compare_attrs(
-            name,
-            &va.attributes()
-                .map(|x| x.name().to_string())
-                .collect::<Vec<_>>(),
-            &vb.attributes()
-                .map(|x| x.name().to_string())
-                .collect::<Vec<_>>(),
-            |n| va.attribute(n).and_then(|x| x.value().ok()).map(fmt_attr),
-            |n| vb.attribute(n).and_then(|x| x.value().ok()).map(fmt_attr),
-            &mut problems,
-        );
+        compare_attrs(name, va.attributes(), vb.attributes(), &mut problems)?;
 
         // 整数不能经 f64：相邻的 64 位 ID 在超过 2^53 后会舍入成同一个值。
         if matches!(va.vartype(), netcdf::types::NcVariableType::Int(_)) {
@@ -185,35 +163,33 @@ pub fn compare(a_path: &Path, b_path: &Path) -> Result<Report> {
     })
 }
 
-fn compare_attrs<FA, FB>(
+pub(crate) fn compare_attrs<'a>(
     scope: &str,
-    names_a: &[String],
-    names_b: &[String],
-    get_a: FA,
-    get_b: FB,
+    a: impl Iterator<Item = netcdf::Attribute<'a>>,
+    b: impl Iterator<Item = netcdf::Attribute<'a>>,
     problems: &mut Vec<String>,
-) where
-    FA: Fn(&str) -> Option<String>,
-    FB: Fn(&str) -> Option<String>,
-{
-    let sa: BTreeSet<&String> = names_a.iter().collect();
-    let sb: BTreeSet<&String> = names_b.iter().collect();
-    for n in sa.symmetric_difference(&sb) {
-        if !VOLATILE_ATTRIBUTES.contains(&n.as_str()) {
-            problems.push(format!("{scope} attribute present on only one side: {n}"));
-        }
+) -> Result<()> {
+    fn values<'a>(
+        attrs: impl Iterator<Item = netcdf::Attribute<'a>>,
+    ) -> Result<BTreeMap<String, String>> {
+        attrs
+            .filter(|attr| !VOLATILE_ATTRIBUTES.contains(&attr.name()))
+            .map(|attr| Ok((attr.name().to_owned(), format!("{:?}", attr.value()?))))
+            .collect()
     }
-    for n in sa.intersection(&sb) {
-        if VOLATILE_ATTRIBUTES.contains(&n.as_str()) {
-            continue;
-        }
-        let (x, y) = (get_a(n), get_b(n));
-        if x != y {
-            problems.push(format!("{scope} attribute {n}: {x:?} vs {y:?}"));
-        }
-    }
-}
 
-fn fmt_attr(v: netcdf::AttributeValue) -> String {
-    format!("{v:?}")
+    let a = values(a)?;
+    let b = values(b)?;
+    for name in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
+        match (a.get(name), b.get(name)) {
+            (Some(x), Some(y)) if x != y => {
+                problems.push(format!("{scope} attribute {name}: {x} vs {y}"))
+            }
+            (Some(_), Some(_)) => {}
+            _ => problems.push(format!(
+                "{scope} attribute present on only one side: {name}"
+            )),
+        }
+    }
+    Ok(())
 }

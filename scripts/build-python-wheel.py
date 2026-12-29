@@ -47,21 +47,34 @@ def binary_platform(data, target):
         if data[offset:offset + 4] != b"PE\0\0" or struct.unpack_from("<H", data, offset + 4)[0] != machine:
             raise ValueError(f"PE binary does not match {target}")
         return "win_amd64"
-    if data[:4] != b"\xcf\xfa\xed\xfe" or struct.unpack_from("<I", data, 4)[0] != machine:
+    if len(data) < 32 or data[:4] != b"\xcf\xfa\xed\xfe" or struct.unpack_from("<I", data, 4)[0] != machine:
         raise ValueError(f"Mach-O binary does not match {target}")
-    ncmds = struct.unpack_from("<I", data, 16)[0]
+    ncmds, sizeofcmds = struct.unpack_from("<II", data, 16)
     offset, minimum = 32, None
+    end = offset + sizeofcmds
+    if end > len(data):
+        raise ValueError("truncated Mach-O load commands")
     for _ in range(ncmds):
+        if offset + 8 > end:
+            raise ValueError("truncated Mach-O load command header")
         command, size = struct.unpack_from("<II", data, offset)
-        if size < 8 or offset + size > len(data):
+        if size < 8 or offset + size > end:
             raise ValueError("invalid Mach-O load command")
         if command == 0x32:  # LC_BUILD_VERSION
-            platform, minimum = struct.unpack_from("<II", data, offset + 8)
+            if size < 24:
+                raise ValueError("truncated Mach-O LC_BUILD_VERSION")
+            platform, minimum, _, ntools = struct.unpack_from("<IIII", data, offset + 8)
+            if 24 + ntools * 8 > size:
+                raise ValueError("truncated Mach-O build tool list")
             if platform != 1:
                 raise ValueError("expected macOS binary")
         elif command == 0x24:  # LC_VERSION_MIN_MACOSX
+            if size < 16:
+                raise ValueError("truncated Mach-O LC_VERSION_MIN_MACOSX")
             minimum = struct.unpack_from("<I", data, offset + 8)[0]
         offset += size
+    if offset != end:
+        raise ValueError("inconsistent Mach-O load command size")
     if minimum is None:
         raise ValueError("Mach-O binary has no deployment target")
     major, minor = minimum >> 16, (minimum >> 8) & 255
