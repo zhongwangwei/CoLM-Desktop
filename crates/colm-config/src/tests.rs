@@ -49,6 +49,51 @@ fn all_four_init_templates_parse_and_validate_cleanly() {
 }
 
 #[test]
+fn selected_history_switches_render_in_their_own_group_and_round_trip() {
+    let root = temp_dir("hist-vars");
+    let yaml = init_template(CaseKind::SinglePoint).replace(
+        "hist_vars_out_default: true",
+        "hist_vars_out_default: true\n    hist_vars: [rnet, FSENA]",
+    );
+    let loaded = parse_config_str(&yaml).unwrap();
+    assert!(validate_config(&loaded, false).ok);
+    let rendered = render_project(&loaded, Some(&root)).unwrap();
+    let case = &rendered.cases[0];
+    let nml = std::fs::read_to_string(case.dir.join("case.nml")).unwrap();
+    assert!(nml.contains("DEF_HIST_vars_out_default = .false."));
+    assert!(nml.contains("DEF_HIST_vars_namelist = 'history.nml'"));
+    assert!(!nml.contains("DEF_hist_vars%"));
+    let path = case.dir.join("history.nml");
+    assert!(case.files.contains(&path));
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.starts_with("&nl_colm_history\n"));
+    let history = colm_namelist::parse(&text).unwrap();
+    for key in ["DEF_hist_vars%rnet", "DEF_hist_vars%fsena"] {
+        assert!(matches!(
+            history.get(key),
+            Some(colm_namelist::Value::Bool(true))
+        ));
+    }
+    let re = parse_config_str(&export_case(&case.dir).unwrap()).unwrap();
+    assert_eq!(re.config.case.output.hist_vars, ["rnet", "FSENA"]);
+    assert!(validate_config(&re, false).ok);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn rejects_unknown_duplicate_or_injected_history_switches_before_writing() {
+    let root = temp_dir("bad-hist-vars");
+    let mut loaded = parse_config_str(&init_template(CaseKind::SinglePoint)).unwrap();
+    for name in ["not_a_switch", "RNET", "fsena = .true.\n/"] {
+        loaded.config.case.output.hist_vars = vec!["rnet".into(), name.into()];
+        assert!(!validate_config(&loaded, false).ok);
+        assert!(render_project(&loaded, Some(&root)).is_err());
+        assert!(!root.join("cases").exists());
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn strict_kind_mismatch_is_rejected() {
     let yaml = r#"
 api_version: colm/v1
@@ -156,6 +201,7 @@ case:
   subgrid: pft
   land_cover_year: 2020
   physics:
+    crop: true
     bgc: { enabled: true, nitrif: true, fert: false, cn_init: /shr03/CoLMruntime/cnsteadystate.nc }
     riverlake: { enabled: true, regional: true, file: /shr03/CoLMruntime/unitcatchment/grid_routing_data_06min.nc }
 forcing:
@@ -226,6 +272,20 @@ execution:
     assert!(submit.contains("branch_from_spinup.sbatch"), "{submit}");
     assert!(submit.contains("erw_y2016"), "{submit}");
     assert!(submit.contains("ctrl_y2016"), "{submit}");
+    assert!(submit.contains("ROOT=\"/tmp/erw_run\""));
+    for script in &res.scripts {
+        let text = std::fs::read_to_string(script).unwrap();
+        assert!(!text.contains(root.to_str().unwrap()), "{text}");
+        if text.contains("$BIN/colm-rs") {
+            assert!(text.contains("RUN_ARGS=(--case-outputs --crop)"), "{text}");
+        }
+    }
+    for case in &res.cases {
+        let text = std::fs::read_to_string(case.dir.join("case.nml")).unwrap();
+        assert!(text.contains("DEF_dir_output = '/tmp/erw_run/cases/"));
+        assert!(text.contains("DEF_forcing_namelist = '/tmp/erw_run/cases/"));
+        assert!(!text.contains(root.to_str().unwrap()), "{text}");
+    }
 
     let seg = std::fs::read_to_string(root.join("scripts/run_segment.sbatch")).unwrap();
     assert!(seg.contains("HDF5_USE_FILE_LOCKING=\"FALSE\""), "{seg}");
@@ -242,6 +302,10 @@ execution:
     assert!(validate_config(&re_loaded, false).ok);
     assert_eq!(re_loaded.config.case.kind, CaseKind::LatLon);
     assert_eq!(re_loaded.config.name, "china_erw_0p1deg");
+    assert_eq!(
+        re_loaded.config.forcing.unwrap().preset.as_deref(),
+        Some("CMFDv2")
+    );
 
     // Verify cdr TOML helper directly.
     let toml_text = render_cdr_toml(&loaded.config.modules.cdr.clone().unwrap()).unwrap();
@@ -288,6 +352,32 @@ time:
 }
 
 #[test]
+fn forcing_presets_accept_new_keys_and_regional_switch() {
+    let mut cfg = parse_config_str(&init_template(CaseKind::LatLon))
+        .unwrap()
+        .config;
+    for &(name, _) in colm_case::forcing_templates::FORCING_TEMPLATES {
+        let f = cfg.forcing.as_mut().unwrap();
+        f.preset = Some(name.into());
+        f.regional = Some(true);
+        f.overrides
+            .insert("DEF_forcing%CBL_vname".into(), "test_blh".into());
+        let text = crate::render_forcing_nml(&cfg).unwrap().unwrap();
+        let doc = colm_namelist::parse(&text).unwrap_or_else(|err| panic!("{name}: {err:#}"));
+        assert_eq!(
+            doc.get("DEF_forcing%regional"),
+            Some(&colm_namelist::Value::Bool(true)),
+            "{name}"
+        );
+        assert_eq!(
+            doc.get("DEF_forcing%CBL_vname"),
+            Some(&colm_namelist::Value::Str("test_blh".into())),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn pbs_and_lsf_submit_scripts_emit_scheduler_dependencies() {
     for (target, expected_cmd, expected_ext) in [
         ("pbs", "qsub -W depend=afterok:", "prep.pbs"),
@@ -313,7 +403,7 @@ time:
   segment: yearly
 execution:
   target: {target}
-  resources: {{ partition: batch, nodes: 1, cpus_per_task: 32, time: 12:00:00 }}
+  resources: {{ partition: batch, nodes: 2, ntasks_per_node: 3, cpus_per_task: 4, mem: 32G, time: 2-12:00:00 }}
 "#
         );
         let loaded = parse_config_str(&yaml).unwrap();
@@ -322,6 +412,59 @@ execution:
         let submit = std::fs::read_to_string(res.submit_script.unwrap()).unwrap();
         assert!(submit.contains(expected_cmd), "{target}: {submit}");
         assert!(submit.contains(expected_ext), "{target}: {submit}");
+        let segment =
+            std::fs::read_to_string(root.join(format!("scripts/run_segment.{target}"))).unwrap();
+        assert!(segment.contains("mpirun -np 6 "), "{segment}");
+        assert!(
+            segment.contains("export RAYON_NUM_THREADS=4\n"),
+            "{segment}"
+        );
+        if target == "pbs" {
+            assert!(
+                segment.contains("select=2:ncpus=12:mpiprocs=3:mem=32gb"),
+                "{segment}"
+            );
+            assert!(segment.contains("#PBS -l walltime=60:00:00"), "{segment}");
+            assert!(segment.contains("#PBS -o ") && submit.contains("-o \"$ROOT/logs/"));
+        } else {
+            assert!(segment.contains("#BSUB -n 24\n"), "{segment}");
+            assert!(segment.contains("#BSUB -W 60:00"), "{segment}");
+            assert!(
+                submit.contains("< \"$ROOT/scripts/run_segment.lsf\""),
+                "{submit}"
+            );
+            assert!(submit.contains("YEAR=\"2015\" bsub"), "{submit}");
+        }
+        #[cfg(unix)]
+        {
+            let run = std::process::Command::new("bash")
+                .args([
+                    "-c",
+                    r#"
+qsub() { echo 123; }
+bsub() {
+    if [[ "$*" == *sched_demo_y2015* ]]; then
+        test "$YEAR" = 2015 && test "$CASE_DIR" = "$ROOT/cases/sched_demo" || return 1
+        grep -q '^#BSUB -n 24$' || return 1
+    else
+        cat >/dev/null
+    fi
+    echo 'Job <123> is submitted'
+}
+source "$0"
+"#,
+                ])
+                .arg(root.join("scripts/submit_all.sh"))
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert!(
+                run.status.success(),
+                "{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert!(String::from_utf8_lossy(&run.stdout).contains("sched_demo_2015=123"));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }
@@ -427,6 +570,46 @@ time:
     assert_eq!(res.root, cfg_dir.join("./out_run"));
     assert!(cfg_dir.join("out_run/cases/rel_demo/case.nml").is_file());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn relative_cli_paths_do_not_depend_on_the_rendered_case_directory() {
+    let relative = PathBuf::from(format!("target/colm-config-rel-{}", std::process::id()));
+    std::fs::create_dir_all(&relative).unwrap();
+    let yaml = relative.join("config.yaml");
+    std::fs::write(
+        &yaml,
+        r#"
+api_version: colm/v1
+name: rel_demo
+paths: { root: ./runs }
+case:
+  kind: single_point
+  single_point: { site_file: site.nc, met_file: met.nc }
+time:
+  run: { start: 2015-01-01, end: 2015-12-31 }
+evaluation: { obs: obs.nc }
+"#,
+    )
+    .unwrap();
+    let loaded = load_config(&yaml).unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    for out in [None, Some(relative.as_path())] {
+        let result = render_project(&loaded, out).unwrap();
+        let dir = &result.cases[0].dir;
+        assert!(dir.is_absolute());
+        let case = std::fs::read_to_string(dir.join("case.nml")).unwrap();
+        assert!(case.contains(dir.join("out").to_str().unwrap()));
+        assert!(case.contains(dir.join("forcing.nml").to_str().unwrap()));
+        assert!(case.contains(cwd.join("site.nc").to_str().unwrap()));
+        let forcing = std::fs::read_to_string(dir.join("forcing.nml")).unwrap();
+        assert!(forcing.contains(cwd.to_str().unwrap()));
+        let meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(".colm-desktop.json")).unwrap())
+                .unwrap();
+        assert_eq!(meta["obs_file"], cwd.join("obs.nc").to_str().unwrap());
+    }
+    std::fs::remove_dir_all(relative).unwrap();
 }
 
 #[test]
@@ -607,6 +790,13 @@ execution:
     assert!(!prep.contains("--grid-kind single_point"), "{prep}");
     assert!(prep.contains("--crop"), "{prep}");
 
+    let mut doc = colm_namelist::parse(&case_nml).unwrap();
+    doc.set(
+        "DEF_forcing_namelist",
+        colm_namelist::Value::Str("forcing.nml".into()),
+    )
+    .unwrap();
+    std::fs::write(case_dir.join("case.nml"), doc.to_string()).unwrap();
     let exported = export_case(case_dir).unwrap();
     let re = parse_config_str(&exported).unwrap();
     assert_eq!(re.config.case.land_cover, crate::LandCoverKind::Usgs);
@@ -620,6 +810,70 @@ execution:
     );
     assert!(re.config.forcing.is_none());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn point_overrides_keep_the_met_file_and_heights_across_export() {
+    let root = temp_dir("point-heights");
+    let yaml = r#"
+api_version: colm/v1
+name: point_heights
+paths: { root: ./runs }
+case:
+  kind: single_point
+  single_point: { site_file: site.nc, met_file: met.nc }
+forcing:
+  overrides: { DEF_forcing%HEIGHT_V: 3.0, DEF_forcing%HEIGHT_T: 3.0, DEF_forcing%HEIGHT_Q: 3.0 }
+time:
+  run: { start: 2010-01-01, end: 2011-12-31 }
+"#;
+    let loaded = parse_config_str(yaml).unwrap();
+    let case = &render_project(&loaded, Some(&root)).unwrap().cases[0].dir;
+    let original = std::fs::read_to_string(case.join("forcing.nml")).unwrap();
+    let re = parse_config_str(&export_case(case).unwrap()).unwrap();
+    let restored = crate::render::render_forcing_nml(&re.config)
+        .unwrap()
+        .unwrap();
+    for text in [original, restored] {
+        let doc = colm_namelist::parse(&text).unwrap();
+        assert!(doc.get("DEF_forcing%fprefix(1)").is_some());
+        for suffix in ["V", "T", "Q"] {
+            let key = format!("DEF_forcing%HEIGHT_{suffix}");
+            assert_eq!(doc.get(&key).unwrap().as_f64(), Some(3.0));
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn disabled_initializers_survive_export_with_their_unused_filenames() {
+    let root = temp_dir("disabled-init");
+    std::fs::write(root.join("case.nml"), "&nl_colm\n SITE_lon_location=10.\n SITE_lat_location=35.\n DEF_USE_BGC=.true.\n DEF_USE_SoilInit=.false.\n DEF_file_SoilInit='old-soil.nc'\n DEF_USE_CN_INIT=.false.\n DEF_file_cn_init='old-cn.nc'\n/\n").unwrap();
+    let cfg = parse_config_str(&export_case(&root).unwrap()).unwrap();
+    assert!(cfg.config.case.physics.soil_init.is_none());
+    assert!(cfg
+        .config
+        .case
+        .physics
+        .bgc
+        .as_ref()
+        .unwrap()
+        .cn_init
+        .is_none());
+    let result = render_project(&cfg, Some(&root)).unwrap();
+    let text = std::fs::read_to_string(result.cases[0].dir.join("case.nml")).unwrap();
+    let doc = colm_namelist::parse(&text).unwrap();
+    for (key, value) in [("SoilInit", "old-soil.nc"), ("CN_INIT", "old-cn.nc")] {
+        assert_eq!(
+            doc.get(&format!("DEF_USE_{key}")),
+            Some(&colm_namelist::Value::Bool(false))
+        );
+        assert_eq!(
+            doc.get(&format!("DEF_file_{key}")),
+            Some(&colm_namelist::Value::Str(value.into()))
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -662,4 +916,156 @@ time:
         Some(1995)
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn segmented_inline_spinup_is_rejected_before_rendering() {
+    let root = temp_dir("inline-segments");
+    let mut loaded = parse_config_str(&init_template(CaseKind::SinglePoint)).unwrap();
+    loaded.config.time.segment = crate::SegmentMode::Yearly;
+    let report = validate_config(&loaded, false);
+    assert!(report
+        .errors
+        .iter()
+        .any(|e| e.contains("time.segment: none")));
+    assert!(render_project(&loaded, Some(&root)).is_err());
+    assert!(!root.join("cases").exists());
+}
+
+#[test]
+fn segmented_shared_spinup_uses_full_days_and_midnight_handoff() {
+    let root = temp_dir("shared-seconds");
+    let mut loaded = parse_config_str(&init_template(CaseKind::SinglePoint)).unwrap();
+    loaded.config.execution.target = crate::ExecutionTarget::Slurm;
+    let time = &mut loaded.config.time;
+    time.segment = crate::SegmentMode::Yearly;
+    let sp = time.spinup.as_mut().unwrap();
+    sp.mode = crate::SpinupMode::SharedPrefix;
+    sp.start = Some("2008-07-01".into());
+    sp.end = Some("2008-12-31".into());
+    time.run.start = "2009-01-01".into();
+    time.run.end = "2010-01-01".into();
+    time.run.end_sec = Some(0);
+    let rendered = render_project(&loaded, Some(&root)).unwrap();
+    let prefix = std::fs::read_to_string(rendered.cases[0].dir.join("case.nml")).unwrap();
+    assert!(prefix.contains("%end_sec = 86400"));
+    assert!(!rendered.cases[1].dir.join("case_2010.nml").exists());
+    let submit = std::fs::read_to_string(rendered.submit_script.unwrap()).unwrap();
+    assert!(!submit.contains("_y2010"));
+    let seg = std::fs::read_to_string(root.join("scripts/run_segment.sbatch")).unwrap();
+    assert!(seg.contains("2008-183-00000"));
+    loaded.config.time.run.start_sec = Some(1800);
+    let direct_prefix = crate::render_case_nml(
+        &loaded.config,
+        &root,
+        "2008-07-01",
+        "2008-12-31",
+        false,
+        true,
+    )
+    .unwrap();
+    assert!(direct_prefix.contains("%start_sec = 0"));
+    assert!(direct_prefix.contains("%end_sec = 86400"));
+    assert!(!validate_config(&loaded, false).ok);
+    assert!(render_project(&loaded, Some(&root)).is_err());
+}
+
+#[test]
+fn segmented_seconds_and_scheduler_restart_checks() {
+    let root = temp_dir("segment-seconds");
+    let mut loaded = parse_config_str(&init_template(CaseKind::SinglePoint)).unwrap();
+    loaded.config.name = "demo".into();
+    loaded.config.execution.target = crate::ExecutionTarget::Slurm;
+    let time = &mut loaded.config.time;
+    time.segment = crate::SegmentMode::Yearly;
+    time.spinup = None;
+    time.run.start = "2008-07-01".into();
+    time.run.start_sec = Some(1800);
+    time.run.end = "2009-07-01".into();
+    time.run.end_sec = Some(7200);
+    render_project(&loaded, Some(&root)).unwrap();
+    let case = root.join("cases/demo");
+    let first = std::fs::read_to_string(case.join("case_2008.nml")).unwrap();
+    let last = std::fs::read_to_string(case.join("case_2009.nml")).unwrap();
+    assert!(first.contains("%start_sec = 1800") && first.contains("%end_sec = 86400"));
+    assert!(last.contains("%start_sec = 0") && last.contains("%end_sec = 7200"));
+
+    #[cfg(unix)]
+    {
+        let run = |year: &str| {
+            std::process::Command::new("bash")
+                .args(["-c", r#"srun() { echo launched; }; source "$0" "$1" "$2""#])
+                .arg(root.join("scripts/run_segment.sbatch"))
+                .arg(&case)
+                .arg(year)
+                .output()
+                .unwrap()
+        };
+        let restart = case.join("out/demo/restart");
+        let start = restart.join("2008-183-01800");
+        std::fs::create_dir_all(&start).unwrap();
+        let empty = run("2008");
+        assert!(!empty.status.success() && empty.stdout.is_empty());
+        std::fs::write(
+            start.join("demo_restart_2008-183-01800_lc2005_w180_s90.nc"),
+            "",
+        )
+        .unwrap();
+        assert!(!run("2008").status.success());
+        std::fs::write(
+            start.join("demo_restart_2008-183-01800_lc2005_w180_s90.nc"),
+            "x",
+        )
+        .unwrap();
+        let missing = run("2008");
+        assert!(
+            !missing.status.success()
+                && String::from_utf8_lossy(&missing.stdout).contains("launched")
+        );
+        std::fs::write(
+            restart.join("2009-001-00000/demo_restart_2009-001-00000_lc2005_w180_s90.nc"),
+            "x",
+        )
+        .unwrap();
+        let success = run("2008");
+        assert!(success.status.success(), "{:?}", success);
+        assert!(run("2009").status.success());
+        assert!(!restart.join("2010-001-00000").exists());
+    }
+}
+
+#[test]
+fn segmented_midnight_rollover_and_calendar_boundaries() {
+    use crate::validate::SimpleDate;
+    for (date, expected) in [
+        ("1900-02-28", (1900, 60, 0)),
+        ("2000-02-29", (2000, 61, 0)),
+        ("2008-12-31", (2009, 1, 0)),
+    ] {
+        assert_eq!(
+            SimpleDate::parse(date)
+                .unwrap()
+                .restart_time(86_400)
+                .unwrap(),
+            expected
+        );
+    }
+    let root = temp_dir("segment-rollover");
+    let mut loaded = parse_config_str(&init_template(CaseKind::SinglePoint)).unwrap();
+    let time = &mut loaded.config.time;
+    time.segment = crate::SegmentMode::Yearly;
+    time.spinup = None;
+    time.run.start = "2008-12-31".into();
+    time.run.start_sec = Some(86_400);
+    time.run.end = "2009-01-01".into();
+    time.run.end_sec = Some(1800);
+    let result = render_project(&loaded, Some(&root)).unwrap();
+    assert!(!result.cases[0].dir.join("case_2008.nml").exists());
+    let first = std::fs::read_to_string(result.cases[0].dir.join("case_2009.nml")).unwrap();
+    assert!(first.contains("%start_sec = 0") && first.contains("%end_sec = 1800"));
+    for seconds in [0, 86_401] {
+        loaded.config.time.run.end_sec = Some(seconds);
+        assert!(!validate_config(&loaded, false).ok);
+        assert!(render_project(&loaded, Some(&root)).is_err());
+    }
 }

@@ -220,16 +220,23 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
         })
     };
 
+    // A typed filename implicitly enables initialization. Keep disabled pairs in overrides.
+    let init_file = |flag: &str, file: &str, used: &mut Vec<String>| {
+        if !matches!(doc.get(flag), Some(NmlValue::Bool(true))) {
+            return None;
+        }
+        let path = get_str(file, used)?;
+        used.push(flag.to_ascii_lowercase());
+        Some(path)
+    };
     let bgc = get_bool("DEF_USE_BGC", &mut consumed).map(|enabled| BgcConfig {
         enabled,
         nitrif: get_bool("DEF_USE_NITRIF", &mut consumed),
         fert: get_bool("DEF_USE_FERT", &mut consumed),
         cn_soy_fix_n: get_bool("DEF_USE_CNSOYFIXN", &mut consumed),
-        cn_init: get_str("DEF_file_cn_init", &mut consumed),
+        cn_init: init_file("DEF_USE_CN_INIT", "DEF_file_cn_init", &mut consumed),
     });
-    consumed.push("def_use_cn_init".to_owned());
-    let soil_init = get_str("DEF_file_SoilInit", &mut consumed);
-    consumed.push("def_use_soilinit".to_owned());
+    let soil_init = init_file("DEF_USE_SoilInit", "DEF_file_SoilInit", &mut consumed);
 
     let riverlake =
         get_bool("DEF_USE_GridRiverLakeFlow", &mut consumed).map(|enabled| RiverLakeConfig {
@@ -271,6 +278,30 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
         None
     };
 
+    let hist_vars_out_default = get_bool("DEF_hist_vars_out_default", &mut consumed);
+    let mut hist_vars = Vec::new();
+    if hist_vars_out_default == Some(false)
+        && matches!(doc.get("DEF_HIST_vars_namelist"), Some(NmlValue::Str(s)) if s == "history.nml")
+    {
+        // Keep external or mixed on/off history files as namelist overrides.
+        let path = case_dir.join("history.nml");
+        if path.is_file() {
+            let history = colm_namelist::parse(&std::fs::read_to_string(path)?)?;
+            let keys = history.paths();
+            if !keys.is_empty()
+                && keys.iter().all(|key| {
+                    key.starts_with("DEF_hist_vars%")
+                        && matches!(history.get(key), Some(NmlValue::Bool(true)))
+                })
+            {
+                hist_vars = keys
+                    .iter()
+                    .map(|key| key["DEF_hist_vars%".len()..].to_owned())
+                    .collect();
+                consumed.push("def_hist_vars_namelist".to_owned());
+            }
+        }
+    }
     let output = OutputConfig {
         hist_freq: get_str("DEF_HIST_FREQ", &mut consumed).map(|s| s.to_ascii_lowercase()),
         hist_groupby: get_str("DEF_HIST_groupby", &mut consumed).map(|s| s.to_ascii_lowercase()),
@@ -278,29 +309,34 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
         restart_freq: get_str("DEF_WRST_FREQ", &mut consumed).map(|s| s.to_ascii_lowercase()),
         compress_level: get_i64("DEF_HIST_CompressLevel", &mut consumed).map(|v| v as u32),
         hist_write_back: get_bool("DEF_HIST_WriteBack", &mut consumed),
-        hist_vars_out_default: get_bool("DEF_hist_vars_out_default", &mut consumed),
+        hist_vars_out_default,
+        hist_vars,
     };
     consumed.push("def_rest_compresslevel".to_owned());
 
+    let meta: Option<JsonValue> = std::fs::read_to_string(case_dir.join(".colm-desktop.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
+    let staged = meta
+        .as_ref()
+        .and_then(|v| v.get("run_host"))
+        .and_then(JsonValue::as_str)
+        .is_some();
+    let local_forcing = case_dir.join("forcing.nml");
     let forcing_nml_path = get_str("DEF_forcing_namelist", &mut consumed)
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            let candidate = case_dir.join("forcing.nml");
-            candidate.is_file().then_some(candidate)
-        });
-    let mut forcing = forcing_nml_path
-        .as_deref()
-        .map(export_forcing)
-        .transpose()?;
-
-    if let (Some(sp), Some(fpath)) = (single_point.as_mut(), forcing_nml_path.as_deref()) {
-        if let Some(met) = extract_point_met_file(fpath) {
-            sp.met_file = Some(met);
-            forcing = None;
-        }
-    }
-
-    let land_cover = read_land_cover_from_desktop_meta(case_dir).unwrap_or(LandCoverKind::Igbp);
+        .map(|path| {
+            // Remote scripts refer to the deployed path. Export from the staged copy.
+            if staged && Path::new(&path).ends_with("forcing.nml") && local_forcing.is_file() {
+                local_forcing.clone()
+            } else {
+                case_dir.join(path)
+            }
+        })
+        .or_else(|| local_forcing.is_file().then_some(local_forcing));
+    let land_cover = meta
+        .as_ref()
+        .and_then(read_land_cover_from_desktop_meta)
+        .unwrap_or(LandCoverKind::Igbp);
 
     // Preserve any unmapped namelist keys losslessly.
     let mut namelist_overrides: BTreeMap<String, JsonValue> = BTreeMap::new();
@@ -335,7 +371,7 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
         }
     };
 
-    let cfg = ColmConfig {
+    let mut cfg = ColmConfig {
         api_version: API_VERSION.to_owned(),
         name,
         extends: None,
@@ -358,7 +394,7 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
             output,
             namelist_overrides,
         },
-        forcing,
+        forcing: None,
         time: TimeConfig {
             greenwich,
             timestep_s,
@@ -383,12 +419,13 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
         postprocess: None,
     };
 
-    serde_yaml_ng::to_string(&cfg).context("cannot serialize exported CoLM YAML")
+    if let Some(path) = forcing_nml_path {
+        export_forcing(&path, &mut cfg)?;
+    }
+    cfg.to_yaml().context("cannot serialize exported CoLM YAML")
 }
 
-fn read_land_cover_from_desktop_meta(case_dir: &Path) -> Option<LandCoverKind> {
-    let text = std::fs::read_to_string(case_dir.join(".colm-desktop.json")).ok()?;
-    let val: JsonValue = serde_json::from_str(&text).ok()?;
+fn read_land_cover_from_desktop_meta(val: &JsonValue) -> Option<LandCoverKind> {
     let mode = val.get("mode")?.as_str()?.trim().to_ascii_lowercase();
     if mode == "usgs" || mode.ends_with("-usgs") {
         Some(LandCoverKind::Usgs)
@@ -397,9 +434,7 @@ fn read_land_cover_from_desktop_meta(case_dir: &Path) -> Option<LandCoverKind> {
     }
 }
 
-fn extract_point_met_file(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let fdoc = colm_namelist::parse(&text).ok()?;
+fn extract_point_met_file(fdoc: &colm_namelist::Document) -> Option<String> {
     let dataset = match fdoc.get("DEF_forcing%dataset") {
         Some(NmlValue::Str(s)) => s.trim(),
         _ => return None,
@@ -435,80 +470,67 @@ fn extract_point_met_file(path: &Path) -> Option<String> {
     Some(joined)
 }
 
-fn export_forcing(path: &Path) -> Result<ForcingConfig> {
+fn export_forcing(path: &Path, cfg: &mut ColmConfig) -> Result<()> {
+    let fallback = ForcingConfig {
+        file: Some(path.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
     if !path.is_file() {
-        return Ok(ForcingConfig {
-            preset: None,
-            dir: None,
-            file: Some(path.to_string_lossy().to_string()),
-            custom: None,
-            regional: None,
-            overrides: BTreeMap::new(),
-        });
+        cfg.forcing = Some(fallback);
+        return Ok(());
     }
     let text = std::fs::read_to_string(path)?;
-    if let Ok(fdoc) = colm_namelist::parse(&text) {
-        let dataset = match fdoc.get("DEF_forcing%dataset") {
-            Some(NmlValue::Str(s)) => Some(s.as_str()),
-            _ => None,
+    let Ok(actual) = colm_namelist::parse(&text) else {
+        cfg.forcing = Some(fallback);
+        return Ok(());
+    };
+    if let (Some(sp), Some(met)) = (
+        cfg.case.single_point.as_mut(),
+        extract_point_met_file(&actual),
+    ) {
+        sp.met_file = Some(met);
+    } else if let (Some(NmlValue::Str(dataset)), Some(NmlValue::Str(dir))) = (
+        actual.get("DEF_forcing%dataset"),
+        actual.get("DEF_dir_forcing"),
+    ) {
+        if let Some((name, _)) = FORCING_TEMPLATES
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(dataset))
+        {
+            cfg.forcing = Some(ForcingConfig {
+                preset: Some((*name).to_owned()),
+                dir: Some(dir.clone()),
+                ..Default::default()
+            });
+        }
+    }
+    // Compare against the same defaults used for rendering, including POINT.
+    let Some(base) = crate::render::render_forcing_nml(cfg)? else {
+        cfg.forcing = Some(fallback);
+        return Ok(());
+    };
+    let defaults = colm_namelist::parse(&base)?;
+    for key in actual.paths() {
+        let Some(value) = actual.get(&key) else {
+            continue;
         };
-        let dir = match fdoc.get("DEF_dir_forcing") {
-            Some(NmlValue::Str(s)) => Some(s.as_str()),
-            _ => None,
-        };
-        let regional = match fdoc.get("DEF_forcing%regional") {
-            Some(NmlValue::Bool(b)) => Some(*b),
-            _ => None,
-        };
-        if let (Some(ds), Some(d)) = (dataset, dir) {
-            if let Some((preset_name, _)) = FORCING_TEMPLATES
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(ds))
-            {
-                let mut overrides = BTreeMap::new();
-                if let Ok(canon_text) =
-                    colm_case::forcing_templates::render_forcing_namelist(preset_name, d)
-                {
-                    if let Ok(canon_doc) = colm_namelist::parse(&canon_text) {
-                        for key in fdoc.paths() {
-                            let low = key.to_ascii_lowercase();
-                            if matches!(
-                                low.as_str(),
-                                "def_dir_forcing" | "def_forcing%dataset" | "def_forcing%regional"
-                            ) {
-                                continue;
-                            }
-                            if let Some(actual) = fdoc.get(&key) {
-                                let actual_json = nml_to_json(actual);
-                                let matches_canon = canon_doc
-                                    .get(&key)
-                                    .is_some_and(|cval| nml_to_json(cval) == actual_json);
-                                if !matches_canon {
-                                    overrides.insert(key, actual_json);
-                                }
-                            }
-                        }
-                    }
+        match (key.to_ascii_lowercase().as_str(), value) {
+            ("def_dir_forcing" | "def_forcing%dataset", _) => continue,
+            ("def_forcing%regional", NmlValue::Bool(flag)) => {
+                cfg.forcing.get_or_insert_default().regional = Some(*flag);
+            }
+            _ => {
+                let json = nml_to_json(value);
+                if !defaults.get(&key).is_some_and(|v| nml_to_json(v) == json) {
+                    cfg.forcing
+                        .get_or_insert_default()
+                        .overrides
+                        .insert(key, json);
                 }
-                return Ok(ForcingConfig {
-                    preset: Some((*preset_name).to_owned()),
-                    dir: Some(d.to_owned()),
-                    file: None,
-                    custom: None,
-                    regional,
-                    overrides,
-                });
             }
         }
     }
-    Ok(ForcingConfig {
-        preset: None,
-        dir: None,
-        file: Some(path.to_string_lossy().to_string()),
-        custom: None,
-        regional: None,
-        overrides: BTreeMap::new(),
-    })
+    Ok(())
 }
 
 fn nml_to_json(v: &NmlValue) -> JsonValue {

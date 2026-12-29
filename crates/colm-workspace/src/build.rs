@@ -250,9 +250,10 @@ pub fn build_engine(
     if outcome.ok {
         std::fs::create_dir_all(workspace.bin())?;
         for (_, binary) in ENGINE_BINARIES {
-            let from = target.join("release").join(binary);
+            let binary = crate::version::exe(binary);
+            let from = target.join("release").join(&binary);
             ensure!(from.is_file(), "built, but {} is missing", from.display());
-            let to = workspace.bin().join(binary);
+            let to = workspace.bin().join(&binary);
             let _ = std::fs::remove_file(&to);
             std::fs::copy(&from, &to)
                 .with_context(|| format!("cannot copy {} into bin/", binary))?;

@@ -205,7 +205,7 @@ pub fn run_case_with(
         case,
         &run_dir,
         engine,
-        &workspace.bin().join("colm-cli"),
+        &workspace.bin().join(crate::version::exe("colm-cli")),
         &kernel,
         engine,
         false,
@@ -269,7 +269,7 @@ pub fn parity_check(
     let commit = crate::build::pin_commit(workspace)?;
     crate::build::require_built_at(workspace, &commit, Some(preset))?;
     let kernel = workspace.kernels().join(preset);
-    let cli = workspace.bin().join("colm-cli");
+    let cli = workspace.bin().join(crate::version::exe("colm-cli"));
     let run_dir = new_run_dir(workspace)?;
     let every_step = options.first_records.is_some();
     let rust = run_copy(
@@ -428,7 +428,7 @@ pub fn regress(
         case,
         &run_dir,
         "candidate",
-        &workspace.bin().join("colm-cli"),
+        &workspace.bin().join(crate::version::exe("colm-cli")),
         &kernel,
         engine,
         false,

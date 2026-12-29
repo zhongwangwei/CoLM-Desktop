@@ -318,9 +318,12 @@ pub struct OutputConfig {
     pub hist_write_back: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hist_vars_out_default: Option<bool>,
+    /// Bare DEF_hist_vars members. A nonempty list switches the default off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hist_vars: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForcingConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]

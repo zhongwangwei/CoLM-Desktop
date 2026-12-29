@@ -20,5 +20,11 @@ pub use schema::*;
 pub use template::init_template;
 pub use validate::{validate_config, ValidationReport, ValidationSummary};
 
+impl ColmConfig {
+    pub fn to_yaml(&self) -> anyhow::Result<String> {
+        Ok(serde_yaml_ng::to_string(self)?)
+    }
+}
+
 #[cfg(test)]
 mod tests;

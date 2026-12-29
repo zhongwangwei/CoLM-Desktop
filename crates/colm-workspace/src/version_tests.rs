@@ -289,3 +289,26 @@ fn namelist_variables_added_or_removed_by_a_version_are_reported() {
     assert!(parts[1].contains("已认识") && parts[1].ends_with("DEF_USE_OZONESTRESS"));
     assert!(parts[2].contains("删掉") && parts[2].ends_with("DEF_Kmax_sun"));
 }
+
+#[test]
+fn parameter_check_includes_the_optional_material_module() {
+    let src = temp("material-parameters");
+    let main = src.join(NAMELIST_SOURCE);
+    let material = src.join(MATERIAL_NAMELIST_SOURCE);
+    std::fs::create_dir_all(main.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(material.parent().unwrap()).unwrap();
+    std::fs::write(main, "NAMELIST /nl_colm/ DEF_simulation_time").unwrap();
+    let keys = [
+        "DEF_simulation_time%start_year".into(),
+        "DEF_ISO_ICE_SUPERSAT_SLOPE".into(),
+    ];
+    assert_eq!(missing_namelist_keys(&src, &keys).unwrap(), keys[1..]);
+    std::fs::write(material, "NAMELIST /nl_colm/ DEF_iso_ice_supersat_slope").unwrap();
+    assert!(parameter_check(&src, &keys).unwrap().ok);
+    assert!(
+        parameter_check(&src, &["DEF_iso_ice_supersat".into()])
+            .unwrap()
+            .blocking
+    );
+    std::fs::remove_dir_all(src).unwrap();
+}

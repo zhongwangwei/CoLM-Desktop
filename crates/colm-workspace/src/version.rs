@@ -82,12 +82,8 @@ fn manifest_preset(kernel: &Path) -> Option<String> {
     value["preset"].as_str().map(str::to_owned)
 }
 
-fn exe(name: &str) -> String {
-    if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    }
+pub(crate) fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
 /// 检查工作区 `name` 能不能用 `engine`（rust/fortran）与 `preprocessors`（rust/fortran）跑，`official_kernel` 是
@@ -359,6 +355,7 @@ pub fn parameter_check(src: &Path, keys: &[String]) -> Result<Item> {
     })
 }
 
+const MATERIAL_NAMELIST_SOURCE: &str = "vendor/CoLM202X/main/MATERIAL/MOD_MT_Namelist.F90";
 const NAMELIST_SOURCE: &str = "vendor/CoLM202X/share/MOD_Namelist.F90";
 
 /// 这份代码的 namelist 相对官方基线新增、删掉了哪些变量。不拦冻结：新增的变量照样按代码里的默认值生效；
@@ -442,15 +439,23 @@ fn namelist_item(workspace: &Workspace) -> Result<Item> {
     })
 }
 
-/// 草稿里改了值的 `DEF_…` 变量在这份代码的 `MOD_Namelist.F90` 里找不到的那些（`DEF_a%b` 按 `DEF_a` 查）。
+/// 草稿里改了值的 `DEF_…` 变量在主模块及材料模块的 namelist 里都找不到的那些（`DEF_a%b` 按 `DEF_a` 查）。
 fn missing_namelist_keys(src: &Path, keys: &[String]) -> Result<Vec<String>> {
-    let file = src.join("vendor/CoLM202X/share/MOD_Namelist.F90");
-    let text = match std::fs::read_to_string(&file) {
-        Ok(text) => text.to_ascii_lowercase(),
+    let mut text = match std::fs::read_to_string(src.join(NAMELIST_SOURCE)) {
+        Ok(text) => text,
         // 没有这个文件（不是 CoLM 源码树）就无从核对，不拦。
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
+    match std::fs::read_to_string(src.join(MATERIAL_NAMELIST_SOURCE)) {
+        Ok(material) => {
+            text.push('\n');
+            text.push_str(&material);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    text.make_ascii_lowercase();
     let mut missing = Vec::new();
     for key in keys {
         let name = key.split('%').next().unwrap_or(key).to_ascii_lowercase();

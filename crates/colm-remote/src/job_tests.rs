@@ -665,6 +665,29 @@ fn slurm_cancel_acceptance_does_not_forge_a_terminal_state() {
 
 #[cfg(unix)]
 #[test]
+fn slurm_keeps_submission_diagnostics_separate_from_the_job_id() {
+    let sb = Sandbox::new("slurm-warning");
+    sb.stub(
+        "sbatch",
+        "echo 'sbatch: warning: account adjusted' >&2; echo '4242;cluster1'",
+    );
+    let (out, err, ok) = sb.run(&submit_script(&sb.work(), "warn", "true", &slurm_spec()).unwrap());
+    assert!(ok, "{err}");
+    assert_eq!(out.trim(), "4242");
+    assert!(err.contains("account adjusted"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(sb.job_dir("warn").join("sched_id")).unwrap(),
+        "4242\n"
+    );
+
+    sb.stub("sbatch", "echo 4242 >&2");
+    let (_, err, ok) = sb.run(&submit_script(&sb.work(), "empty", "true", &slurm_spec()).unwrap());
+    assert!(!ok && err.contains("sbatch gave no job id"), "{err}");
+    assert!(!sb.job_dir("empty").join("sched_id").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_submission_is_reported_not_swallowed() {
     let sb = Sandbox::new("slurm-fail");
     sb.stub(

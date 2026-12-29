@@ -36,24 +36,24 @@ pub fn init_template(kind: CaseKind) -> String {
   # 对应 namelist: SITE_fsitedata, SITE_lon_location, SITE_lat_location, SITE_landtype
   # ----------------------------------------------------------------------------
   single_point:
-    site_file: examples/Sitedata/AT-Neu_2002-2012_FLUXNET2015_Sitedata.nc
+    site_file: examples/Sitedata/AT-Neu_2010-2012_FLUXNET-CH4_site.nc
     # 若没有现成 site_file，可改为只给经纬度（由 site-new 从 rawdata 抽取）：
     # lon: 11.3175
     # lat: 47.1167
     # landtype: 10                      # 可选；不写则从站点文件/rawdata 自动读取
-    met_file: examples/Forcing/AT-Neu_2002-2012_FLUXNET2015_Met.nc  # 可选"#
+    met_file: examples/Forcing/AT-Neu_2010-2012_FLUXNET-CH4_Met.nc  # 可选"#
     } else {
         r#"  # ----------------------------------------------------------------------------
   # [范例 B] kind: single_point —— 单点站点模拟
   # 对应 namelist: SITE_fsitedata, SITE_lon_location, SITE_lat_location, SITE_landtype
   # ----------------------------------------------------------------------------
   # single_point:
-  #   site_file: examples/Sitedata/AT-Neu_2002-2012_FLUXNET2015_Sitedata.nc
+  #   site_file: examples/Sitedata/AT-Neu_2010-2012_FLUXNET-CH4_site.nc
   #   # 若没有现成 site_file，可改为只给经纬度（由 site-new 从 rawdata 抽取）：
   #   # lon: 11.3175
   #   # lat: 47.1167
   #   # landtype: 10                    # 可选；不写则从站点文件/rawdata 自动读取
-  #   # met_file: examples/Forcing/AT-Neu_2002-2012_FLUXNET2015_Met.nc  # 可选"#
+  #   # met_file: examples/Forcing/AT-Neu_2010-2012_FLUXNET-CH4_Met.nc  # 可选"#
     };
 
     let unstructured_block = if kind == CaseKind::Unstructured {
@@ -123,17 +123,21 @@ pub fn init_template(kind: CaseKind) -> String {
   # overrides:
   #   DEF_forcing%startyr: 1979"#
     } else {
-        r#"# 单点算例强迫场通常已在 case.single_point.met_file 中指定；也可引用 forcing.nml：
-# forcing:
-#   file: /path/to/forcing.nml"#
+        r#"# AT-Neu 的观测高度来自 examples/Forcingnml/AT-Neu.nml，换站时请同步修改。
+forcing:
+  overrides:
+    DEF_forcing%HEIGHT_V: 3.0
+    DEF_forcing%HEIGHT_T: 3.0
+    DEF_forcing%HEIGHT_Q: 3.0
+  # file: /path/to/forcing.nml"#
     };
 
     let spinup_block = if kind.is_spatial() {
         r#"  spinup:
     # 可选模式：
     #   - off           : 不做预热
-    #   - inline        : CoLM 原生预热（在模拟窗口开头重复若干遍）
-    #   - shared_prefix : 先跑一段共同无扰动前序，再自动分叉到 experiments（推荐做对照实验）
+    #   - inline        : 循环模拟开头的若干年，须将下方 segment 设为 none
+    #   - shared_prefix : 预热至 12 月 31 日结束，正式模拟从次年 1 月 1 日零点开始
     mode: off
     # [范例 shared_prefix]
     # mode: shared_prefix
@@ -148,11 +152,14 @@ pub fn init_template(kind: CaseKind) -> String {
     mode: inline
     years: 1
     repeat: 1
-    # 也可改为 mode: off 或 mode: shared_prefix (配 start / end)"#
+    # inline 需要 segment: none。也可改为 off 或 shared_prefix。
+    # shared_prefix 需填 start 和 end，预热至 12 月 31 日结束，正式模拟从次年 1 月 1 日零点开始。"#
     };
 
     let subgrid = if kind.is_spatial() { "pft" } else { "lct" };
     let segment = if kind.is_spatial() { "yearly" } else { "none" };
+    let data_prefix = if kind.is_spatial() { "" } else { "# " };
+    let run_year = if kind.is_spatial() { 2016 } else { 2011 };
     let target = if kind.is_spatial() { "slurm" } else { "local" };
 
     format!(
@@ -175,8 +182,8 @@ name: my_colm_case
 # 1. 公共路径与基础数据目录
 paths:
   root: ./colm_run
-  rawdata: /shr03/CoLMrawdata
-  runtime: /shr03/CoLMruntime
+  {data_prefix}rawdata: /shr03/CoLMrawdata
+  {data_prefix}runtime: /shr03/CoLMruntime
 
 # 2. 算例类型、网格几何与物理方案
 case:
@@ -245,8 +252,8 @@ time:
   timestep_s: 1800
 {spinup_block}
   run:
-    start: 2016-01-01
-    end: 2016-12-31
+    start: {run_year}-01-01
+    end: {run_year}-12-31
     # start_sec: 0
     # end_sec: 86400
   segment: {segment}                       # none | yearly（大算例建议 yearly 自动串联）
@@ -305,7 +312,7 @@ execution:
 
 # 9. 可选：观测评估（对应 colm-cli metrics）
 # evaluation:
-#   obs: examples/Observation/AT-Neu_2002-2012_FLUXNET2015_Flux.nc
+#   obs: examples/Observation/AT-Neu_2010-2012_FLUXNET-CH4_Flux.nc
 #   corrected: true
 #   vars: [Rnet, Qle, Qh, NEE]
 

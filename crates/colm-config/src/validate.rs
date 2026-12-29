@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::merge::LoadedConfig;
 use crate::render::render_cdr_toml;
-use crate::schema::{CaseKind, ColmConfig, DomainBounds, SpinupMode, API_VERSION};
+use crate::schema::{CaseKind, ColmConfig, DomainBounds, SegmentMode, SpinupMode, API_VERSION};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ValidationSummary {
@@ -64,6 +64,25 @@ impl SimpleDate {
         Ok(Self { year, month, day })
     }
 
+    // mkinidata labels 86400 as midnight of the following day.
+    pub(crate) fn restart_time(self, seconds: u32) -> Result<(i32, u32, u32)> {
+        if seconds > 86_400 {
+            bail!("seconds must be in 0..=86400");
+        }
+        let day = self.day
+            + (1..self.month)
+                .map(|m| days_in_month(self.year, m))
+                .sum::<u32>();
+        if seconds == 86_400 && (self.month, self.day) == (12, 31) {
+            let year = self
+                .year
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("year overflow"))?;
+            return Ok((year, 1, 0));
+        }
+        Ok((self.year, day + seconds / 86_400, seconds % 86_400))
+    }
+
     pub fn as_tuple(self) -> (i32, u32, u32) {
         (self.year, self.month, self.day)
     }
@@ -90,7 +109,7 @@ pub fn validate_config(loaded: &LoadedConfig, check_paths: bool) -> ValidationRe
     let mut warnings = Vec::new();
     let cfg = &loaded.config;
 
-    validate_single(cfg, &mut errors, &mut warnings);
+    validate_single(cfg, &mut errors);
 
     let do_path_check = check_paths && cfg.execution.host.is_none();
     if check_paths && cfg.execution.host.is_some() {
@@ -114,13 +133,9 @@ pub fn validate_config(loaded: &LoadedConfig, check_paths: bool) -> ValidationRe
         match loaded.materialize_overrides(&exp.overrides) {
             Ok((_raw, exp_cfg)) => {
                 let mut exp_errors = Vec::new();
-                let mut exp_warnings = Vec::new();
-                validate_single(&exp_cfg, &mut exp_errors, &mut exp_warnings);
+                validate_single(&exp_cfg, &mut exp_errors);
                 for e in exp_errors {
                     errors.push(format!("experiment {:?}: {e}", exp.id));
-                }
-                for w in exp_warnings {
-                    warnings.push(format!("experiment {:?}: {w}", exp.id));
                 }
             }
             Err(err) => {
@@ -152,7 +167,91 @@ pub fn validate_config(loaded: &LoadedConfig, check_paths: bool) -> ValidationRe
     }
 }
 
-fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
+pub(crate) fn validate_time(cfg: &ColmConfig) -> Result<()> {
+    use anyhow::Context;
+    let run = &cfg.time.run;
+    let start = SimpleDate::parse(&run.start).context("time.run.start")?;
+    let end = SimpleDate::parse(&run.end).context("time.run.end")?;
+    let first = start
+        .restart_time(run.start_sec.unwrap_or(0))
+        .context("time.run.start_sec")?;
+    let last = end
+        .restart_time(run.end_sec.unwrap_or(86_400))
+        .context("time.run.end_sec")?;
+    if first >= last {
+        bail!("time.run.start must be strictly before time.run.end (including seconds)");
+    }
+    let Some(sp) = &cfg.time.spinup else {
+        return Ok(());
+    };
+    match sp.mode {
+        SpinupMode::Off => {}
+        SpinupMode::Inline => {
+            if cfg.time.segment == SegmentMode::Yearly {
+                bail!("time.spinup.mode: inline cannot be repeated across yearly segments. Use time.segment: none to preserve inline spinup, or configure a separate shared_prefix period");
+            }
+            if sp.years.unwrap_or(0) == 0 || sp.repeat.unwrap_or(0) == 0 {
+                bail!("time.spinup.mode=inline requires positive years and repeat");
+            }
+        }
+        SpinupMode::SharedPrefix => {
+            let ss = SimpleDate::parse(
+                sp.start
+                    .as_deref()
+                    .context("time.spinup.start is required for shared_prefix mode")?,
+            )
+            .context("time.spinup.start")?;
+            let se = SimpleDate::parse(
+                sp.end
+                    .as_deref()
+                    .context("time.spinup.end is required for shared_prefix mode")?,
+            )
+            .context("time.spinup.end")?;
+            if ss.as_tuple() > se.as_tuple() {
+                bail!("time.spinup.start must not be after time.spinup.end");
+            }
+            // Both local and scheduled branches copy the YYYY-001-00000 restart.
+            if se.restart_time(86_400)? != first || first != (start.year, 1, 0) {
+                bail!("shared_prefix requires time.spinup.end on December 31 and time.run.start on the following January 1 with time.run.start_sec: 0");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_history_vars(cfg: &ColmConfig) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for name in &cfg.case.output.hist_vars {
+        let key = format!("DEF_hist_vars%{name}");
+        if !colm_case::parameters::find(&key).is_some_and(|p| p.raw_key.eq_ignore_ascii_case(&key))
+        {
+            bail!("case.output.hist_vars: unknown history switch {name:?}");
+        }
+        if !seen.insert(name.to_ascii_lowercase()) {
+            bail!("case.output.hist_vars: duplicate history switch {name:?}");
+        }
+    }
+    if !seen.is_empty() {
+        for key in cfg
+            .case
+            .namelist_overrides
+            .keys()
+            .chain(cfg.modules.tuning.keys())
+        {
+            if key.eq_ignore_ascii_case("DEF_HIST_vars_namelist")
+                || key.eq_ignore_ascii_case("DEF_HIST_vars_out_default")
+            {
+                bail!("case.output.hist_vars conflicts with override {key}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>) {
+    if let Err(err) = validate_history_vars(cfg) {
+        errors.push(err.to_string());
+    }
     if cfg.api_version != API_VERSION {
         errors.push(format!(
             "unsupported api_version {:?}; expected {:?}",
@@ -452,93 +551,8 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
             errors.push(format!("time.timestep_s must be positive, got {dt}"));
         }
     }
-    let run_start = match SimpleDate::parse(&cfg.time.run.start) {
-        Ok(d) => Some(d),
-        Err(e) => {
-            errors.push(format!("time.run.start: {e}"));
-            None
-        }
-    };
-    let run_end = match SimpleDate::parse(&cfg.time.run.end) {
-        Ok(d) => Some(d),
-        Err(e) => {
-            errors.push(format!("time.run.end: {e}"));
-            None
-        }
-    };
-    if let (Some(s), Some(e)) = (run_start, run_end) {
-        if s.as_tuple() > e.as_tuple() {
-            errors.push(format!(
-                "time.run.start ({}) must not be after time.run.end ({})",
-                cfg.time.run.start, cfg.time.run.end
-            ));
-        }
-    }
-    if let Some(sp) = &cfg.time.spinup {
-        match sp.mode {
-            SpinupMode::Off => {}
-            SpinupMode::Inline => {
-                let y = sp.years.unwrap_or(0);
-                let r = sp.repeat.unwrap_or(0);
-                if y == 0 || r == 0 {
-                    errors.push(
-                        "time.spinup.mode=inline requires positive years and repeat".to_owned(),
-                    );
-                }
-            }
-            SpinupMode::SharedPrefix => {
-                let sp_start = sp
-                    .start
-                    .as_deref()
-                    .ok_or_else(|| {
-                        "time.spinup.start is required for shared_prefix mode".to_owned()
-                    })
-                    .and_then(|s| {
-                        SimpleDate::parse(s).map_err(|e| format!("time.spinup.start: {e}"))
-                    });
-                let sp_end = sp
-                    .end
-                    .as_deref()
-                    .ok_or_else(|| "time.spinup.end is required for shared_prefix mode".to_owned())
-                    .and_then(|s| {
-                        SimpleDate::parse(s).map_err(|e| format!("time.spinup.end: {e}"))
-                    });
-                match (sp_start, sp_end) {
-                    (Ok(ss), Ok(se)) => {
-                        if ss.as_tuple() > se.as_tuple() {
-                            errors.push(
-                                "time.spinup.start must not be after time.spinup.end".to_owned(),
-                            );
-                        }
-                        if let Some(rs) = run_start {
-                            if se.as_tuple() >= rs.as_tuple() {
-                                errors.push(
-                                    "time.spinup.end must be strictly before time.run.start"
-                                        .to_owned(),
-                                );
-                            } else if se.month == 12
-                                && se.day == 31
-                                && (rs.year != se.year + 1 || rs.month != 1 || rs.day != 1)
-                            {
-                                warnings.push(format!(
-                                    "time.spinup.end ({}) and time.run.start ({}) are not contiguous",
-                                    sp.end.as_deref().unwrap_or_default(),
-                                    cfg.time.run.start
-                                ));
-                            }
-                        }
-                    }
-                    (ss, se) => {
-                        if let Err(e) = ss {
-                            errors.push(e);
-                        }
-                        if let Err(e) = se {
-                            errors.push(e);
-                        }
-                    }
-                }
-            }
-        }
+    if let Err(err) = validate_time(cfg) {
+        errors.push(format!("{err:#}"));
     }
 
     // CDR module validation.
