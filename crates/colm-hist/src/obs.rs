@@ -11,7 +11,10 @@
 //! 未订正版算的，用订正版复现不出来。但订正版能问答一个别的问题，见
 //! [`corrected`]。
 
-use anyhow::{Context, Result};
+#[cfg(feature = "io")]
+use anyhow::Context;
+use anyhow::Result;
+#[cfg(feature = "io")]
 use std::path::Path;
 
 /// 模型侧如何得到一个可与观测比较的序列。
@@ -294,6 +297,30 @@ pub const EVALUATION_VARIABLES: [EvaluationVariable; 11] = [
     },
 ];
 
+pub fn validate_pair_vars(pair_vars: &[String]) -> Result<()> {
+    let unknown = pair_vars
+        .iter()
+        .filter(|wanted| {
+            !EVALUATION_VARIABLES
+                .iter()
+                .any(|variable| variable.observation.eq_ignore_ascii_case(wanted))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if !unknown.is_empty() {
+        let known = EVALUATION_VARIABLES
+            .iter()
+            .map(|variable| variable.observation)
+            .collect::<Vec<_>>()
+            .join(", ");
+        anyhow::bail!(
+            "unknown --pairs-var value(s): {}; choose from {known}",
+            unknown.join(", ")
+        );
+    }
+    Ok(())
+}
+
 /// 这个观测量的能量闭合订正版本叫什么，没有就是 `None`。
 ///
 /// 涡度相关的湍流通量普遍**关不上能量收支**：实测 AT-Neu 的
@@ -369,6 +396,7 @@ pub fn derive_urban_rnet(
     Ok((values, qc))
 }
 
+#[cfg(feature = "io")]
 pub fn read_1d(path: &Path, name: &str) -> Result<Vec<f64>> {
     let f = netcdf::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let v = f
@@ -381,6 +409,7 @@ pub fn read_1d(path: &Path, name: &str) -> Result<Vec<f64>> {
 ///
 /// 观测文件的时间原点写在这里（实测 `"seconds since 2008-01-01 00:00:00"`），
 /// 而模型 history 的原点固定是 1900 —— 两边换算到同一原点才谈得上配对。
+#[cfg(feature = "io")]
 pub fn time_units(path: &Path) -> Result<String> {
     let f = netcdf::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let v = f

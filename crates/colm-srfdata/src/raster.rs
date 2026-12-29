@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 
 use crate::grid::{Grid, COLM_500M};
 
@@ -73,6 +73,21 @@ fn read_pixel_at(
     ilat: usize,
     leading: &[usize],
 ) -> Result<f64> {
+    pixel_value(file, var, ilon, ilat, leading)?.with_context(|| {
+        format!(
+            "{var} is missing (_FillValue or NaN) at pixel ({ilon},{ilat}) of {}",
+            file.display()
+        )
+    })
+}
+
+fn pixel_value(
+    file: &Path,
+    var: &str,
+    ilon: usize,
+    ilat: usize,
+    leading: &[usize],
+) -> Result<Option<f64>> {
     if ilon == 0 || ilat == 0 || leading.contains(&0) {
         bail!("NetCDF point indices are 1-based; got ({ilon},{ilat},{leading:?})");
     }
@@ -95,16 +110,15 @@ fn read_pixel_at(
         .first()
         .copied()
         .with_context(|| format!("{var} returned no value at ({ilon},{ilat})"))?;
-    if let Some(fill) = fill_value(&v) {
-        if x == fill {
-            bail!(
-                "{var} is _FillValue ({fill}) at pixel ({ilon},{ilat}) of {}; \
-                 this site has no data here",
-                file.display()
-            );
-        }
+    if x.is_nan() || fill_value(&v) == Some(x) {
+        return Ok(None);
     }
-    Ok(x)
+    ensure!(
+        x.is_finite(),
+        "{var} is non-finite at pixel ({ilon},{ilat}) of {}",
+        file.display()
+    );
+    Ok(Some(x))
 }
 
 /// 站点落在哪个 5x5 瓦片文件上。
@@ -199,7 +213,21 @@ fn fill_value(v: &netcdf::Variable) -> Option<f64> {
 
 /// 同上，按 i32 读出（`soil_brightness` 与 `soiltexture` 是整型）。
 pub fn point_i32(file: &Path, var: &str, lon: f64, lat: f64) -> Result<i32> {
-    pixel_to_i32(point_f64(file, var, lon, lat)?, var)
+    point_optional_i32(file, var, lon, lat)?.with_context(|| {
+        format!(
+            "{var} is missing (_FillValue or NaN) for i32 pixel in {}",
+            file.display()
+        )
+    })
+}
+
+/// A missing cell is distinct from a malformed variable or an unreadable dataset.
+pub fn point_optional_i32(file: &Path, var: &str, lon: f64, lat: f64) -> Result<Option<i32>> {
+    validate_lon_lat(lon, lat)?;
+    let (ilon, ilat) = COLM_500M.index_of(lon, lat);
+    pixel_value(file, var, ilon, ilat, &[])?
+        .map(|value| pixel_to_i32(value, var))
+        .transpose()
 }
 
 fn validate_lon_lat(lon: f64, lat: f64) -> Result<()> {
@@ -253,6 +281,18 @@ mod raster_tests {
         assert!(err.to_string().contains("longitude"), "{err:#}");
         let err = tile_5x5_path(Path::new("."), "URBTYP", 0.0, f64::INFINITY).unwrap_err();
         assert!(err.to_string().contains("latitude"), "{err:#}");
+    }
+
+    #[test]
+    fn nan_pixels_are_missing() {
+        let path = tmp_nc("nan-fill", f64::NAN);
+        assert!(read_pixel(&path, "pixel", 1, 1, None).is_err());
+        assert_eq!(
+            point_optional_i32(&path, "pixel", -180., 90.).unwrap(),
+            None
+        );
+        assert!(point_optional_i32(&path, "absent", -180., 90.).is_err());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

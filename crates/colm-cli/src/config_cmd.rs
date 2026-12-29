@@ -4,14 +4,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{bail, ensure, Context, Result};
+use colm_config::render::{prepare_point_inputs, render_project_with_workspace, PointInputs};
 use colm_config::{
-    export_case, init_template, load_config, render_project, validate_config, CaseKind,
+    export_case, init_template, load_config, validate_config, CaseKind, LoadedConfig, RenderResult,
 };
+
+use colm_remote::ssh::quote as shell_single_quote;
 
 use crate::Opts;
 
 pub fn cmd_config(subcmd: &str, opts: &Opts, pos_offset: usize) -> Result<()> {
     match subcmd {
+        "point-inputs" => {
+            let inputs =
+                inspect_point_inputs(opts.get("--site").as_deref(), opts.get("--met").as_deref())
+                    .map_err(anyhow::Error::msg)?;
+            println!("{}", serde_json::to_string(&inputs)?);
+            Ok(())
+        }
         "init" => cmd_init(opts),
         "validate" => cmd_validate(opts, pos_offset),
         "render" => cmd_render(opts, pos_offset),
@@ -21,6 +31,28 @@ pub fn cmd_config(subcmd: &str, opts: &Opts, pos_offset: usize) -> Result<()> {
             "unknown config subcommand {other:?}; expected init, validate, render, run, or export"
         ),
     }
+}
+
+// Shared by config validate/render/run and the desktop's NetCDF-free window process.
+fn inspect_point_inputs(site: Option<&str>, met: Option<&str>) -> Result<PointInputs, String> {
+    let coordinates = site
+        .map(|file| colm_srfdata::site::location(Path::new(file)).map(|p| (p.lon, p.lat)))
+        .transpose()
+        .map_err(|err| format!("{err:#}"))?;
+    let variables = met
+        .map(|file| {
+            let dataset = netcdf::open(file).with_context(|| format!("cannot open {file}"))?;
+            let names = dataset.variables().map(|v| v.name()).collect::<Vec<_>>();
+            let (slots, missing) = colm_forcing::resolve(&names);
+            ensure!(missing.is_empty(), "{file}: {}", missing.join("; "));
+            Ok::<_, anyhow::Error>(slots.names().map(str::to_owned))
+        })
+        .transpose()
+        .map_err(|err| format!("{err:#}"))?;
+    Ok(PointInputs {
+        coordinates,
+        variables,
+    })
 }
 
 fn require_pos(opts: &Opts, idx: usize, label: &str) -> Result<PathBuf> {
@@ -34,10 +66,6 @@ fn require_pos(opts: &Opts, idx: usize, label: &str) -> Result<PathBuf> {
 fn flag_is_true(opts: &Opts, name: &str) -> bool {
     opts.get(name)
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-}
-
-fn shell_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
@@ -140,24 +168,10 @@ fn run_local_case_cmd(
         .arg(case_dir)
         .arg("--kernel")
         .arg(kernel)
-        .arg("--engine")
-        .arg(cfg.execution.engine.as_str())
-        .arg("--preprocessors")
-        .arg(cfg.execution.preprocessors.as_str())
-        .arg("--stream")
-        .arg("1");
-    if let Some(mv) = cfg
-        .execution
-        .model_version
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("official"))
-    {
-        cmd.arg("--model-version").arg(mv);
-        if let Some(ws_root) = opts.get("--workspace-root") {
-            cmd.arg("--workspace-root").arg(ws_root);
-        }
-    }
+        .args(
+            cfg.execution
+                .run_args(opts.get("--workspace-root").as_deref()),
+        );
     select_local_stage(&mut cmd, case_dir, branched, segment);
     let status = cmd
         .status()
@@ -193,9 +207,15 @@ fn cmd_init(opts: &Opts) -> Result<()> {
 
 fn cmd_validate(opts: &Opts, pos_offset: usize) -> Result<()> {
     let yaml_path = require_pos(opts, pos_offset, "<colm.yaml>")?;
-    let loaded = load_config(&yaml_path)?;
+    let mut loaded = load_config(&yaml_path)?;
     let check_paths = !flag_is_true(opts, "--no-path-check");
-    let report = validate_config(&loaded, check_paths);
+    let mut report = validate_config(&loaded, check_paths);
+    if report.ok && check_paths {
+        if let Err(err) = prepare_point_inputs(&mut loaded, inspect_point_inputs) {
+            report.errors.push(format!("{err:#}"));
+            report.ok = false;
+        }
+    }
     if flag_is_true(opts, "--json") {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -232,9 +252,22 @@ fn cmd_validate(opts: &Opts, pos_offset: usize) -> Result<()> {
     Ok(())
 }
 
+fn render_for_cli(loaded: &mut LoadedConfig, opts: &Opts) -> Result<RenderResult> {
+    prepare_point_inputs(loaded, inspect_point_inputs)?;
+    if let Some(kernel) = opts.get("--kernel") {
+        loaded.config.execution.kernel_dir = Some(kernel);
+    }
+    let out = opts.get("--out").map(PathBuf::from);
+    render_project_with_workspace(
+        loaded,
+        out.as_deref(),
+        opts.get("--workspace-root").as_deref(),
+    )
+}
+
 fn cmd_render(opts: &Opts, pos_offset: usize) -> Result<()> {
     let yaml_path = require_pos(opts, pos_offset, "<colm.yaml>")?;
-    let loaded = load_config(&yaml_path)?;
+    let mut loaded = load_config(&yaml_path)?;
     let report = validate_config(&loaded, false);
     if !report.ok {
         for e in &report.errors {
@@ -245,8 +278,7 @@ fn cmd_render(opts: &Opts, pos_offset: usize) -> Result<()> {
             report.errors.len()
         );
     }
-    let out_override = opts.get("--out").map(PathBuf::from);
-    let rendered = render_project(&loaded, out_override.as_deref())?;
+    let rendered = render_for_cli(&mut loaded, opts)?;
     if flag_is_true(opts, "--json") {
         println!("{}", serde_json::to_string_pretty(&rendered)?);
     } else {
@@ -271,7 +303,7 @@ fn cmd_render(opts: &Opts, pos_offset: usize) -> Result<()> {
 
 fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
     let yaml_path = require_pos(opts, pos_offset, "<colm.yaml>")?;
-    let loaded = load_config(&yaml_path)?;
+    let mut loaded = load_config(&yaml_path)?;
     let check_paths = !flag_is_true(opts, "--no-path-check");
     let dry_run = flag_is_true(opts, "--dry-run");
     let report = validate_config(&loaded, check_paths && !dry_run);
@@ -285,8 +317,7 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
         );
     }
 
-    let out_override = opts.get("--out").map(PathBuf::from);
-    let rendered = render_project(&loaded, out_override.as_deref())?;
+    let rendered = render_for_cli(&mut loaded, opts)?;
     let cfg = &loaded.config;
 
     if dry_run {
@@ -314,42 +345,45 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
 
     if let Some(host) = &cfg.execution.host {
         if rendered.submit_script.is_some() {
-            let quoted_root = shell_single_quote(&cfg.paths.root);
             let submit_path = format!("{}/scripts/submit_all.sh", cfg.paths.root);
             let quoted_submit = shell_single_quote(&submit_path);
-            let local_src = format!("{}/", rendered.root.display());
-            let remote_dst = format!("{host}:{}/", cfg.paths.root);
+            let unpack = colm_remote::ssh::unpack_command(&cfg.paths.root);
             println!("rendered remote scripts under {}", rendered.root.display());
             println!("next steps for remote host {host}:");
             println!(
-                "  rsync -avz {} {}",
-                shell_single_quote(&local_src),
-                shell_single_quote(&remote_dst)
+                "  (set -o pipefail; COPYFILE_DISABLE=1 tar -czf - -C {} . | ssh -- {} {}) &&",
+                shell_single_quote(&rendered.root.to_string_lossy()),
+                shell_single_quote(host),
+                shell_single_quote(&unpack)
             );
-            println!("  ssh {host} \"bash {quoted_submit}\"");
+            let submit = format!("bash -- {quoted_submit}");
+            println!(
+                "  ssh -- {} {}",
+                shell_single_quote(host),
+                shell_single_quote(&submit)
+            );
             if flag_is_true(opts, "--submit-remote") {
-                let mkdir_status = Command::new("ssh")
-                    .arg(host)
-                    .arg(format!("mkdir -p {quoted_root}"))
-                    .status()
-                    .with_context(|| format!("failed to invoke ssh {host} mkdir"))?;
-                ensure!(
-                    mkdir_status.success(),
-                    "remote mkdir failed with {mkdir_status}"
-                );
-                let rsync_status = Command::new("rsync")
-                    .arg("-avz")
-                    .arg(&local_src)
-                    .arg(&remote_dst)
-                    .status()
-                    .with_context(|| format!("failed to rsync project to {host}"))?;
-                ensure!(
-                    rsync_status.success(),
-                    "rsync to {host} exited with {rsync_status}"
-                );
+                // Keep interactive system SSH for config run. Check both ends before submitting.
+                let mut tar = Command::new("tar")
+                    .env("COPYFILE_DISABLE", "1")
+                    .args(["-czf", "-", "-C"])
+                    .arg(&rendered.root)
+                    .arg(".")
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .context("failed to start tar")?;
+                let upload = Command::new("ssh")
+                    .args(["--", host, &unpack])
+                    .stdin(tar.stdout.take().context("no tar output")?)
+                    .status();
+                let packed = tar.wait()?;
+                let upload =
+                    upload.with_context(|| format!("failed to upload project to {host}"))?;
+                ensure!(upload.success(), "upload to {host} exited with {upload}");
+                ensure!(packed.success(), "packing the project exited with {packed}");
                 let status = Command::new("ssh")
-                    .arg(host)
-                    .arg(format!("bash {quoted_submit}"))
+                    .args(["--", host])
+                    .arg(submit)
                     .status()
                     .with_context(|| format!("failed to invoke ssh {host}"))?;
                 ensure!(
@@ -379,16 +413,12 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
 
     // Local execution via the current `colm-cli` binary.
     let exe = std::env::current_exe().context("cannot determine current colm-cli executable")?;
-    let kernel = opts
-        .get("--kernel")
-        .or_else(|| cfg.execution.kernel_dir.clone())
+    let kernel = cfg
+        .execution
+        .kernel_dir
+        .as_deref()
         .context("local execution requires --kernel <dir> or execution.kernel_dir")?;
 
-    let has_shared_spinup = cfg
-        .time
-        .spinup
-        .as_ref()
-        .is_some_and(|sp| sp.mode == colm_config::SpinupMode::SharedPrefix);
     let branch_year: i32 = cfg
         .time
         .run
@@ -401,7 +431,20 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
     let mut spinup_case_dir: Option<PathBuf> = None;
 
     for case in &rendered.cases {
-        let is_spinup = has_shared_spinup && case.role == "spinup";
+        let is_spinup = case.is_spinup_prefix;
+        let experiment = cfg
+            .experiments
+            .iter()
+            .find(|exp| !is_spinup && exp.id == case.role)
+            .map(|exp| loaded.materialize_overrides(&exp.overrides))
+            .transpose()?;
+        let effective = experiment.as_ref().map_or(cfg, |(_, cfg)| cfg);
+        let metrics = effective
+            .evaluation
+            .as_ref()
+            .filter(|_| !is_spinup)
+            .map(|eval| evaluation_command(&exe, &case.dir, eval, &effective.time.run))
+            .transpose()?;
         let mut branched = false;
         if !is_spinup {
             if let Some(sp_dir) = &spinup_case_dir {
@@ -416,28 +459,17 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
                 std::fs::copy(year_nml, case.dir.join("case.nml")).with_context(|| {
                     format!("failed to activate {} as case.nml", year_nml.display())
                 })?;
-                run_local_case_cmd(&exe, &case.dir, &kernel, cfg, opts, branched, idx)?;
+                run_local_case_cmd(&exe, &case.dir, kernel, cfg, opts, branched, idx)?;
             }
         } else {
-            run_local_case_cmd(&exe, &case.dir, &kernel, cfg, opts, branched, 0)?;
+            run_local_case_cmd(&exe, &case.dir, kernel, cfg, opts, branched, 0)?;
         }
 
         if is_spinup {
             spinup_case_dir = Some(case.dir.clone());
             continue;
         }
-        if let Some(eval) = &cfg.evaluation {
-            let mut mcmd = Command::new(&exe);
-            mcmd.arg("metrics")
-                .arg(&case.dir)
-                .arg("--obs")
-                .arg(&eval.obs);
-            if eval.corrected {
-                mcmd.arg("--corrected").arg("1");
-            }
-            if let Some(freq) = &eval.history_freq {
-                mcmd.arg("--history-freq").arg(freq);
-            }
+        if let Some(mut mcmd) = metrics {
             let mstatus = mcmd.status()?;
             ensure!(
                 mstatus.success(),
@@ -476,46 +508,63 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
     }
 
     if let Some(study_path) = &rendered.study_file {
-        if let Some(first_case) = rendered.cases.first() {
-            let output = Command::new(&exe)
-                .arg("study-create")
-                .arg(&first_case.dir)
-                .arg("--spec")
-                .arg(study_path)
-                .output()
-                .with_context(|| {
-                    format!("failed to run study-create for {}", study_path.display())
-                })?;
-            ensure!(
-                output.status.success(),
-                "study-create failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-            let study_dir = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            ensure!(
-                !study_dir.is_empty(),
-                "study-create returned an empty study directory"
-            );
-            let rstatus = Command::new(&exe)
-                .arg("study-run")
-                .arg(&study_dir)
-                .arg("--kernel")
-                .arg(&kernel)
-                .arg("--engine")
-                .arg(cfg.execution.engine.as_str())
-                .arg("--preprocessors")
-                .arg(cfg.execution.preprocessors.as_str())
-                .arg("--stream")
-                .arg("1")
-                .status()
-                .with_context(|| format!("failed to run study-run for {study_dir}"))?;
-            ensure!(
-                rstatus.success(),
-                "study-run for {study_dir} failed with {rstatus}"
-            );
-        }
+        run_study(&exe, &rendered.root, study_path, cfg, opts)?;
     }
     Ok(())
+}
+
+fn run_study(
+    exe: &Path,
+    root: &Path,
+    study_path: &Path,
+    cfg: &colm_config::ColmConfig,
+    opts: &Opts,
+) -> Result<()> {
+    let output = Command::new(exe)
+        .arg("study-create")
+        .arg(root.join("cases"))
+        .arg("--spec")
+        .arg(study_path)
+        .output()
+        .with_context(|| format!("failed to run study-create for {}", study_path.display()))?;
+    ensure!(
+        output.status.success(),
+        "study-create failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let study_dir = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    ensure!(
+        !study_dir.is_empty(),
+        "study-create returned an empty study directory"
+    );
+    // Use the kernel resolved and frozen in the Study manifest, including an explicit override.
+    let rstatus = Command::new(exe)
+        .arg("study-run")
+        .arg(&study_dir)
+        .args(
+            cfg.execution
+                .run_args(opts.get("--workspace-root").as_deref()),
+        )
+        .status()
+        .with_context(|| format!("failed to run study-run for {study_dir}"))?;
+    ensure!(
+        rstatus.success(),
+        "study-run for {study_dir} failed with {rstatus}"
+    );
+    Ok(())
+}
+
+fn evaluation_command(
+    exe: &Path,
+    case_dir: &Path,
+    eval: &colm_config::EvaluationConfig,
+    run: &colm_config::TimeRange,
+) -> Result<Command> {
+    let mut mcmd = Command::new(exe);
+    mcmd.arg("metrics")
+        .arg(case_dir)
+        .args(eval.metrics_args(&eval.obs, run)?);
+    Ok(mcmd)
 }
 
 fn cmd_export(opts: &Opts, pos_offset: usize) -> Result<()> {
@@ -539,6 +588,142 @@ mod tests {
     use super::*;
 
     #[test]
+    fn metrics_honor_filters_and_skip_calendar_years_not_records() {
+        let loaded = colm_config::parse_config_str(
+            r#"
+api_version: colm/v1
+name: eval
+paths: {root: .}
+case: {kind: single_point}
+time: {run: {start: 2019-07-01, start_sec: 1800, end: 2021-01-01}}
+evaluation: {obs: obs.nc, vars: [Qle, Qh], min_coverage: 0.75, spinup_skip_years: 1}
+"#,
+        )
+        .unwrap();
+        let mut eval = loaded.config.evaluation.unwrap();
+        let run = &loaded.config.time.run;
+        let build = |eval: &colm_config::EvaluationConfig| {
+            evaluation_command(Path::new("cli"), Path::new("case"), eval, run)
+        };
+        let cmd = build(&eval).unwrap();
+        let args = cmd
+            .get_args()
+            .map(|v| v.to_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            args,
+            [
+                "metrics",
+                "case",
+                "--obs",
+                "obs.nc",
+                "--pairs-var",
+                "Qle",
+                "--pairs-var",
+                "Qh",
+                "--min-coverage",
+                "0.75",
+                "--from",
+                "1593563400"
+            ]
+        );
+        eval.vars.push("unknown".into());
+        assert!(build(&eval).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn study_uses_case_parent_and_same_workspace_as_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("colm-config-study-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("cases/demo")).unwrap();
+        let exe = dir.join("cli");
+        std::fs::write(
+            &exe,
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+  study-create) test -d "$2/demo"; echo "$2/study" ;;
+  study-run) printf '%s\n' "$@" > "$(dirname "$0")/args" ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cfg = colm_config::parse_config_str(&init_template(CaseKind::SinglePoint))
+            .unwrap()
+            .config;
+        cfg.execution.model_version = Some("custom".into());
+        let opts = Opts {
+            flags: vec![("--workspace-root".into(), "my workspace".into())],
+            positional: vec![],
+        };
+        run_study(&exe, &dir, &dir.join("study.json"), &cfg, &opts).unwrap();
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert!(args.starts_with(&format!("study-run\n{}/cases/study\n", dir.display())));
+        assert!(args.contains("--model-version\ncustom\n--workspace-root\nmy workspace\n"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remote_scheduler_uses_execution_paths_and_preserves_explicit_study_kernel() {
+        let dir = std::env::temp_dir().join(format!("colm-scheduled-study-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let yaml = dir.join("config.yaml");
+        let opts = Opts {
+            flags: vec![
+                ("--dry-run".into(), "1".into()),
+                ("--out".into(), dir.to_string_lossy().into()),
+                ("--workspace-root".into(), "/cluster/my workspace".into()),
+                ("--kernel".into(), "/cluster/kernel".into()),
+            ],
+            positional: vec![yaml.to_string_lossy().into()],
+        };
+        for (extra, kernel) in [
+            ("", "/cluster/kernel"),
+            (", kernel_dir: /specific", "/specific"),
+        ] {
+            std::fs::write(
+                &yaml,
+                format!(
+                    r#"
+api_version: colm/v1
+name: trial
+paths: {{root: /cluster/run}}
+case:
+  kind: single_point
+  single_point: {{lon: 11, lat: 47}}
+time: {{run: {{start: 2018-01-01, end: 2020-01-01}}}}
+execution: {{target: slurm, host: cluster, model_version: custom}}
+evaluation: {{obs: /remote/obs.nc, history_freq: HOURLY}}
+study: {{base_cases: [trial]{extra}}}
+"#
+                ),
+            )
+            .unwrap();
+            cmd_config("run", &opts, 0).unwrap();
+            let study: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(dir.join("study.json")).unwrap()).unwrap();
+            assert_eq!(study["kernel_dir"], kernel);
+            let finish = std::fs::read_to_string(dir.join("scripts/finish.sbatch")).unwrap();
+            assert!(!finish.contains(dir.to_str().unwrap()), "{finish}");
+            for expected in [
+                "/cluster/run/bin/colm-cli",
+                "/cluster/run/cases/trial",
+                "/remote/obs.nc",
+                "--history-freq",
+                "HOURLY",
+                "--workspace-root",
+                "/cluster/my workspace",
+            ] {
+                assert!(finish.contains(expected), "{expected}: {finish}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn shortened_yearly_run_only_uses_current_render() {
         let dir = std::env::temp_dir().join(format!("colm-year-plan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -555,7 +740,10 @@ time:
 "#;
         let render = |s| {
             let config = colm_config::parse_config_str(s).unwrap();
-            render_project(&config, Some(&dir)).unwrap().cases.remove(0)
+            colm_config::render_project(&config, Some(&dir))
+                .unwrap()
+                .cases
+                .remove(0)
         };
         render(source);
         let case = render(
@@ -588,6 +776,59 @@ time:
                 assert_eq!(continuation, (segment > 0).then_some(case.as_os_str()));
             }
         }
+    }
+
+    #[test]
+    fn cli_config_renders_site_coordinates_and_real_scalar_wind_slot() {
+        let dir = std::env::temp_dir().join(format!("colm-cli-point-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let met = dir.join("station.nc");
+        {
+            let mut data = netcdf::create(&met).unwrap();
+            for name in [
+                "Tair", "Qair", "Psurf", "Precip", "Wind_N", "SWdown", "LWdown",
+            ] {
+                data.add_variable::<f64>(name, &[]).unwrap();
+            }
+        }
+        let yaml = dir.join("config.yaml");
+        let mut cfg = load_config(&examples.join("colm_single_point.yaml"))
+            .unwrap()
+            .config;
+        assert_eq!(cfg.time.greenwich, Some(true));
+        let point = cfg.case.single_point.as_mut().unwrap();
+        point.site_file = Some(
+            examples
+                .join("Sitedata/AT-Neu_2010-2012_FLUXNET-CH4_site.nc")
+                .display()
+                .to_string(),
+        );
+        point.met_file = Some(met.display().to_string());
+        std::fs::write(&yaml, cfg.to_yaml().unwrap()).unwrap();
+        let opts = Opts {
+            flags: vec![("--out".into(), dir.display().to_string())],
+            positional: vec![yaml.display().to_string()],
+        };
+        cmd_config("render", &opts, 0).unwrap();
+        let case = dir.join("cases/at_neu_demo");
+        let nml = std::fs::read_to_string(case.join("case.nml")).unwrap();
+        let doc = colm_namelist::parse(&nml).unwrap();
+        for (key, want) in [
+            ("SITE_lon_location", 11.3175),
+            ("SITE_lat_location", 47.1166),
+        ] {
+            let value = doc.get(key).unwrap().as_f64().unwrap();
+            assert!((value - want).abs() < 1e-5, "{key}: {value}");
+        }
+        let forcing = std::fs::read_to_string(case.join("forcing.nml")).unwrap();
+        assert!(forcing.contains("'NULL' 'Wind_N'"), "{forcing}");
+        let exported = colm_config::parse_config_str(&export_case(&case).unwrap()).unwrap();
+        let restored = colm_config::render_forcing_nml(&exported.config)
+            .unwrap()
+            .unwrap();
+        assert!(restored.contains("'NULL' 'Wind_N'"), "{restored}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

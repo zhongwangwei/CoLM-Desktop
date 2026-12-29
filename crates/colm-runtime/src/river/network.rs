@@ -163,6 +163,8 @@ pub struct RiverNetwork {
     pub rivelv: Vec<f64>,
     pub rivhgt: Vec<f64>,
     pub rivlen: Vec<f64>,
+    /// 水库上游运动波的单元间距，仅启用水库调度时读取。
+    pub topo_distance: Option<Vec<f64>>,
     pub rivman: Vec<f64>,
     pub rivwth: Vec<f64>,
     pub rivare: Vec<f64>,
@@ -190,6 +192,10 @@ fn read<T: netcdf::NcTypeDescriptor + Copy>(file: &netcdf::File, name: &str) -> 
 impl RiverNetwork {
     /// 读 `DEF_UnitCatchment_file`（全球网络，`DEF_UnitCatchment_regional = .false.`）。
     pub fn read(path: &Path) -> Result<Self> {
+        Self::read_for_routing(path, false)
+    }
+
+    pub fn read_for_routing(path: &Path, use_reservoir: bool) -> Result<Self> {
         let file = netcdf::open(path)
             .with_context(|| format!("cannot open unit-catchment file {}", path.display()))?;
         let x = read::<i32>(&file, "seq_x")?;
@@ -215,6 +221,7 @@ impl RiverNetwork {
         let rivelv = field("topo_rivelv")?;
         let rivhgt = field("topo_rivhgt")?;
         let rivlen = field("topo_rivlen")?;
+        let topo_distance = use_reservoir.then(|| field("topo_distance")).transpose()?;
         let rivman = field("topo_rivman")?;
         let rivwth = field("topo_rivwth")?;
         let rivstomax = field("topo_rivstomax")?;
@@ -371,6 +378,7 @@ impl RiverNetwork {
             rivelv,
             rivhgt,
             rivlen,
+            topo_distance,
             rivman,
             rivwth,
             rivare,
@@ -383,6 +391,10 @@ impl RiverNetwork {
             nlat,
             inpmat,
         })
+    }
+
+    pub(super) fn grid_id(&self, i: usize) -> i64 {
+        (i64::from(self.y[i]) - 1) * self.nlon as i64 + i64::from(self.x[i])
     }
 
     pub fn len(&self) -> usize {
@@ -475,7 +487,7 @@ impl RunoffRouting {
         }
         let mut ucat_at_grid = vec![None; grids.len()];
         for i in 0..network.len() {
-            let id = (i64::from(network.y[i]) - 1) * network.nlon as i64 + i64::from(network.x[i]);
+            let id = network.grid_id(i);
             if let Some(&k) = index.get(&id) {
                 ucat_at_grid[k] = Some(i);
             }

@@ -869,3 +869,66 @@ fn failed_site_probe_preserves_explicit_observation_without_discovery() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn local_artifacts_respect_native_selection_and_reject_launch_targets() {
+    let root = tmp("open-native");
+    let picked = root.join("project");
+    std::fs::create_dir(&picked).unwrap();
+    let report = picked.join("report.html");
+    std::fs::write(&report, "report").unwrap();
+    assert!(local_artifact(Path::new("relative.csv")).is_err());
+    assert!(local_artifact(&picked).is_ok());
+    let report = local_artifact(&report).unwrap();
+    assert!(!picked_artifact(&report));
+    remember_open_pick(picked.to_str().unwrap());
+    assert!(picked_artifact(&report));
+    assert!(!picked_artifact(
+        &root.canonicalize().unwrap().join("project2")
+    ));
+    for name in [
+        "run.exe",
+        "run.command",
+        "run.bat",
+        "run.sh",
+        "run.desktop",
+        "run.lnk",
+        "run.url",
+    ] {
+        let target = picked.join(name);
+        std::fs::write(&target, "").unwrap();
+        assert!(local_artifact(&target).is_err());
+    }
+    for ext in ["app", "pkg", "mpkg", "scptd", "saver", "ApPeX"] {
+        let bundle = picked.join(format!("Tool.{ext}"));
+        std::fs::create_dir(&bundle).unwrap();
+        assert!(local_artifact(&bundle).is_err());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let bundle = picked.join("Tool.unknown");
+        std::fs::create_dir_all(bundle.join("Contents")).unwrap();
+        std::fs::write(bundle.join("Contents/Info.plist"), "").unwrap();
+        assert!(local_artifact(&bundle).is_err());
+    }
+    #[cfg(windows)]
+    {
+        assert!(require_local_drive(Path::new(r"\\server\share\file.nc")).is_err());
+        assert!(require_local_drive(Path::new(r"\\?\UNC\server\share\file.nc")).is_err());
+        let plain = windows_shell_path(&report).unwrap();
+        assert!(!plain.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(plain.canonicalize().unwrap(), report);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&report, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(local_artifact(&report).is_err());
+        let outside = root.join("outside.txt");
+        std::fs::write(&outside, "").unwrap();
+        let alias = picked.join("alias.txt");
+        std::os::unix::fs::symlink(&outside, &alias).unwrap();
+        assert!(!picked_artifact(&local_artifact(&alias).unwrap()));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

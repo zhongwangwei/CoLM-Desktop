@@ -22,6 +22,11 @@ def md_escape(text) -> str:
     return str(text).replace('|', '\\|').replace('\n', ' ').strip()
 
 
+def code_cell(value) -> str:
+    text = md_escape(value)
+    return f"`{text}`" if text else ""
+
+
 def write_config_fields(data: Path, out: Path):
     fields = json.loads((data / 'fields.json').read_text(encoding='utf-8'))
     lines = [
@@ -33,8 +38,6 @@ def write_config_fields(data: Path, out: Path):
         '`派生` 为“是”的字段由程序覆盖，界面上应视为只读。'
         '`依赖宏` 表示该字段只有在对应编译宏开启的内核里才有意义。',
         '',
-        '| # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |',
-        '|---|---|---|---|---|---|---|---|---|---|',
     ]
     rows = 0
     sections = sorted({f['section'] or '未分组' for f in fields})
@@ -52,10 +55,10 @@ def write_config_fields(data: Path, out: Path):
             requires = ', '.join(f.get('requires') or [])
             doc = f.get('doc') or ''
             lines.append(
-                '| {} | `{}` | {} | `{}` | {} | `{}` | {} | {} | {} | {} |'.format(
-                    rows, md_escape(f['name']), md_escape(f.get('section') or '未分组'),
-                    md_escape(f.get('group')), md_escape(display_kind(f['kind'])),
-                    md_escape(f.get('default')), md_escape(values), md_escape(requires),
+                '| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |'.format(
+                    rows, code_cell(f['name']), md_escape(f.get('section') or '未分组'),
+                    code_cell(f.get('group')), md_escape(display_kind(f['kind'])),
+                    code_cell(f.get('default')), md_escape(values), md_escape(requires),
                     '是' if f.get('derived') else '', md_escape(doc),
                 )
             )
@@ -87,10 +90,10 @@ def write_tuning_parameters(data: Path, out: Path):
         ]
         for i, p in enumerate(subset, 1):
             lines.append(
-                '| {} | `{}` | `{}` | {} | `{}` | {} | {} | {} | {} | {} | {} |'.format(
-                    i, md_escape(p['id']), md_escape(p.get('raw_key')),
+                '| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |'.format(
+                    i, code_cell(p['id']), code_cell(p.get('raw_key')),
                     md_escape(p.get('label_zh') or p.get('label_en')),
-                    md_escape(p.get('default')), md_escape(p.get('unit')),
+                    code_cell(p.get('default')), md_escape(p.get('unit')),
                     md_escape(p.get('scope')), md_escape(p.get('visibility')),
                     md_escape(p.get('storage_target')), md_escape(p.get('default_provider')),
                     md_escape(p.get('source_location')),

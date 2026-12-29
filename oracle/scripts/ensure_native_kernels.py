@@ -98,6 +98,7 @@ def main():
     if os.environ.get('COLM_KERNEL_PROFILE', 'production') != 'production' or os.environ.get('COLM_SPMD_MODE', 'flat') != 'flat':
         raise SystemExit('desktop production bundles require production kernels with flat SPMD')
     platform = '-'.join(subprocess.check_output(['uname', flag], text=True).strip() for flag in ['-s', '-m'])
+    windows = platform.startswith(('MINGW', 'MSYS', 'UCRT64'))
     presets = (ROOT / 'oracle/scripts/kernel-presets.config').read_text().split()
     build = os.environ.get('COLM_BUILD_KERNELS') == '1'
     stale = []
@@ -105,25 +106,31 @@ def main():
         directory = ROOT / 'kernels' / preset
         if current(directory, preset, fingerprint, platform):
             print(f'validated native kernel {preset}', flush=True)
-            continue
-        if not build:
+        elif not build:
             # Complete and consistent with the source it records, just not today's source.
-            if current(directory, preset, recorded_source(directory), platform):
-                stale.append(preset)
-                continue
-            raise SystemExit(f'native kernel {preset} is missing or unusable; build it with '
-                             f'COLM_BUILD_KERNELS=1 (or oracle/scripts/build_kernel.sh {preset})')
-        print(f'building missing or stale native kernel {preset}', flush=True)
-        subprocess.run(['bash', str(ROOT / 'oracle/scripts/build_kernel.sh'), preset], cwd=ROOT, check=True)
-        if source_fingerprint(ROOT) != fingerprint or not current(directory, preset, fingerprint, platform):
-            raise SystemExit(f'kernel {preset} did not validate against the current source; rebuild before packaging')
+            if not current(directory, preset, recorded_source(directory), platform):
+                raise SystemExit(f'native kernel {preset} is missing or unusable; build it with '
+                                 f'COLM_BUILD_KERNELS=1 (or oracle/scripts/build_kernel.sh {preset})')
+            stale.append(preset)
+        else:
+            print(f'building missing or stale native kernel {preset}', flush=True)
+            subprocess.run(['bash', str(ROOT / 'oracle/scripts/build_kernel.sh'), preset], cwd=ROOT, check=True)
+            if source_fingerprint(ROOT) != fingerprint or not current(directory, preset, fingerprint, platform):
+                raise SystemExit(f'kernel {preset} did not validate against the current source; rebuild before packaging')
+            continue  # build_kernel.sh stages Windows DLLs before writing the manifest.
+        if windows:
+            # Older manifests cover only executables, so rescan their recursive DLL imports.
+            command = ['bash', str(ROOT / 'oracle/scripts/stage_windows_kernel_dlls.sh'), str(directory)]
+            if not build:
+                command.append('--check')
+            subprocess.run(command, cwd=ROOT, check=True)
 
     if source_fingerprint(ROOT) != fingerprint:
         raise SystemExit('kernel source changed during cache validation; rebuild before packaging')
     subprocess.run(['bash', str(ROOT / 'oracle/scripts/stage_mpi_runtime.sh'), str(ROOT / 'kernels')],
                    cwd=ROOT, check=True)
     runtime = ROOT / 'kernels/_runtime'
-    launcher = runtime / 'bin' / ('mpiexec.exe' if platform.startswith(('MINGW', 'MSYS', 'UCRT64')) else 'mpiexec')
+    launcher = runtime / 'bin' / ('mpiexec.exe' if windows else 'mpiexec')
     if not os.access(launcher, os.X_OK):
         raise SystemExit('bundled MPI launcher is missing or not executable')
     environment = os.environ.copy()

@@ -100,6 +100,9 @@ fn remote_knowledge_is_read_only_and_rejects_unsafe_paths_before_ssh() {
     }
     assert!(window.0.lock().unwrap().is_empty());
     assert!(valid_source_path("vendor/CoLM/main.F90"));
+    let result = tool.call(&json!({"name":null,"host":"server","source":"/data/repo","query":"","paths":["vendor/CoLM/main.F90"]}),&ctx).unwrap();
+    assert_eq!(result["knowledge_checks"], json!({}));
+    assert_eq!(window.0.lock().unwrap()[0].1["request"]["query"], "");
     assert!(Registry::standard_for(false, false, true)
         .find("remote_workspace_knowledge")
         .is_some());

@@ -186,9 +186,17 @@ impl Tolerances {
     /// `[tier3.baselines]`。仓库表里它必须存在 —— tier3 是设计文档 §8.1 的
     /// 一整层验收判据，缺了它那三个变量就没有判据，静默跳过等于假通过。
     pub fn tier3_baselines(&self) -> Result<Baselines> {
-        self.tier3_baselines
+        let baselines = self
+            .tier3_baselines
             .clone()
-            .context("the tolerance table has no [tier3.baselines] section")
+            .context("the tolerance table has no [tier3.baselines] section")?;
+        if !baselines.spinup_hours.is_finite() || baselines.spinup_hours < 0.0 {
+            bail!(
+                "[tier3.baselines] spinup_hours must be finite and nonnegative, got {}",
+                baselines.spinup_hours
+            );
+        }
+        Ok(baselines)
     }
 
     /// 变量归属的层名与规则。没有归属就是错误 —— 静默放行一个未分类的变量，正是
@@ -333,6 +341,15 @@ variables = []
         assert!(covers("/tmp/wet/colm-rs_hist_2008-07.nc"));
         assert!(!covers("/x/golden/CN-Cng_hist_2008-01.nc"));
         assert!(!covers("/tmp/vsf6/colm-rs_hist_2008-01.nc"));
+    }
+
+    #[test]
+    fn spinup_hours_must_be_finite_and_nonnegative() {
+        for hours in ["inf", "-inf", "nan", "-1.0", "0.0"] {
+            let table = format!("{TABLE}\n[tier3.baselines]\nhistory_suffixes = [\"_x.nc\"]\nspinup_hours = {hours}\nrnet_r2_min = 1.0\nqle_r2_min = 1.0");
+            let result = Tolerances::parse(&table).unwrap().tier3_baselines();
+            assert_eq!(result.is_ok(), hours == "0.0", "{hours}");
+        }
     }
 
     #[test]

@@ -206,6 +206,12 @@ pub fn resolve_with(
             )),
         }
     }
+    // Only a known northward component implies Wind_E. Custom vector names need both slots.
+    if !overrides.iter().any(|(index, _)| *index == 5)
+        && !vname[5].is_some_and(crate::tabular::northward_wind_name)
+    {
+        vname[4] = None;
+    }
     (Resolved { vname }, missing)
 }
 

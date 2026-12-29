@@ -279,3 +279,8 @@ fn folding_keeps_tool_call_pairing_arguments_and_assistant_state() {
         );
     }
 }
+
+#[test]
+fn maximum_output_reservation_cannot_wrap_the_budget() {
+    assert!(prepare_within_budget(&[], &[], &budget(100_000, u64::MAX), build).is_err());
+}

@@ -1000,6 +1000,7 @@ CONTAINS
 
    !-----------------------------------------------------
    SUBROUTINE spatial_mapping_set_missing_value (this, gdata, missing_value, pmask)
+   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_nan
 
    USE MOD_Precision
    USE MOD_Block
@@ -1085,7 +1086,7 @@ CONTAINS
             xblk = gblock%xblkme(iblkme)
             yblk = gblock%yblkme(iblkme)
 
-            WHERE (gdata%blk(xblk,yblk)%val == missing_value)
+            WHERE (gdata%blk(xblk,yblk)%val == missing_value .OR. ieee_is_nan(gdata%blk(xblk,yblk)%val))
                this%areagrid%blk(xblk,yblk)%val = 0.
             ENDWHERE
          ENDDO
@@ -1127,7 +1128,7 @@ CONTAINS
                iproc = this%address(iset)%val(1,ipart)
                iloc  = this%address(iset)%val(2,ipart)
 
-               IF (pbuff(iproc)%val(iloc) == missing_value) THEN
+               IF (pbuff(iproc)%val(iloc) == missing_value .OR. ieee_is_nan(pbuff(iproc)%val(iloc))) THEN
                   this%areapart(iset)%val(ipart) = 0.
                ELSE
                   this%areapset(iset) = this%areapset(iset) + this%areapart(iset)%val(ipart)
@@ -2932,6 +2933,7 @@ CONTAINS
    !-----------------------------------------------------
    SUBROUTINE spatial_mapping_normalize (this, gdata, sdata)
 
+   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_nan
    USE MOD_Precision
    USE MOD_Block
    USE MOD_Grid
@@ -2964,7 +2966,8 @@ CONTAINS
             xblk = gblock%xblkme(iblkme)
             yblk = gblock%yblkme(iblkme)
 
-            WHERE ((sumdata%blk(xblk,yblk)%val /= this%missing_value).and.(sumdata%blk(xblk,yblk)%val /= 0.))
+            WHERE (.not. ieee_is_nan(sumdata%blk(xblk,yblk)%val) .and. &
+                   sumdata%blk(xblk,yblk)%val /= this%missing_value .and. sumdata%blk(xblk,yblk)%val /= 0.)
                sumdata%blk(xblk,yblk)%val = gdata%blk(xblk,yblk)%val / sumdata%blk(xblk,yblk)%val
             ENDWHERE
          ENDDO

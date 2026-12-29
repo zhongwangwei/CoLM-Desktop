@@ -10,12 +10,15 @@ use serde::Serialize;
 use serde_json::Value as JsonValue;
 
 use crate::merge::LoadedConfig;
-use crate::schema::{CaseKind, ColmConfig, SegmentMode, SpinupMode};
+use crate::schema::{
+    CaseKind, ColmConfig, EvaluationConfig, ExecutionConfig, SegmentMode, SpinupMode, TimeRange,
+};
 use crate::validate::SimpleDate;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RenderedCase {
     pub role: String,
+    pub is_spinup_prefix: bool,
     pub dir: PathBuf,
     pub files: Vec<PathBuf>,
 }
@@ -29,21 +32,111 @@ pub struct RenderResult {
     pub study_file: Option<PathBuf>,
 }
 
-/// Render a validated [`LoadedConfig`] into concrete CoLM case directories and optional scripts.
-pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Result<RenderResult> {
+/// Local write targets in rendering order, including any shared spin-up prefix.
+pub fn case_directories(
+    loaded: &LoadedConfig,
+    out_override: Option<&Path>,
+) -> Result<Vec<PathBuf>> {
+    Ok(project_paths(loaded, out_override)?.1)
+}
+
+fn project_paths(
+    loaded: &LoadedConfig,
+    out_override: Option<&Path>,
+) -> Result<(PathBuf, Vec<PathBuf>)> {
     let cfg = &loaded.config;
+    colm_case::validate_case_name(&cfg.name)?;
+    let mut errors = Vec::new();
+    crate::validate::validate_experiment_ids(cfg, &mut errors);
+    if !errors.is_empty() {
+        bail!("{}", errors.join("\n"));
+    }
     let yaml_dir = loaded
         .source_path
         .as_deref()
         .and_then(Path::parent)
         .unwrap_or(Path::new("."));
     let root = std::path::absolute(out_override.unwrap_or(&yaml_dir.join(&cfg.paths.root)))?;
-    // A remote --out is only the rsync source. The scheduler sees paths.root.
+    let cases = root.join("cases");
+    let mut dirs = Vec::new();
+    if cfg
+        .time
+        .spinup
+        .as_ref()
+        .is_some_and(|sp| sp.mode == SpinupMode::SharedPrefix)
+    {
+        dirs.push(cases.join(format!("{}_spinup", cfg.name)));
+    }
+    if cfg.experiments.is_empty() {
+        dirs.push(cases.join(&cfg.name));
+    } else {
+        dirs.extend(
+            cfg.experiments
+                .iter()
+                .map(|exp| cases.join(format!("{}_{}", cfg.name, exp.id))),
+        );
+    }
+    Ok((root, dirs))
+}
+
+/// Render a validated [`LoadedConfig`] into concrete CoLM case directories and optional scripts.
+pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Result<RenderResult> {
+    render_project_with_workspace(loaded, out_override, None)
+}
+
+pub fn render_project_with_workspace(
+    loaded: &LoadedConfig,
+    out_override: Option<&Path>,
+    workspace_root: Option<&str>,
+) -> Result<RenderResult> {
+    let cfg = &loaded.config;
+    let (root, dirs) = project_paths(loaded, out_override)?;
+    for dir in &dirs {
+        for file in ["cdr.toml", "hybrid.toml"] {
+            check_generated_module(&dir.join(file))?;
+        }
+    }
+    // A remote --out is only the upload source. The scheduler sees paths.root.
     let exec_root = if cfg.execution.host.is_some() {
         &cfg.paths.root
     } else {
         root.to_str().context("output directory is not UTF-8")?
     };
+
+    crate::validate::validate_scheduler_fields(cfg, exec_root)?;
+    crate::validate::validate_evaluation(cfg)?;
+    let mut experiments = Vec::with_capacity(cfg.experiments.len());
+    for exp in &cfg.experiments {
+        let (_, mut effective) = loaded.materialize_overrides(&exp.overrides)?;
+        crate::validate::validate_evaluation(&effective)
+            .with_context(|| format!("experiment {:?}", exp.id))?;
+        // Avoid retaining a copy of the entire experiment list for every case.
+        effective.experiments = Vec::new();
+        experiments.push((&exp.id, effective));
+    }
+    let mut study = cfg.study.clone();
+    if let Some(spec) = &mut study {
+        let fields = spec.as_object_mut().context("study must be a mapping")?;
+        if fields.get("kernel_dir").is_none_or(JsonValue::is_null) {
+            if let Some(kernel) = cfg
+                .execution
+                .kernel_dir
+                .as_deref()
+                .filter(|k| !k.trim().is_empty())
+            {
+                fields.insert("kernel_dir".into(), input_path(cfg, kernel)?.into());
+            }
+        }
+        if cfg.execution.target.is_scheduler() {
+            fields
+                .get("kernel_dir")
+                .and_then(JsonValue::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .context(
+                    "scheduled study requires study.kernel_dir, execution.kernel_dir or --kernel",
+                )?;
+        }
+    }
 
     let mut cases = Vec::new();
     let mut scripts = Vec::new();
@@ -51,8 +144,7 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
 
     let spinup_mode = cfg.time.spinup.as_ref().map(|s| s.mode).unwrap_or_default();
     let has_shared_spinup = spinup_mode == SpinupMode::SharedPrefix;
-    let spinup_dir_name = format!("{}_spinup", cfg.name);
-    let spinup_case_dir = root.join("cases").join(&spinup_dir_name);
+    let targets = &dirs[usize::from(has_shared_spinup)..];
 
     // 1. Optional shared no-perturbation spin-up prefix case.
     let mut spinup_plan = None;
@@ -65,16 +157,11 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
         let start_s = sp.start.as_deref().context("missing time.spinup.start")?;
         let end_s = sp.end.as_deref().context("missing time.spinup.end")?;
         let mut spinup_cfg = cfg.clone();
-        spinup_cfg.modules.cdr = spinup_cfg.modules.cdr.as_ref().map(zero_cdr_application);
-        let (rendered, plan) = write_case_dir(
-            &spinup_cfg,
-            &spinup_case_dir,
-            "spinup",
-            start_s,
-            end_s,
-            true,
-            true,
-        )?;
+        if let Some(cdr) = &mut spinup_cfg.modules.cdr {
+            zero_cdr_application(cdr)?;
+        }
+        let (rendered, plan) =
+            write_case_dir(&spinup_cfg, &dirs[0], "spinup", start_s, end_s, true, true)?;
         spinup_plan = Some(plan);
         cases.push(rendered);
     }
@@ -82,10 +169,9 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
     // 2. Main case or branched experiments.
     let mut exp_entries = Vec::new();
     if cfg.experiments.is_empty() {
-        let dir = root.join("cases").join(&cfg.name);
         let (rendered, plan) = write_case_dir(
             cfg,
-            &dir,
+            &targets[0],
             &cfg.name,
             &cfg.time.run.start,
             &cfg.time.run.end,
@@ -95,13 +181,11 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
         exp_entries.push(plan);
         cases.push(rendered);
     } else {
-        for exp in &cfg.experiments {
-            let (_, exp_cfg) = loaded.materialize_overrides(&exp.overrides)?;
-            let dir = root.join("cases").join(format!("{}_{}", cfg.name, exp.id));
+        for ((id, exp_cfg), dir) in experiments.into_iter().zip(targets) {
             let (rendered, plan) = write_case_dir(
                 &exp_cfg,
-                &dir,
-                &exp.id,
+                dir,
+                id,
                 &exp_cfg.time.run.start,
                 &exp_cfg.time.run.end,
                 !has_shared_spinup,
@@ -113,7 +197,7 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
     }
 
     // 3. Optional study.json.
-    let study_file = if let Some(study) = &cfg.study {
+    let study_file = if let Some(study) = &study {
         let path = root.join("study.json");
         std::fs::create_dir_all(&root)?;
         std::fs::write(&path, serde_json::to_string_pretty(study)?)?;
@@ -134,15 +218,19 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
             exp_entries.iter().map(|plan| plan.dir.clone()).collect()
         };
 
+        let runtime_setup = render_runtime_setup(spinup_plan.iter().chain(&exp_entries));
         let ext = script_ext(cfg.execution.target);
         let prep_path = scripts_dir.join(format!("prep.{ext}"));
-        std::fs::write(&prep_path, render_prep_script(cfg, exec_root, &prep_cases)?)?;
+        std::fs::write(
+            &prep_path,
+            render_prep_script(cfg, exec_root, &prep_cases, &runtime_setup)?,
+        )?;
         scripts.push(prep_path);
 
         let seg_path = scripts_dir.join(format!("run_segment.{ext}"));
         std::fs::write(
             &seg_path,
-            render_segment_script(cfg, exec_root, spinup_plan.iter().chain(&exp_entries))?,
+            render_segment_script(cfg, exec_root, &runtime_setup)?,
         )?;
         scripts.push(seg_path);
 
@@ -152,15 +240,32 @@ pub fn render_project(loaded: &LoadedConfig, out_override: Option<&Path>) -> Res
             let targets: Vec<PathBuf> = exp_entries.iter().map(|plan| plan.dir.clone()).collect();
             std::fs::write(
                 &branch_path,
-                render_branch_script(cfg, exec_root, &plan.dir, &targets, branch_year)?,
+                render_branch_script(
+                    cfg,
+                    exec_root,
+                    &plan.dir,
+                    &targets,
+                    branch_year,
+                    &runtime_setup,
+                )?,
             )?;
             scripts.push(branch_path);
+        }
+
+        let finish = study.is_some() || exp_entries.iter().any(|plan| !plan.metrics.is_empty());
+        if finish {
+            let path = scripts_dir.join(format!("finish.{ext}"));
+            std::fs::write(
+                &path,
+                render_finish_script(cfg, exec_root, &exp_entries, workspace_root)?,
+            )?;
+            scripts.push(path);
         }
 
         let submit_path = scripts_dir.join("submit_all.sh");
         std::fs::write(
             &submit_path,
-            render_submit_script(cfg, exec_root, spinup_plan.as_ref(), &exp_entries),
+            render_submit_script(cfg, exec_root, spinup_plan.as_ref(), &exp_entries, finish),
         )?;
         #[cfg(unix)]
         {
@@ -189,6 +294,34 @@ struct SegmentPlan {
     dir: PathBuf,
     years: Option<std::ops::RangeInclusive<i32>>,
     start_label: String,
+    model_flags: String,
+    metrics: Vec<String>,
+    modules: &'static str,
+}
+
+// A module left in the case directory is automatically loaded on the next local run.
+// Limit replacement and removal to unmodified files produced by this renderer.
+const GENERATED_MODULE: &str = "# colm-config generated sha256=";
+
+fn check_generated_module(path: &Path) -> Result<()> {
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err).with_context(|| format!("cannot inspect {}", path.display())),
+    };
+    if metadata.is_file() {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        if let Some((digest, body)) = text
+            .strip_prefix(GENERATED_MODULE)
+            .and_then(|s| s.split_once('\n'))
+        {
+            if digest == colm_remote::workspace::sha256(body.as_bytes()) {
+                return Ok(());
+            }
+        }
+    }
+    bail!("{} is not an unmodified generated module. Move it aside or use a different output directory before rendering", path.display())
 }
 
 fn write_case_dir(
@@ -201,6 +334,7 @@ fn write_case_dir(
     is_spinup_prefix: bool,
 ) -> Result<(RenderedCase, SegmentPlan)> {
     crate::validate::validate_time(cfg)?;
+    crate::validate::validate_hybrid_ranks(cfg)?;
     let s = SimpleDate::parse(start_ymd)?;
     let e = SimpleDate::parse(end_ymd)?;
     let (start_sec, end_sec) = window_seconds(cfg, start_ymd, end_ymd, is_spinup_prefix);
@@ -223,6 +357,27 @@ fn write_case_dir(
         },
         years: (cfg.time.segment == SegmentMode::Yearly).then_some(year..=last_year),
         start_label: format!("{year:04}-{day:03}-{sec:05}"),
+        metrics: match &cfg.evaluation {
+            Some(eval) if cfg.execution.target.is_scheduler() && !is_spinup_prefix => {
+                eval.metrics_args(&input_path(cfg, &eval.obs)?, &cfg.time.run)?
+            }
+            _ => Vec::new(),
+        },
+        model_flags: format!(
+            "{}{}",
+            crop_flag(cfg),
+            match cfg.case.kind {
+                CaseKind::Catchment => " --catchment",
+                CaseKind::Unstructured => " --unstructured",
+                CaseKind::LatLon | CaseKind::SinglePoint => "",
+            }
+        ),
+        modules: match (cfg.modules.cdr.is_some(), cfg.modules.hybrid.is_some()) {
+            (true, true) => "cdr hybrid",
+            (true, false) => "cdr",
+            (false, true) => "hybrid",
+            (false, false) => "",
+        },
     };
     crate::validate::validate_history_vars(cfg)?;
     std::fs::create_dir_all(case_dir)
@@ -288,20 +443,29 @@ fn write_case_dir(
         files.push(main_nml);
     }
 
-    // cdr.toml
-    if let Some(cdr) = &cfg.modules.cdr {
-        let cdr_text = render_cdr_toml(cdr)?;
-        let cdr_path = case_dir.join("cdr.toml");
-        std::fs::write(&cdr_path, cdr_text)?;
-        files.push(cdr_path);
-    }
-
-    // hybrid.toml
-    if let Some(hybrid) = &cfg.modules.hybrid {
-        let hybrid_text = render_hybrid_toml(hybrid)?;
-        let hybrid_path = case_dir.join("hybrid.toml");
-        std::fs::write(&hybrid_path, hybrid_text)?;
-        files.push(hybrid_path);
+    for (name, module) in [
+        (
+            "cdr.toml",
+            cfg.modules.cdr.as_ref().map(render_cdr_toml).transpose()?,
+        ),
+        (
+            "hybrid.toml",
+            cfg.modules
+                .hybrid
+                .as_ref()
+                .map(render_hybrid_toml)
+                .transpose()?,
+        ),
+    ] {
+        let path = case_dir.join(name);
+        if let Some(body) = module {
+            let digest = colm_remote::workspace::sha256(body.as_bytes());
+            std::fs::write(&path, format!("{GENERATED_MODULE}{digest}\n{body}"))?;
+            files.push(path);
+        } else if path.try_exists()? {
+            std::fs::remove_file(&path)
+                .with_context(|| format!("cannot retire {}", path.display()))?;
+        }
     }
 
     // .colm-desktop.json so GUI openCase preserves land_cover (USGS/IGBP), engine, crop, run_host.
@@ -350,6 +514,7 @@ fn write_case_dir(
     Ok((
         RenderedCase {
             role: role.to_owned(),
+            is_spinup_prefix,
             dir: case_dir.to_path_buf(),
             files,
         },
@@ -695,6 +860,10 @@ pub fn render_case_nml(
     Ok(buf)
 }
 
+#[path = "point_inputs.rs"]
+mod point_inputs;
+pub use point_inputs::{prepare_point_inputs, PointInputs};
+
 fn point_met_file(cfg: &ColmConfig) -> Option<&str> {
     if cfg.case.kind != CaseKind::SinglePoint {
         return None;
@@ -709,27 +878,30 @@ fn point_met_file(cfg: &ColmConfig) -> Option<&str> {
 }
 
 /// Zero out all ERW rock application fields for a shared no-perturbation spin-up prefix.
-fn zero_cdr_application(cdr: &JsonValue) -> JsonValue {
-    let mut out = cdr.clone();
-    if let Some(app) = out
-        .get_mut("erw")
-        .and_then(JsonValue::as_object_mut)
-        .and_then(|erw| erw.get_mut("application"))
-        .and_then(JsonValue::as_object_mut)
-    {
-        app.insert("rate_t_ha".to_owned(), JsonValue::from(0.0));
-        app.remove("application_map_file");
-        app.remove("schedule");
-        app.remove("years");
-        if app
-            .get("mode")
-            .and_then(JsonValue::as_str)
-            .is_some_and(|m| m.eq_ignore_ascii_case("schedule"))
-        {
-            app.insert("mode".to_owned(), JsonValue::String("annual".to_owned()));
-        }
+fn zero_cdr_application(cdr: &mut JsonValue) -> Result<()> {
+    let mut value = cdr;
+    for key in ["erw", "application"] {
+        value = value
+            .as_object_mut()
+            .context("modules.cdr and erw must be mappings")?
+            .entry(key)
+            .or_insert_with(|| serde_json::json!({}));
     }
-    out
+    let app = value
+        .as_object_mut()
+        .context("modules.cdr.erw.application must be a mapping")?;
+    app.insert("rate_t_ha".to_owned(), JsonValue::from(0.0));
+    app.remove("application_map_file");
+    app.remove("schedule");
+    app.remove("years");
+    if app
+        .get("mode")
+        .and_then(JsonValue::as_str)
+        .is_some_and(|m| m.eq_ignore_ascii_case("schedule"))
+    {
+        app.insert("mode".to_owned(), JsonValue::String("annual".to_owned()));
+    }
+    Ok(())
 }
 
 /// Render `forcing.nml` from a preset template, custom forcing block, external file path,
@@ -790,6 +962,18 @@ fn render_single_point_forcing_nml(cfg: &ColmConfig, met_file: &str) -> Result<S
     };
     let s = SimpleDate::parse(start_s)?;
     let e = SimpleDate::parse(&cfg.time.run.end)?;
+    // With vector wind the eastward slot must also be interpolated.
+    let east = cfg
+        .forcing
+        .as_ref()
+        .and_then(|f| {
+            f.overrides
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("DEF_forcing%vname"))
+        })
+        .and_then(|(_, names)| names.get(4)?.as_str())
+        .filter(|name| !name.eq_ignore_ascii_case("NULL"))
+        .map_or("NULL", |_| "linear");
     Ok(format!(
         "&nl_colm_forcing\n\
          \n\
@@ -806,7 +990,7 @@ fn render_single_point_forcing_nml(cfg: &ColmConfig, met_file: &str) -> Result<S
          \x20  DEF_forcing%endmo            = {em}\n\
          \x20  DEF_forcing%fprefix(1)       = {file}\n\
          \x20  DEF_forcing%vname            = 'Tair' 'Qair' 'Psurf' 'Precip' 'NULL' 'Wind' 'SWdown' 'LWdown'\n\
-         \x20  DEF_forcing%tintalgo         = 'linear' 'linear' 'linear' 'nearest' 'NULL' 'linear' 'coszen' 'linear'\n\
+         \x20  DEF_forcing%tintalgo         = 'linear' 'linear' 'linear' 'nearest' '{east}' 'linear' 'coszen' 'linear'\n\
          /\n",
         dir = nml_str(&ensure_trailing_slash(&dir_raw)),
         sy = s.year,
@@ -1092,6 +1276,23 @@ fn memory_gb(text: &str) -> Result<u32> {
     }
 }
 
+// Escape data inserted into an existing double-quoted Bash word.
+fn shell_data(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`")
+}
+
+fn scheduler_word(value: &str) -> String {
+    if value.contains(char::is_whitespace) || value.contains(['"', '\'', '\\']) {
+        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        value.to_owned()
+    }
+}
+
 fn scheduler_header(
     cfg: &ColmConfig,
     job_name: &str,
@@ -1102,14 +1303,14 @@ fn scheduler_header(
     let mut lines = vec!["#!/bin/bash".to_owned()];
     match cfg.execution.target {
         crate::schema::ExecutionTarget::Slurm => {
-            lines.push(format!("#SBATCH --job-name={job_name}"));
+            lines.push(format!("#SBATCH --job-name={}", scheduler_word(job_name)));
             if let Some(p) = res.and_then(|r| r.partition.as_deref()) {
                 lines.push(format!("#SBATCH --partition={p}"));
             }
             if let Some(a) = res.and_then(|r| r.account.as_deref()) {
                 lines.push(format!("#SBATCH --account={a}"));
             }
-            lines.push(format!("#SBATCH --chdir={root}"));
+            lines.push(format!("#SBATCH --chdir={}", scheduler_word(root)));
             let nodes = if single_node {
                 1
             } else {
@@ -1136,8 +1337,14 @@ fn scheduler_header(
             if let Some(ex) = res.and_then(|r| r.exclude.as_deref()) {
                 lines.push(format!("#SBATCH --exclude={ex}"));
             }
-            lines.push(format!("#SBATCH --output={root}/logs/{job_name}_%j.out"));
-            lines.push(format!("#SBATCH --error={root}/logs/{job_name}_%j.err"));
+            lines.push(format!(
+                "#SBATCH --output={}",
+                scheduler_word(&format!("{root}/logs/{job_name}_%j.out"))
+            ));
+            lines.push(format!(
+                "#SBATCH --error={}",
+                scheduler_word(&format!("{root}/logs/{job_name}_%j.err"))
+            ));
             if let Some(r) = res {
                 for d in &r.directives {
                     lines.push(format!("#SBATCH {d}"));
@@ -1166,8 +1373,8 @@ fn scheduler_header(
             };
             lines.extend(colm_remote::sched::directives(
                 colm_remote::sched::Scheduler::parse(target.as_str())?,
-                job_name,
-                &format!("{root}/logs/{job_name}.log"),
+                &scheduler_word(job_name),
+                &scheduler_word(&format!("{root}/logs/{job_name}.log")),
                 &resources,
             )?);
         }
@@ -1186,7 +1393,7 @@ fn scheduler_header(
         }
     }
     for (k, v) in envs {
-        lines.push(format!("export {k}=\"{v}\""));
+        lines.push(format!("export {k}=\"{}\"", shell_data(&v)));
     }
     let fallback_cpus = res.and_then(|r| r.cpus_per_task).unwrap_or(64);
     let multi_rank = !single_node
@@ -1230,9 +1437,56 @@ fn crop_flag(cfg: &ColmConfig) -> &'static str {
     }
 }
 
-fn render_prep_script(cfg: &ColmConfig, root: &str, prep_cases: &[PathBuf]) -> Result<String> {
+// Use the same per-case arguments in preparation, branch preflight and every segment.
+// A remote upload may leave module files from a previous render in the target directory.
+fn render_runtime_setup<'a>(plans: impl Iterator<Item = &'a SegmentPlan>) -> String {
+    let mut schedules = String::new();
+    for plan in plans {
+        let name =
+            colm_remote::ssh::quote(&plan.dir.file_name().unwrap_or_default().to_string_lossy());
+        let years = match &plan.years {
+            Some(years) => format!(
+                "FIRST_YEAR={:04}; LAST_YEAR={:04}; FIRST_LABEL={}",
+                years.start(),
+                years.end(),
+                plan.start_label
+            ),
+            None => "FIRST_YEAR=''".to_owned(),
+        };
+        schedules.push_str(&format!(
+            "  {name}) RUN_ARGS=(--case-outputs{}); EXPECTED_MODULES='{}'; {years} ;;\n",
+            plan.model_flags, plan.modules,
+        ));
+    }
+    format!(
+        r#"CASE_BASE="${{CASE_DIR%/}}"
+case "${{CASE_BASE##*/}}" in
+{schedules}  *) echo "Unknown case: $CASE_DIR" >&2; exit 2 ;;
+esac
+FOUND_MODULES=""
+if [ -f "$CASE_DIR/cdr.toml" ]; then
+  FOUND_MODULES=cdr
+  RUN_ARGS+=(--cdr "$CASE_DIR/cdr.toml")
+fi
+if [ -f "$CASE_DIR/hybrid.toml" ]; then
+  FOUND_MODULES="${{FOUND_MODULES:+cdr }}hybrid"
+  RUN_ARGS+=(--hybrid "$CASE_DIR/hybrid.toml")
+fi
+if [ "$FOUND_MODULES" != "$EXPECTED_MODULES" ]; then
+  echo "Module mismatch in $CASE_DIR: expected [$EXPECTED_MODULES], found [$FOUND_MODULES]" >&2
+  exit 1
+fi"#
+    )
+}
+
+fn render_prep_script(
+    cfg: &ColmConfig,
+    root: &str,
+    prep_cases: &[PathBuf],
+    runtime_setup: &str,
+) -> Result<String> {
     let hdr = scheduler_header(cfg, &format!("{}_prep", cfg.name), root, true)?;
-    let bin = bin_dir(cfg, root);
+    let bin = shell_data(&bin_dir(cfg, root));
     let lc = cfg.case.land_cover.as_str();
     let sg = cfg.case.subgrid.as_str();
     let river_flag = if cfg
@@ -1260,7 +1514,7 @@ fn render_prep_script(cfg: &ColmConfig, root: &str, prep_cases: &[PathBuf]) -> R
     };
     let case_list = prep_cases
         .iter()
-        .map(|p| format!("\"{}\"", p.display()))
+        .map(|p| format!("\"{}\"", shell_data(&p.to_string_lossy())))
         .collect::<Vec<_>>()
         .join(" ");
     Ok(format!(
@@ -1268,10 +1522,7 @@ fn render_prep_script(cfg: &ColmConfig, root: &str, prep_cases: &[PathBuf]) -> R
 
 BIN="{bin}"
 for CASE_DIR in {case_list}; do
-  RUN_ARGS=(--case-outputs{crop_flag})
-  if [ -f "$CASE_DIR/cdr.toml" ]; then
-    RUN_ARGS+=(--cdr "$CASE_DIR/cdr.toml")
-  fi
+{runtime_setup}
   echo "[$(date)] Running mksrfdata-rs for $CASE_DIR..."
   "$BIN/mksrfdata-rs" "$CASE_DIR/case.nml" --land-cover {lc} --subgrid {sg}{grid_kind_flag}{crop_flag}
   echo "[$(date)] Running mkinidata-rs for $CASE_DIR..."
@@ -1292,30 +1543,11 @@ const REQUIRE_RESTART: &str = r#"require_restart() {
   return 1
 }"#;
 
-fn render_segment_script<'a>(
-    cfg: &ColmConfig,
-    root: &str,
-    plans: impl Iterator<Item = &'a SegmentPlan>,
-) -> Result<String> {
-    let mut schedules = String::new();
-    for plan in plans {
-        if let Some(years) = &plan.years {
-            schedules.push_str(&format!(
-                "    {}) FIRST_YEAR={:04}; LAST_YEAR={:04}; FIRST_LABEL={} ;;\n",
-                colm_remote::ssh::quote(
-                    &plan.dir.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                years.start(),
-                years.end(),
-                plan.start_label,
-            ));
-        }
-    }
+fn render_segment_script(cfg: &ColmConfig, root: &str, runtime_setup: &str) -> Result<String> {
     let hdr = scheduler_header(cfg, &format!("{}_seg", cfg.name), root, false)?;
-    let bin = bin_dir(cfg, root);
-    let crop_flag = crop_flag(cfg);
+    let bin = shell_data(&bin_dir(cfg, root));
     let lc = cfg.case.land_cover.as_str();
-    let case_name = &cfg.name;
+    let case_name = shell_data(&cfg.name);
     let res = cfg.execution.resources.as_ref();
     let total_ranks = u64::from(res.and_then(|r| r.nodes).unwrap_or(1))
         * u64::from(res.and_then(|r| r.ntasks_per_node).unwrap_or(1));
@@ -1345,19 +1577,13 @@ if [ -z "$CASE_DIR" ]; then
 fi
 BIN="{bin}"
 OUT="$CASE_DIR/out/{case_name}"
-RUN_ARGS=(--case-outputs{crop_flag})
-if [ -f "$CASE_DIR/cdr.toml" ]; then
-  RUN_ARGS+=(--cdr "$CASE_DIR/cdr.toml")
-fi
+{runtime_setup}
 
 mkdir -p "$OUT/history" "$OUT/.colm-spmd"
 rm -f "$OUT/.colm-spmd"/endpoint-*
 
 if [ -n "$YEAR" ] && [ "$YEAR" != "all" ]; then
-  CASE_BASE="${{CASE_DIR%/}}"
-  case "${{CASE_BASE##*/}}" in
-{schedules}    *) echo "Unknown yearly case: $CASE_DIR" >&2; exit 2 ;;
-  esac
+  [ -n "$FIRST_YEAR" ] || {{ echo "Not a yearly case: $CASE_DIR" >&2; exit 2; }}
   [[ "$YEAR" =~ ^[0-9]{{4,}}$ ]] && [ "$YEAR" -ge "$FIRST_YEAR" ] && [ "$YEAR" -le "$LAST_YEAR" ] || exit 2
   NEXT_YEAR=$(printf '%04d' "$((10#$YEAR + 1))")
   test -f "$CASE_DIR/case_${{YEAR}}.nml"
@@ -1390,15 +1616,15 @@ fn render_branch_script(
     spinup_case: &Path,
     targets: &[PathBuf],
     branch_year: i32,
+    runtime_setup: &str,
 ) -> Result<String> {
     let hdr = scheduler_header(cfg, &format!("{}_branch", cfg.name), root, true)?;
-    let bin = bin_dir(cfg, root);
-    let crop_flag = crop_flag(cfg);
+    let bin = shell_data(&bin_dir(cfg, root));
     let lc = cfg.case.land_cover.as_str();
-    let case_name = &cfg.name;
+    let case_name = shell_data(&cfg.name);
     let target_list = targets
         .iter()
-        .map(|p| format!("\"{}\"", p.display()))
+        .map(|p| format!("\"{}\"", shell_data(&p.to_string_lossy())))
         .collect::<Vec<_>>()
         .join(" ");
     Ok(format!(
@@ -1410,8 +1636,12 @@ SRC_RST="$SPINUP_OUT/restart/{branch_year:04}-001-00000"
 {REQUIRE_RESTART}
 require_restart "$SRC_RST" "{case_name}"
 
-for TARGET_CASE in {target_list}; do
-  TARGET_OUT="$TARGET_CASE/out/{case_name}"
+for CASE_DIR in {target_list}; do
+{runtime_setup}
+  if [ -n "$FIRST_YEAR" ]; then
+    cp -f "$CASE_DIR/case_${{FIRST_YEAR}}.nml" "$CASE_DIR/case.nml"
+  fi
+  TARGET_OUT="$CASE_DIR/out/{case_name}"
   TARGET_RST="$TARGET_OUT/restart/{branch_year:04}-001-00000"
   BACKUP_RST="${{TARGET_RST}}.cold_backup"
   mkdir -p "$TARGET_OUT/restart" "$TARGET_OUT/history" "$TARGET_OUT/.colm-spmd"
@@ -1428,19 +1658,129 @@ for TARGET_CASE in {target_list}; do
   cp -a "$SRC_RST" "$TARGET_RST"
   rm -rf "$TARGET_OUT/history/"*
   rm -f "$TARGET_OUT/.colm-spmd/"endpoint-*
-  if [ -f "$TARGET_CASE/case_{branch_year:04}.nml" ]; then
-    cp -f "$TARGET_CASE/case_{branch_year:04}.nml" "$TARGET_CASE/case.nml"
-  fi
-  RUN_ARGS=(--case-outputs{crop_flag})
-  if [ -f "$TARGET_CASE/cdr.toml" ]; then
-    RUN_ARGS+=(--cdr "$TARGET_CASE/cdr.toml")
-  fi
-  "$BIN/colm-rs" "$TARGET_CASE" --land-cover {lc} "${{RUN_ARGS[@]}}" --preflight
+  "$BIN/colm-rs" "$CASE_DIR" --land-cover {lc} "${{RUN_ARGS[@]}}" --preflight
 done
 echo "[$(date)] Branch completed cleanly"
 "#,
-        spinup_case.display()
+        shell_data(&spinup_case.to_string_lossy())
     ))
+}
+
+impl EvaluationConfig {
+    pub fn metrics_args(&self, obs: &str, run: &TimeRange) -> Result<Vec<String>> {
+        colm_hist::obs::validate_pair_vars(&self.vars).context("evaluation.vars")?;
+        if self.min_coverage.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+            bail!("evaluation.min_coverage must be within 0..=1");
+        }
+        let mut args = vec!["--obs".into(), obs.to_owned()];
+        if self.corrected {
+            args.extend(["--corrected".into(), "1".into()]);
+        }
+        if let Some(freq) = &self.history_freq {
+            args.extend(["--history-freq".into(), freq.clone()]);
+        }
+        for var in &self.vars {
+            args.extend(["--pairs-var".into(), var.clone()]);
+        }
+        if let Some(coverage) = self.min_coverage {
+            args.extend(["--min-coverage".into(), coverage.to_string()]);
+        }
+        // metrics --spinup counts records, so use an absolute civil cutoff for whole years.
+        if let Some(years) = self.spinup_skip_years.filter(|&years| years > 0) {
+            let start = SimpleDate::parse(&run.start)?;
+            let (year, month, day, sec) = colm_case::spinup_cutoff(
+                (
+                    start.year,
+                    start.month,
+                    start.day,
+                    run.start_sec.unwrap_or(0),
+                ),
+                colm_case::Spinup { years, repeat: 1 },
+            )
+            .context("evaluation.spinup_skip_years")?;
+            let (year, doy, sec) = SimpleDate { year, month, day }.restart_time(sec)?;
+            anyhow::ensure!(
+                (1..=9999).contains(&year),
+                "evaluation.spinup_skip_years yields calendar year {year} outside 1..=9999"
+            );
+            let end = SimpleDate::parse(&run.end)?.restart_time(run.end_sec.unwrap_or(86_400))?;
+            anyhow::ensure!(
+                (year, doy, sec) < end,
+                "evaluation.spinup_skip_years leaves no time to evaluate before time.run.end"
+            );
+            let days_before = |year: i32| {
+                let y = i64::from(year) - 1;
+                365 * y + y / 4 - y / 100 + y / 400
+            };
+            let days = days_before(year) - days_before(1970) + i64::from(doy) - 1;
+            args.extend([
+                "--from".into(),
+                (days * 86_400 + i64::from(sec)).to_string(),
+            ]);
+        }
+        Ok(args)
+    }
+}
+
+impl ExecutionConfig {
+    pub fn run_args(&self, workspace_root: Option<&str>) -> Vec<String> {
+        let mut args = vec![
+            "--engine".into(),
+            self.engine.as_str().into(),
+            "--preprocessors".into(),
+            self.preprocessors.as_str().into(),
+            "--stream".into(),
+            "1".into(),
+        ];
+        if let Some(version) = self
+            .model_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("official"))
+        {
+            args.extend(["--model-version".into(), version.to_owned()]);
+            if let Some(root) = workspace_root {
+                args.extend(["--workspace-root".into(), root.to_owned()]);
+            }
+        }
+        args
+    }
+}
+
+fn render_finish_script(
+    cfg: &ColmConfig,
+    root: &str,
+    experiments: &[SegmentPlan],
+    workspace_root: Option<&str>,
+) -> Result<String> {
+    use colm_remote::ssh::quote;
+    let mut lines = vec![
+        scheduler_header(cfg, &format!("{}_finish", cfg.name), root, true)?,
+        format!("ROOT={}", quote(root)),
+        format!("CLI={}", quote(&format!("{}/colm-cli", bin_dir(cfg, root)))),
+    ];
+    let shell_args = |args: &[String]| args.iter().map(|v| quote(v)).collect::<Vec<_>>().join(" ");
+    for plan in experiments.iter().filter(|p| !p.metrics.is_empty()) {
+        lines.push(format!(
+            r#""$CLI" metrics {} {}"#,
+            quote(&plan.dir.to_string_lossy()),
+            shell_args(&plan.metrics)
+        ));
+    }
+    if cfg.study.is_some() {
+        // study-run reads the resolved kernel frozen by study-create from study.json.
+        let workspace = workspace_root.map(|s| input_path(cfg, s)).transpose()?;
+        let args = cfg.execution.run_args(workspace.as_deref());
+        lines
+            .push(r#"STUDY=$("$CLI" study-create "$ROOT/cases" --spec "$ROOT/study.json")"#.into());
+        lines.push(r#"test -n "$STUDY" || { echo "study-create returned an empty study directory" >&2; exit 1; }"#.into());
+        lines.push(format!(
+            r#""$CLI" study-run "$STUDY" {}"#,
+            shell_args(&args)
+        ));
+    }
+    lines.push(String::new());
+    Ok(lines.join("\n"))
 }
 
 fn render_submit_script(
@@ -1448,42 +1788,41 @@ fn render_submit_script(
     root: &str,
     spinup_plan: Option<&SegmentPlan>,
     experiments: &[SegmentPlan],
+    finish: bool,
 ) -> String {
     let target = cfg.execution.target;
     let ext = script_ext(target);
-    let submit_simple = |script: &str, dep: Option<&str>, name: Option<&str>| -> String {
+    let submit_simple = |name: &str, dependencies: &[String]| -> String {
+        use crate::schema::ExecutionTarget;
+        let script = format!(r#""$ROOT/scripts/{name}.{ext}""#);
+        let dep = if dependencies.is_empty() {
+            String::new()
+        } else {
+            match target {
+                ExecutionTarget::Lsf => {
+                    let done = dependencies
+                        .iter()
+                        .map(|id| format!("done({id})"))
+                        .collect::<Vec<_>>()
+                        .join(" && ");
+                    format!(r#" -w "{done}""#)
+                }
+                ExecutionTarget::Pbs => {
+                    format!(r#" -W depend=afterok:"{}""#, dependencies.join(":"))
+                }
+                _ => format!(r#" --dependency=afterok:"{}""#, dependencies.join(":")),
+            }
+        };
         match target {
-            crate::schema::ExecutionTarget::Pbs => {
-                let d = dep
-                    .map(|p| format!(" -W depend=afterok:{p}"))
-                    .unwrap_or_default();
-                let n = name.map(|nm| format!(" -N {nm}")).unwrap_or_default();
-                format!("qsub{d}{n} {script}")
+            ExecutionTarget::Pbs => format!("qsub{dep} {script}"),
+            ExecutionTarget::Lsf => {
+                format!(r"bsub{dep} < {script} | sed -n 's/.*<\([0-9][0-9]*\)>.*/\1/p'")
             }
-            crate::schema::ExecutionTarget::Lsf => {
-                let d = dep
-                    .map(|p| format!(" -w \"done({p})\""))
-                    .unwrap_or_default();
-                let n = name.map(|nm| format!(" -J {nm}")).unwrap_or_default();
-                format!("bsub{d}{n} < {script} | sed -n 's/.*<\\([0-9][0-9]*\\)>.*/\\1/p'")
-            }
-            _ => {
-                let d = dep
-                    .map(|p| format!(" --dependency=afterok:{p}"))
-                    .unwrap_or_default();
-                let n = name
-                    .map(|nm| {
-                        format!(
-                            " --job-name=\"{nm}\" --output=\"$ROOT/logs/{nm}_%j.out\" --error=\"$ROOT/logs/{nm}_%j.err\""
-                        )
-                    })
-                    .unwrap_or_default();
-                format!("sbatch --parsable{d}{n} {script}")
-            }
+            _ => format!("sbatch --parsable{dep} {script}"),
         }
     };
     let submit_seg = |dep: &str, name: &str, case_dir: &Path, year_arg: &str| -> String {
-        let dir_s = case_dir.display();
+        let dir_s = shell_data(&case_dir.to_string_lossy());
         match target {
             crate::schema::ExecutionTarget::Pbs => format!(
                 "qsub -W depend=afterok:{dep} -N \"{name}\" -o \"$ROOT/logs/{name}.log\" -v CASE_DIR=\"{dir_s}\",YEAR=\"{year_arg}\" \"$ROOT/scripts/run_segment.{ext}\""
@@ -1500,11 +1839,8 @@ fn render_submit_script(
     let mut lines = vec![
         "#!/bin/bash".to_owned(),
         "set -euo pipefail".to_owned(),
-        format!("ROOT=\"{root}\""),
-        format!(
-            "PREP_ID=$({})",
-            submit_simple(&format!("\"$ROOT/scripts/prep.{ext}\""), None, None)
-        ),
+        format!("ROOT=\"{}\"", shell_data(root)),
+        format!("PREP_ID=$({})", submit_simple("prep", &[])),
         "echo \"PREP=$PREP_ID\"".to_owned(),
         "BRANCH_DEP=\"$PREP_ID\"".to_owned(),
     ];
@@ -1532,17 +1868,14 @@ fn render_submit_script(
         }
         lines.push(format!(
             "BR_ID=$({})",
-            submit_simple(
-                &format!("\"$ROOT/scripts/branch_from_spinup.{ext}\""),
-                Some("$PREV"),
-                None
-            )
+            submit_simple("branch_from_spinup", &["$PREV".into()])
         ));
         lines.push("echo \"BRANCH=$BR_ID\"".to_owned());
         lines.push("BRANCH_DEP=\"$BR_ID\"".to_owned());
     }
-    for plan in experiments {
-        let id = &plan.id;
+    let mut dependencies = Vec::new();
+    for (i, plan) in experiments.iter().enumerate() {
+        let id = shell_data(&plan.id);
         let dir = &plan.dir;
         lines.push("PREV=\"$BRANCH_DEP\"".to_owned());
         if let Some(years) = &plan.years {
@@ -1562,6 +1895,17 @@ fn render_submit_script(
             lines.push(format!("echo \"{id}_ALL=$JID\""));
             lines.push("PREV=\"$JID\"".to_owned());
         }
+        if finish {
+            lines.push(format!(
+                r#"FINAL_{i}="${{PREV:?missing final segment job ID}}""#
+            ));
+            dependencies.push(format!("$FINAL_{i}"));
+        }
+    }
+    if finish {
+        let submit = submit_simple("finish", &dependencies);
+        lines.push(format!("FINISH_ID=$({submit})"));
+        lines.push(r#"echo "FINISH=${FINISH_ID:?missing finish job ID}""#.to_owned());
     }
     lines.push(String::new());
     lines.join("\n")

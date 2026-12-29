@@ -3,9 +3,8 @@
 //! 两者都只能从上游源码得到，而上游会变 —— 所以生成、入库、由 drift 测试守住，
 //! 与 `colm-schema` 的字段表、`colm-hist` 的闸门表同一套办法。
 //!
-//! 扫的是 `vendor/CoLM202X` 下**除 `MOD_Namelist.F90` 之外**的全部 `.F90`。
-//! 排除它是必须的：每个字段都在那里声明并出现在 `namelist` 语句里，
-//! 一并扫的话「这个字段用在哪」这个问题的答案永远是「到处都用」。
+//! 扫描 `vendor/CoLM202X` 下的 `.F90`。在 `MOD_Namelist.F90` 中，
+//! 宏依赖只统计构造和创建路径的语句，避免把声明、namelist 字段清单及广播算作使用。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -134,18 +133,8 @@ pub fn scan(root: &Path) -> Result<Usage> {
             .to_string_lossy()
             .replace('\\', "/");
         let text = std::fs::read_to_string(&path)?;
-        // **取值要扫 MOD_Namelist.F90，守护不能扫它** —— 两个问题的范围不同。
-        //
-        // 取值：几个枚举的规范取值只写在那里的校验分支里，连大小写归一一起做
-        // （`CASE ('CAPPA2003', 'Cappa2003', 'cappa2003')`）。排除它就整个丢失。
-        //
-        // 守护：每个字段都在那里声明并出现在 `namelist` 语句里，
-        // 一并扫的话「这个字段用在哪」的答案永远是「到处都用」，全部判成无守护。
+        // 枚举也要扫 MOD_Namelist.F90 中的校验和大小写归一分支。
         scan_values(&text, &mut values);
-        if is_namelist {
-            continue;
-        }
-
         let mut stack: Vec<String> = Vec::new();
         for line in text.lines() {
             if let Some(m) = ifdef_macro(line) {
@@ -176,7 +165,19 @@ pub fn scan(root: &Path) -> Result<Usage> {
                 branch.clear();
                 continue;
             }
-            for name in def_names(&executable_text(line)) {
+            let code = executable_text(line);
+            // read_namelist 在通用初始化中拼接并创建输出目录。只看外部模块，
+            // 会把 DEF_dir_output 误归到也用它写参数的 CatchLateralFlow。
+            if is_namelist
+                && !code.contains("//")
+                && !code
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("call make_directory(")
+            {
+                continue;
+            }
+            for name in def_names(&code) {
                 let g: BTreeSet<String> = stack.iter().filter(|s| !s.is_empty()).cloned().collect();
                 guards.entry(name.clone()).or_default().push(g);
                 files.entry(name).or_default().insert(rel.clone());
@@ -232,10 +233,23 @@ pub fn scan(root: &Path) -> Result<Usage> {
         values: values
             .into_iter()
             .map(|(k, v)| (k, canonical(v)))
-            .filter(|(_, v)| v.len() >= 2)
+            .filter(|(name, v)| v.len() >= 2 && !path_placeholders(name, v))
             .collect(),
         requires,
     })
+}
+
+/// CaMa 的 `CASE ('', 'null', 'none', ...)` 只检测缺省文件，实际路径走 CASE DEFAULT。
+/// 只按完整单词识别路径字段，保留名称含 profile 等子串的科学选项。
+fn path_placeholders(name: &str, values: &[String]) -> bool {
+    name.split(['_', '%']).any(|word| {
+        matches!(
+            word.to_ascii_lowercase().as_str(),
+            "file" | "dir" | "path" | "namelist"
+        )
+    }) && values
+        .iter()
+        .all(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "" | "null" | "none"))
 }
 
 /// 大小写别名合并成一个选项。
@@ -522,6 +536,32 @@ mod tests {
             ifdef_macro("#if defined(A) && !defined(B)"),
             Some(String::new())
         );
+    }
+
+    #[test]
+    fn path_sentinels_do_not_close_file_inputs_or_open_scientific_enums() {
+        let values = ["".into(), "NONE".into(), "null".into()];
+        assert!(path_placeholders("DEF_UnitCatchment_file", &values));
+        assert!(path_placeholders("DEF_INIT%FiLe", &values));
+        assert!(!path_placeholders("DEF_profile", &values));
+        assert!(!path_placeholders("DEF_PROCESS_MODE", &values));
+        assert!(!path_placeholders(
+            "DEF_file_mode",
+            &["NONE".into(), "DAILY".into()]
+        ));
+    }
+
+    #[test]
+    fn vendor_paths_are_open_and_the_output_root_is_common_to_all_models() {
+        let usage =
+            scan(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/CoLM202X")).unwrap();
+        assert!(!usage.values.contains_key("DEF_UnitCatchment_file"));
+        assert!(!usage.requires.contains_key("DEF_dir_output"));
+        assert_eq!(
+            usage.requires["DEF_USE_EstimatedRiverDepth"],
+            ["CatchLateralFlow"]
+        );
+        assert!(usage.values["DEF_HIST_FREQ"].contains(&"DAILY".to_owned()));
     }
 
     #[test]

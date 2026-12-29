@@ -421,7 +421,7 @@ pub fn launch(scheduler: Scheduler) -> &'static str {
         Scheduler::Slurm => SLURM_LAUNCH,
         Scheduler::Pbs => {
             r#"echo pbs > scheduler
-OUT=$(qsub script.sh 2>&1) || { echo "qsub failed: $OUT" >&2; exit 1; }
+OUT=$(qsub script.sh) || { echo "qsub failed: $OUT" >&2; exit 1; }
 ID=$(echo "$OUT" | tail -n 1)
 case "$ID" in ''|*[!A-Za-z0-9._-]*) echo "qsub gave no job id: $OUT" >&2; exit 1;; esac
 echo "$ID" > sched_id
@@ -495,8 +495,8 @@ bare)
   # pid 文件还没出现时作业可能正在提交（占位已建、launch 还没落盘）：这时既不是 running 也不是 lost。
   P=${ID:-$(cat pid 2>/dev/null)}
   case "$P" in
-  ''|*[!0-9]*) echo "state=unknown" ;;
-  *) if kill -0 "$P" 2>/dev/null; then echo "state=running"; else lost_confirmed "the job process is gone"; fi ;;
+  ''|*[!0-9]*|0|1) echo "state=unknown" ;;
+  *) if kill -0 "$P" 2>/dev/null || kill -0 -- -"$P" 2>/dev/null; then echo "state=running"; else lost_confirmed "the job process group is gone"; fi ;;
   esac ;;
 slurm)
   # squeue 管“还在不在队列”，sacct 管“怎么结束的”。两条都正常回答才算查无记录；需要的那条命令
@@ -542,10 +542,10 @@ slurm)
     fi
   fi ;;
 pbs)
-  QF=$(qstat -f "$ID" 2>/dev/null); SQ=$?
+  QF=$(qstat -f "$ID" 2>&1); SQ=$?
   QERR=
   if [ "$SQ" -ne 0 ]; then
-    QERR=$(one_line "$(qstat -f "$ID" 2>&1)")
+    QERR=$(one_line "$QF")
     if job_not_found "$QERR"; then SQ=0; QF=; fi
   fi
   QSTATE=$(printf '%s\n' "$QF" | sed -n 's/^ *job_state = *//p' | head -n 1)
@@ -554,14 +554,18 @@ pbs)
   R|E|B) echo "state=running"; echo "detail=$QSTATE" ;;
   *)
     # 活动查询没有答案，或者它给的是 C/F/X 这类已经结束的状态：再去 qstat -x 找结束方式。
-    HF=$(qstat -xf "$ID" 2>/dev/null); SH=$?
+    HF=$(qstat -xf "$ID" 2>&1); SH=$?
     HERR=
     if [ "$SH" -ne 0 ]; then
-      HERR=$(one_line "$(qstat -xf "$ID" 2>&1)")
+      HERR=$(one_line "$HF")
       if job_not_found "$HERR"; then SH=0; HF=; fi
+      case "$HERR" in
+      *"invalid option"*|*"illegal option"*|*"unrecognized option"*|*"Job History"*"disabled"*|*"history"*"not enabled"*|*"history"*"disabled"*|*"not configured"*"history"*) SH=0; HF= ;;
+      esac
     fi
+    case "$QSTATE" in C|F|X) if [ -z "$HF" ] || [ "$SH" -ne 0 ]; then HF=$QF; SH=0; fi ;; esac
     HSTATE=$(printf '%s\n' "$HF" | sed -n 's/^ *job_state = *//p' | head -n 1)
-    HEXIT=$(printf '%s\n' "$HF" | sed -n 's/^ *Exit_status = */exit /p' | head -n 1)
+    HEXIT=$(printf '%s\n' "$HF" | sed -n 's/^ *[Ee]xit_status = */exit /p' | head -n 1)
     if [ "$SH" -ne 0 ]; then
       if [ "$SQ" -eq 0 ] && [ -n "$QSTATE" ]; then
         # 活动查询自己说了 C/F/X：调度器已经确认结束，历史查询失败不改变这一点。
@@ -573,7 +577,8 @@ pbs)
       case "$HSTATE" in
       C|F|X)
         case "$HEXIT" in
-        "exit 0"|"") lost_confirmed "$HSTATE${HEXIT:+ $HEXIT}" ;;
+        "") if [ -f cancel_requested ]; then lost_confirmed "CANCELLED by request (PBS $HSTATE)"; else lost_confirmed "$HSTATE"; fi ;;
+        "exit 0") lost_confirmed "$HSTATE $HEXIT" ;;
         *)
           # 取消请求被收下之后出现的非零退出就是它在确认取消；没发过取消那是作业自己失败。
           if [ -f cancel_requested ]; then lost_confirmed "CANCELLED by request (PBS $HSTATE $HEXIT)"
@@ -582,7 +587,11 @@ pbs)
       *) lost_unconfirmed "$HSTATE${HEXIT:+ $HEXIT}" ;;
       esac
     elif [ "$SQ" -eq 0 ] && [ -z "$QSTATE" ]; then
-      lost_unconfirmed ""
+      if [ -n "$QERR" ] && grep -qx queued cancel_requested 2>/dev/null; then
+        lost_confirmed "CANCELLED by request (PBS queued job removed)"
+      else
+        lost_unconfirmed ""
+      fi
     else
       query_failed "qstat did not answer and qstat -xf has no record: $QERR"
     fi ;;
@@ -686,7 +695,10 @@ slurm) scancel "$ID" || exit $?; : > cancel_requested ;;
   P=$(cat pool) || exit 1; J=${PWD##*/}
   if mkdir "$P/claimed/$J" 2>/dev/null; then : > "$P/claimed/$J/cancelled"; else : > "$P/claimed/$J/cancel"; fi
   : > cancel_requested ;;
-pbs) qdel "$ID" || exit $?; : > cancel_requested ;;
+pbs)
+  PRIOR=$(qstat -f "$ID" 2>/dev/null | sed -n 's/^ *job_state = *//p' | head -n 1)
+  qdel "$ID" || exit $?
+  case "$PRIOR" in Q|H|W) echo queued > cancel_requested ;; *) touch cancel_requested ;; esac ;;
 lsf) bkill "$ID" || exit $?; : > cancel_requested ;;
 bare)
   P=$(cat pid) || exit 1
@@ -698,16 +710,28 @@ bare)
   [ "$(ps -o sid= -p "$P" | tr -d ' ')" = "$P" ] || { echo "job process session changed" >&2; exit 1; }
   tr '\000' '\n' < "/proc/$P/cmdline" | grep -Fxq -- './script.sh' || { echo "job process command changed" >&2; exit 1; }
   [ "$(sed 's/.*) //' "/proc/$P/stat" | awk '{print $20}')" = "$START" ] || { echo "job process was replaced" >&2; exit 1; }
-  kill -TERM -- -"$P" 2>/dev/null || exit 1
-  sleep 2
-  if kill -0 -- -"$P" 2>/dev/null; then
-    # A vanished group leader cannot be re-authenticated for escalation.
-    [ "$(sed 's/.*) //' "/proc/$P/stat" | awk '{print $20}')" = "$START" ] &&
-      [ "$(readlink "/proc/$P/cwd")" = "$(pwd -P)" ] &&
-      [ "$(ps -o sid= -p "$P" | tr -d ' ')" = "$P" ] || { echo "job identity changed during cancellation" >&2; exit 1; }
-    kill -KILL -- -"$P" 2>/dev/null || exit 1
-    sleep 1
-    if kill -0 -- -"$P" 2>/dev/null; then echo "job group still exists" >&2; exit 1; fi
+  # Keep start identities for the original session, since TERM can remove only the leader.
+  members() (
+    set -o pipefail
+    ps -eo pid=,pgid=,sid=,uid=,stat= | awk -v p="$P" -v u="$(id -u)" '$2==p && $3==p && $4==u && $5!~/^Z/ {print $1}' |
+    while read -r pid; do
+      awk -v pid="$pid" '{sub(/^.*\) /,""); print pid ":" $20}' "/proc/$pid/stat" 2>/dev/null || [ ! -e "/proc/$pid" ] || exit 1
+    done
+  )
+  ORIGINAL=$(members) || exit 1
+  printf '%s\n' "$ORIGINAL" | grep -Fxq "$P:$START" || { echo "job process was replaced" >&2; exit 1; }
+  # A group may exit between the identity check and the signal. Never mask a live-group failure.
+  signal_group() {
+    local failed=
+    if kill "$1" -- -"$P" 2>/dev/null; then sleep "$2"; else failed=yes; fi
+    REMAINING=$(members) || exit 1
+    if [ -n "$failed" ] && [ -n "$REMAINING" ]; then echo "cannot send $1 to job group $P" >&2; exit 1; fi
+  }
+  signal_group -TERM 2
+  if [ -n "$REMAINING" ]; then
+    printf '%s\n' "$REMAINING" | grep -Fxq -f <(printf '%s\n' "$ORIGINAL") || { echo "job identity changed during cancellation" >&2; exit 1; }
+    signal_group -KILL 1
+    if [ -n "$REMAINING" ]; then echo "job group still exists" >&2; exit 1; fi
   fi
   # 是我们停下的：退出码 143 之外再记一笔，状态说"已停止"而不是"失败"。
   [ -f exit_code ] || { echo 143 > exit_code; : > cancelled; } ;;

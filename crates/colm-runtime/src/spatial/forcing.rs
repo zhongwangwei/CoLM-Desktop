@@ -1131,8 +1131,10 @@ impl GriddedForcing {
         }
         // 缺测格按第一个变量的**上界**判（`metpreprocess(..., forcn_UB(1), ...)`）。
         let missing_cell = |i: usize| {
-            self.missing
-                .is_some_and(|missing| self.brackets[0].upper[i] == missing)
+            self.missing.is_some_and(|missing| {
+                let value = self.brackets[0].upper[i];
+                value.is_nan() || value == missing
+            })
         };
         let skipped = (0..n).into_par_iter().map(missing_cell).collect::<Vec<_>>();
         metpreprocess(self.config.dataset.trim(), &mut values, n, &skipped)?;

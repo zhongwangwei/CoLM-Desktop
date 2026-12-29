@@ -205,7 +205,7 @@ def parse_name(path):
 def scan(folder):
     """目录里所有能认出来的 history 文件：[(路径, 前缀, 族名, 后缀)]。"""
     found = []
-    for path in glob.glob(os.path.join(folder, "*_hist_*.nc")):
+    for path in glob.glob(os.path.join(glob.escape(os.fspath(folder)), "*_hist_*.nc")):
         parsed = parse_name(path)
         if parsed is not None:
             found.append((path, parsed[0], parsed[1], parsed[2]))
@@ -222,7 +222,7 @@ def resolve_folder(folder):
         return folder
     nested = [
         path
-        for path in sorted(glob.glob(os.path.join(folder, "out", "*", "history")))
+        for path in sorted(glob.glob(os.path.join(glob.escape(os.fspath(folder)), "out", "*", "history")))
         if os.path.isdir(path) and scan(path)
     ]
     if not nested:
@@ -637,7 +637,7 @@ def grid_geometry(dataset):
     # 格点 resolution 取 max：OpenBench 的 grid_res 是单一值，取大的一边保证覆盖粗方向。
     resolution = max(spacings) if spacings else None
 
-    west = east = south = north = None
+    extent = west = east = south = north = None
     boundary_pairs = None
     if (
         "lon_w" in dataset.variables
@@ -674,7 +674,7 @@ def grid_geometry(dataset):
     if crossing:
         return None, resolution, True, lon_centers
 
-    if west is None or south is None:
+    if west is None or south is None or north is None:
         # 没有边界变量时用中心点 ± 半个分辨率；只有一组中心点时推不出格子边界。
         if lon_spacing is None or lat_spacing is None:
             return None, resolution, False, lon_centers

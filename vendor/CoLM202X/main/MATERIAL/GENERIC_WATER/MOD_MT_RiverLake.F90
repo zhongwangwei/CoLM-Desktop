@@ -2604,7 +2604,7 @@ CONTAINS
       CALL vector_read_and_scatter(file_restart, tmpvec, numucat, &
          'mt_ucat_gdid_meta', ucat_data_address)
       IF (p_is_worker .and. numucat > 0) &
-         network_meta_matches = all(nint(tmpvec(:)) == ucat_gdid(:))
+         network_meta_matches = all(tmpvec(:) == real(ucat_gdid(:), r8))
       CALL vector_read_and_scatter(file_restart, tmpvec, numucat, &
          'mt_ucat_next_meta', ucat_data_address)
       IF (p_is_worker .and. numucat > 0) &

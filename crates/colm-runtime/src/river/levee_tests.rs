@@ -21,6 +21,7 @@ fn network() -> RiverNetwork {
         rivelv: vec![0.0],
         rivhgt: vec![rivhgt],
         rivlen: vec![rivlen],
+        topo_distance: None,
         rivman: vec![0.03],
         rivwth: vec![rivwth],
         rivare: vec![curve.rivare],

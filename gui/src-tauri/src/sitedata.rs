@@ -6,6 +6,7 @@
 //! 一律交给 `colm-cli site-new` 子进程，与 `forcing.rs` 的 `probe_forcing`
 //! 同一条路。
 
+use crate::sidecar::PreparationToken;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -370,6 +371,7 @@ pub async fn publish_station(
     source: String,
     options: StationPublishOptions,
 ) -> Result<serde_json::Value, String> {
+    let task = PreparationToken::new();
     let root = Path::new(&root);
     let input = Path::new(&source);
     if !input.is_absolute() || !input.is_file() {
@@ -423,11 +425,7 @@ pub async fn publish_station(
     } else {
         None
     };
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
-    let stage_name = format!(".colm-publish-{}-{nonce}.nc", std::process::id());
+    let stage_name = format!(".colm-publish-{}.nc", crate::station_table::staging_nonce());
     let met_stage = met.with_file_name(&stage_name);
     let site_stage = site.as_ref().map(|p| p.with_file_name(&stage_name));
     let met_path = met_stage.display().to_string();
@@ -439,6 +437,7 @@ pub async fn publish_station(
         return Err("临时文件名冲突，请重试".into());
     }
     let result = async {
+        task.check()?;
         let report = crate::forcing::repair_forcing(
             source,
             met_path.clone(),
@@ -447,6 +446,7 @@ pub async fn publish_station(
             Some(false),
         )
         .await?;
+        task.check()?;
         if report.unresolved != 0 {
             return Err(format!(
                 "仍有 {} 个未解决的强迫场缺测值 / Unresolved forcing gaps",
@@ -461,6 +461,7 @@ pub async fn publish_station(
             tauri::async_runtime::spawn_blocking(move || crate::forcing::probe_file(&met_path))
                 .await
                 .map_err(|e| e.to_string())??;
+        task.check()?;
         verify_station_forcing(&probe)?;
         let site_report = if let (Some(path), Some(stage)) = (&site, &site_stage) {
             let mut created = make_site(
@@ -479,10 +480,16 @@ pub async fn publish_station(
                 [stage.as_path(), met_stage.as_path()],
                 [path.as_path(), met.as_path()],
                 options.overwrite,
+                task,
             )?;
             Some(created)
         } else {
-            install_staged([met_stage.as_path()], [met.as_path()], options.overwrite)?;
+            install_staged(
+                [met_stage.as_path()],
+                [met.as_path()],
+                options.overwrite,
+                task,
+            )?;
             None
         };
         Ok(serde_json::json!({"site":site_report,"met":met,"report":report}))
@@ -503,13 +510,14 @@ fn install_pair(
     if staged[0] == staged[1] || final_paths[0] == final_paths[1] {
         return Err("站点与强迫场必须使用不同文件".into());
     }
-    install_staged(staged, final_paths, true)
+    install_staged(staged, final_paths, true, PreparationToken::new())
 }
 
 fn install_staged<const N: usize>(
     staged: [&Path; N],
     final_paths: [&Path; N],
     overwrite: bool,
+    task: PreparationToken,
 ) -> Result<(), String> {
     for (source, destination) in staged.iter().zip(final_paths.iter()) {
         if source
@@ -554,6 +562,8 @@ fn install_staged<const N: usize>(
         }
     }
 
+    // Commit the pair as one unit once publication starts, including any rollback.
+    task.check()?;
     // A competing writer can create either destination after preflight.
     if !overwrite {
         for index in 0..N {
@@ -736,7 +746,10 @@ fn authorized_destination(
         .and_then(|n| n.to_str())
         .and_then(|n| n.strip_suffix(suffix))
         .ok_or("产物文件名与类型不匹配")?;
-    station_destination(&root, id, site, &[source.to_path_buf()], true)
+    let source = source
+        .canonicalize()
+        .map_err(|e| format!("无法检查待安装产物：{e}"))?;
+    station_destination(&root, id, site, &[source], true)
 }
 
 /// 单个前处理产物安装到数据集目录（站点模式只产 `Sitedata/<X>_site.nc`，强迫场另一次
@@ -789,13 +802,9 @@ fn install_prepared_file_with_link(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "prepared.nc".into());
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or_default();
     let staged = parent.join(format!(
-        ".{name}.colm-install-{}-{nanos}",
-        std::process::id()
+        ".{name}.colm-install-{}",
+        crate::station_table::staging_nonce()
     ));
     let mut output = std::fs::File::create_new(&staged).map_err(|e| e.to_string())?;
     let copied = std::io::copy(&mut input, &mut output);

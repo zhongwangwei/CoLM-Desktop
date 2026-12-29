@@ -332,17 +332,12 @@ pub fn load_point_forcing_with_boundary_layer(
     load_point_forcing_with_options(path, boundary_layer, false)
 }
 
-/// 同 [`load_point_forcing_with_boundary_layer`]；`urban_snowfall` 对应 `DEF_URBAN_RUN`。
-///
-/// 上游 `MOD_Forcing.F90` 的 POINT 分支在城市运行时，降水槽位名为 `Rainf` 就把同时刻的
-/// `Snowf` 加进去（两条读法 `ncio_read_site_time` 与 `ncio_read_period_serial` 都是），
-/// 文件里没有 `Snowf` 时上游读失败停机。Urban-PLUMBER 正是把降水拆成这两个变量。
-/// 实测 AU-Preston 完整窗口：1994-06-27 21:00 有一条 `Snowf = 3.29e-8`、`Rainf = 0`，
-/// Rust 漏读后从这一步起与 Fortran 分叉（第 692 轮）。
+/// Like the Fortran POINT reader, combine Rainf and Snowf when both exist.
+/// The urban switch is retained for callers but does not control precipitation.
 pub fn load_point_forcing_with_options(
     path: impl AsRef<Path>,
     boundary_layer: Option<&BoundaryLayerSource>,
-    urban_snowfall: bool,
+    _urban_snowfall: bool,
 ) -> Result<PointForcingSeries> {
     let path = path.as_ref();
     let summary = summarize(path)?;
@@ -394,7 +389,7 @@ pub fn load_point_forcing_with_options(
         summary.steps,
         summary.step_seconds,
     )?;
-    if urban_snowfall && resolved.vname[3] == Some("Rainf") {
+    if resolved.vname[3] == Some("Rainf") && file.variable("Snowf").is_some() {
         let snowfall = slot_values(
             &file,
             path,
@@ -402,13 +397,7 @@ pub fn load_point_forcing_with_options(
             4,
             summary.steps,
             summary.step_seconds,
-        )
-        .with_context(|| {
-            format!(
-                "{}: an urban POINT run adds Snowf to Rainf, as MOD_Forcing.F90 does",
-                path.display()
-            )
-        })?;
+        )?;
         for (rain, snow) in precipitation.iter_mut().zip(snowfall) {
             *rain += snow;
         }
@@ -451,7 +440,7 @@ pub fn load_point_forcing_with_options(
     // `forc_hpbl`：打开 CBL 时从 `CBL_fprefix` 指的文件读 `CBL_vname`；否则只在主文件里顺带找
     // `blh`/`hpbl`（不打开 CBL 时没有任何地方用它）。
     let boundary_layer_height = match boundary_layer {
-        Some(source) => Some(boundary_layer_values(source, &time)?),
+        Some(source) => Some(boundary_layer_values(source, &time, &summary.time_units)?),
         None => optional_values(&file, path, &["blh", "hpbl"], summary.steps)?,
     };
     let mut frames = Vec::with_capacity(summary.steps);
@@ -485,7 +474,11 @@ pub fn load_point_forcing_with_options(
 
 /// 从单独的 CBL 文件按主文件的记录下标读边界层高度（米，不换算）。上游只按下标读、不核对时间；
 /// 这里要求两份文件的 `time` 逐条相同，时间轴对不上时直接报错，不按下标硬配。
-fn boundary_layer_values(source: &BoundaryLayerSource, time: &[f64]) -> Result<Vec<f64>> {
+fn boundary_layer_values(
+    source: &BoundaryLayerSource,
+    time: &[f64],
+    time_units: &str,
+) -> Result<Vec<f64>> {
     let path = source.path.as_path();
     let file = netcdf::open(path).with_context(|| {
         format!(
@@ -493,10 +486,14 @@ fn boundary_layer_values(source: &BoundaryLayerSource, time: &[f64]) -> Result<V
             path.display()
         )
     })?;
-    if file.variable("time").is_some() {
-        let own = values(&file, path, "time", time.len())?;
+    if let Some(axis) = file.variable("time") {
+        crate::gapfill::validate_cf_calendar(&axis)?;
+        let mut own = values(&file, path, "time", time.len())?;
+        crate::met::unix_seconds(&units(&file, "time")?, &mut own)?;
+        let mut main = time.to_vec();
+        crate::met::unix_seconds(time_units, &mut main)?;
         ensure!(
-            own == time,
+            own == main,
             "{} does not share the main POINT forcing time axis",
             path.display()
         );
@@ -571,8 +568,7 @@ fn values(file: &netcdf::File, path: &Path, name: &str, steps: usize) -> Result<
         "{name} in {} is not a one-point time series",
         path.display()
     );
-    let mut output: Vec<f64> = variable
-        .get_values(netcdf::Extents::All)
+    let output = crate::met::point_values(file, &variable)
         .with_context(|| format!("cannot read {name} from {}", path.display()))?;
     ensure!(
         output.len() == steps,
@@ -580,7 +576,6 @@ fn values(file: &netcdf::File, path: &Path, name: &str, steps: usize) -> Result<
         path.display(),
         output.len()
     );
-    crate::gapfill::normalize_declared_missing(file, name, &mut output);
     Ok(output)
 }
 
@@ -621,8 +616,7 @@ pub fn observation_heights(path: impl AsRef<Path>) -> Result<ObservationHeights>
             "{name} in {} is not a scalar, it is {dims:?}",
             path.display()
         );
-        let values: Vec<f64> = variable
-            .get_values(netcdf::Extents::All)
+        let values = crate::met::point_values(&file, &variable)
             .with_context(|| format!("cannot read {name} from {}", path.display()))?;
         let value = values
             .into_iter()

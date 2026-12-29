@@ -467,7 +467,10 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        crate::tools::terminate(&mut self.child);
+        // Earlier polls may already have reaped the process and released its PID.
+        if matches!(self.child.try_wait(), Ok(None)) {
+            crate::tools::terminate(&mut self.child);
+        }
         let _ = self.child.wait();
     }
 }

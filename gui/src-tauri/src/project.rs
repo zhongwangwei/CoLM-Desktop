@@ -1312,14 +1312,139 @@ pub async fn pick_parameter_file(
 #[path = "project_tests.rs"]
 mod project_tests;
 
-/// Open an existing local artifact with its platform-associated application.
+// Only the native picker can grant access to a directory or a single file.
+// The renderer can write the recent-path list, so it is not an authorization source.
+static OPEN_PICKS: std::sync::Mutex<Vec<(PathBuf, bool)>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn remember_open_pick(path: &str) {
+    if let Ok(path) = canonical_local_path(Path::new(path)) {
+        let mut picks = OPEN_PICKS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = path.is_dir();
+        if !picks.iter().any(|(p, d)| p == &path && *d == dir) {
+            picks.push((path, dir));
+        }
+    }
+}
+
+fn picked_artifact(path: &Path) -> bool {
+    OPEN_PICKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(selected, dir)| path == selected || (*dir && path.starts_with(selected)))
+}
+
+#[cfg(windows)]
+fn require_local_drive(path: &Path) -> Result<(), String> {
+    use std::path::{Component, Prefix};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        if let Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) = prefix.kind() {
+            let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+            // SAFETY: root is a live, NUL-terminated UTF-16 drive root. Allow removable, fixed, CD and RAM disks.
+            if matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6) {
+                return Ok(());
+            }
+        }
+    }
+    Err("请选择本机文件 / Local files only".into())
+}
+
+pub(crate) fn canonical_local_path(path: &Path) -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    require_local_drive(path)?;
+    let path = path.canonicalize().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    require_local_drive(&path)?;
+    Ok(path)
+}
+
+fn local_artifact(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("只能打开本机的绝对路径 / Local absolute path required".into());
+    }
+    let path = canonical_local_path(path)?;
+    let ext = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let metadata = path.metadata().map_err(|e| e.to_string())?;
+    if metadata.is_dir() {
+        if matches!(
+            ext.as_str(),
+            "app"
+                | "bundle"
+                | "plugin"
+                | "workflow"
+                | "action"
+                | "prefpane"
+                | "service"
+                | "kext"
+                | "pkg"
+                | "mpkg"
+                | "scptd"
+                | "saver"
+                | "appex"
+        ) || (cfg!(target_os = "macos") && path.join("Contents/Info.plist").is_file())
+        {
+            return Err("禁止打开应用程序包 / Application bundles are not documents".into());
+        }
+        return Ok(path);
+    }
+    const DOCUMENTS: &[&str] = &[
+        "txt", "md", "rst", "log", "out", "err", "diff", "patch", "json", "jsonl", "csv", "tsv",
+        "dat", "nml", "yaml", "yml", "toml", "ini", "xml", "f", "for", "f90", "f95", "f03", "f08",
+        "rs", "c", "cpp", "h", "hpp", "nc", "nc4", "h5", "hdf", "hdf5", "xlsx", "docx", "pptx",
+        "html", "htm", "pdf", "png", "jpg", "jpeg", "webp", "gif", "svg", "tif", "tiff",
+    ];
+    if !metadata.is_file() || !DOCUMENTS.contains(&ext.as_str()) {
+        return Err("只能打开文档或数据文件 / Only documents and data files can be opened".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 != 0 {
+            return Err("禁止打开可执行文件 / Cannot launch executable files".into());
+        }
+    }
+    Ok(path)
+}
+
+/// Open a document chosen by the user or an application-generated report.
 #[tauri::command]
-// Each platform builds `result` differently; the binding keeps the cfg branches statements.
+pub async fn open_path(path: String) -> Result<(), String> {
+    let path = local_artifact(Path::new(&path))?;
+    let report = crate::bench::root()
+        .ok()
+        .and_then(|root| root.canonicalize().ok())
+        .is_some_and(|root| path.starts_with(root));
+    if !report && !picked_artifact(&path) {
+        // History and assistant references can outlive a picker session.
+        let choice = rfd::AsyncMessageDialog::new()
+            .set_title("打开本地文件或目录 / Open local file or folder")
+            .set_description(format!(
+                "使用系统默认应用打开？ / Open with the default application?\n{}",
+                path.display()
+            ))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            .await;
+        if choice != rfd::MessageDialogResult::Yes {
+            return Err("已取消打开 / Open cancelled".into());
+        }
+    }
+    open_artifact(&path)
+}
+
 #[allow(clippy::let_and_return)]
-pub fn open_path(path: String) -> Result<(), String> {
-    let path = std::path::Path::new(&path)
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
+pub(crate) fn open_artifact(path: &Path) -> Result<(), String> {
+    if local_artifact(path)? != path {
+        return Err("文件位置已更改 / File location changed".into());
+    }
     #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("open");
     #[cfg(target_os = "linux")]
@@ -1328,7 +1453,7 @@ pub fn open_path(path: String) -> Result<(), String> {
     // opening the file, so pass a plain path and treat a successful launch as success.
     #[cfg(target_os = "windows")]
     let result = std::process::Command::new("explorer.exe")
-        .arg(plain_windows_path(&path.to_string_lossy()))
+        .arg(windows_shell_path(path)?)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("could not open artifact: {e}"));
@@ -1342,6 +1467,17 @@ pub fn open_path(path: String) -> Result<(), String> {
         }
     };
     result
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_shell_path(path: &Path) -> Result<PathBuf, String> {
+    let plain = PathBuf::from(plain_windows_path(
+        path.to_str().ok_or("Invalid Windows path")?,
+    ));
+    if canonical_local_path(&plain)? != path {
+        return Err("文件位置已更改 / File location changed".into());
+    }
+    Ok(plain)
 }
 
 /// `canonicalize` on Windows yields verbatim paths (`\\?\C:\…`, `\\?\UNC\server\…`);

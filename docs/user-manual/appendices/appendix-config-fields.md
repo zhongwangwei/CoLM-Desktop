@@ -2,8 +2,6 @@
 
 本表由 `xtask parameter-audit` 的 schema 字段表生成；类型与默认值使用 namelist 展示格式，覆盖桌面端当前 schema。默认值来自当前目录，并非冻结模型或运行算例的有效值。`文件` 列表示字段写进哪个 namelist（`nl_colm` = case.nml，`nl_colm_forcing` = forcing.nml，`nl_colm_history` = history.nml，其余为材料/同位素等扩展 namelist）。`派生` 为“是”的字段由程序覆盖，界面上应视为只读。`依赖宏` 表示该字段只有在对应编译宏开启的内核里才有意义。
 
-| # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
-|---|---|---|---|---|---|---|---|---|---|
 ## 初始场
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
@@ -21,10 +19,10 @@
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 9 | `DEF_USE_ESACCI` | 地表数据 | `` | logical | `.false.` |  |  | 是 |  |
-| 10 | `DEF_USE_GLC30` | 地表数据 | `` | logical | `.false.` |  |  | 是 |  |
-| 11 | `DEF_USE_IGBP` | 地表数据 | `` | logical | `.false.` |  |  | 是 |  |
-| 12 | `DEF_USE_USGS` | 地表数据 | `` | logical | `.false.` |  |  | 是 |  |
+| 9 | `DEF_USE_ESACCI` | 地表数据 |  | logical | `.false.` |  |  | 是 |  |
+| 10 | `DEF_USE_GLC30` | 地表数据 |  | logical | `.false.` |  |  | 是 |  |
+| 11 | `DEF_USE_IGBP` | 地表数据 |  | logical | `.false.` |  |  | 是 |  |
+| 12 | `DEF_USE_USGS` | 地表数据 |  | logical | `.false.` |  |  | 是 |  |
 | 13 | `DEF_FAST_PC` | 地表数据 | `nl_colm` | logical | `.true.` |  |  |  |  |
 | 14 | `DEF_HighResSoil` | 地表数据 | `nl_colm` | logical | `.true.` |  |  |  |  |
 | 15 | `DEF_HighResUrban_albedo` | 地表数据 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
@@ -145,7 +143,7 @@
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 113 | `DEF_dir_landdata` | 文件与目录 | `` | character(len=256) | `path/to/landdata` |  |  | 是 |  |
+| 113 | `DEF_dir_landdata` | 文件与目录 |  | character(len=256) | `path/to/landdata` |  |  | 是 |  |
 | 114 | `DEF_dir_runtime` | 文件与目录 | `nl_colm` | character(len=256) | `path/to/runtime/` |  |  |  |  |
 | 115 | `DEF_forcing_namelist` | 文件与目录 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
 
@@ -173,8 +171,8 @@
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 131 | `DEF_USE_NH4_LEACHING` | 材料 | `` | logical | `.false.` |  |  | 是 |  |
-| 132 | `DEF_wetland_finundation_scheme` | 材料 | `` | integer | `1` | 1, 2, 3, 4, 5, 6, 7 |  | 是 |  |
+| 131 | `DEF_USE_NH4_LEACHING` | 材料 |  | logical | `.false.` |  |  | 是 |  |
+| 132 | `DEF_wetland_finundation_scheme` | 材料 |  | integer | `1` | 1, 2, 3, 4, 5, 6, 7 |  | 是 |  |
 | 133 | `DEF_file_GIEMS` | 材料 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
 | 134 | `DEF_ISO_CANOPY_EQUILIBRATION` | 材料 | `nl_colm_isotope_parameter` | real | `0.0` |  |  |  |  |
 | 135 | `DEF_ISO_CG_RELHUM_MAX` | 材料 | `nl_colm_isotope_parameter` | real | `0.99` |  |  |  |  |
@@ -206,11 +204,11 @@
 | 161 | `DEF_MT_N2O_EF5_NO3` | 材料 | `nl_colm_material` | real | `-1.` |  |  |  |  |
 | 162 | `DEF_MT_RESID_ABORT_NBAD` | 材料 | `nl_colm_material` | integer | `0` |  |  |  |  |
 | 163 | `DEF_MT_SOIL_INIT_FILE` | 材料 | `nl_colm_material` | character(len=256) | `null` |  |  |  |  |
-| 164 | `DEF_MT_SOIL_INIT_VARS` | 材料 | `nl_colm_material` | character(len=256) | `` |  |  |  |  |
+| 164 | `DEF_MT_SOIL_INIT_VARS` | 材料 | `nl_colm_material` | character(len=256) |  |  |  |  |  |
 | 165 | `DEF_MT_USE_SOIL_INIT` | 材料 | `nl_colm_material` | logical | `.false.` |  |  |  |  |
 | 166 | `DEF_NH4_LEACHING` | 材料 | `nl_colm_material` | character(len=16) | `auto` |  |  |  |  |
 | 167 | `DEF_SEDIMENT_PARAM_FILE` | 材料 | `nl_colm_material` | character(len=256) | `null` |  |  |  |  |
-| 168 | `DEF_SOLUTE_NAMES` | 材料 | `nl_colm_material` | character(len=256) | `` |  |  |  |  |
+| 168 | `DEF_SOLUTE_NAMES` | 材料 | `nl_colm_material` | character(len=256) |  |  |  |  |  |
 | 169 | `DEF_SOLUTE_PARAM_FILES` | 材料 | `nl_colm_material` | character(len=2048) | `null` |  |  |  |  |
 | 170 | `DEF_USE_ISOTOPE` | 材料 | `nl_colm_material` | logical | `.false.` |  |  |  |  |
 | 171 | `DEF_USE_METHANE` | 材料 | `nl_colm_material` | logical | `.false.` |  |  |  |  |
@@ -278,14 +276,14 @@
 | 223 | `DEF_USE_EstimatedRiverDepth` | 河道与水库 | `nl_colm` | logical | `.true.` |  | CatchLateralFlow |  |  |
 | 224 | `DEF_USE_GridRiverLakeFlow` | 河道与水库 | `nl_colm` | logical | `.true.` |  |  |  |  |
 | 225 | `DEF_USE_LEVEE` | 河道与水库 | `nl_colm` | logical | `.false.` |  | GridRiverLakeFlow |  |  |
-| 226 | `DEF_UnitCatchment_file` | 河道与水库 | `nl_colm` | character(len=256) | `null` | , NONE, NULL |  |  |  |
+| 226 | `DEF_UnitCatchment_file` | 河道与水库 | `nl_colm` | character(len=256) | `null` |  |  |  |  |
 | 227 | `DEF_UnitCatchment_regional` | 河道与水库 | `nl_colm` | logical | `.false.` |  |  |  |  |
 
 ## 生态与生地化
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 228 | `DEF_USE_CROP` | 生态与生地化 | `` | logical | `.false.` |  |  | 是 |  |
+| 228 | `DEF_USE_CROP` | 生态与生地化 |  | logical | `.false.` |  |  | 是 |  |
 | 229 | `DEF_Aerosol_Clim` | 生态与生地化 | `nl_colm` | logical | `.false.` |  |  |  |  |
 | 230 | `DEF_Aerosol_Readin` | 生态与生地化 | `nl_colm` | logical | `.true.` |  |  |  |  |
 | 231 | `DEF_BALL_BERRY_BINTER` | 生态与生地化 | `nl_colm` | real | `-1.0` |  |  |  | Ball-Berry intercept; valid override >= 0 |
@@ -444,8 +442,8 @@
 
 | # | 字段 | 分组 | 文件 | 类型 | 默认值 | 可选值 | 依赖宏 | 派生 | 说明 |
 |---|---|---|---|---|---|---|---|---|---|
-| 362 | `DEF_dir_history` | 输出与重启 | `` | character(len=256) | `path/to/history` |  |  | 是 |  |
-| 363 | `DEF_dir_restart` | 输出与重启 | `` | character(len=256) | `path/to/restart` |  |  | 是 |  |
+| 362 | `DEF_dir_history` | 输出与重启 |  | character(len=256) | `path/to/history` |  |  | 是 |  |
+| 363 | `DEF_dir_restart` | 输出与重启 |  | character(len=256) | `path/to/restart` |  |  | 是 |  |
 | 364 | `DEF_HISTORY_IN_VECTOR` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  |  |
 | 365 | `DEF_HIST_CompressLevel` | 输出与重启 | `nl_colm` | integer | `1` |  |  |  |  |
 | 366 | `DEF_HIST_FREQ` | 输出与重启 | `nl_colm` | character(len=256) | `none` | DAILY, HOURLY, MONTHLY, TIMESTEP, YEARLY, none |  |  | write history file frequency: TIMESTEP/HOURLY/DAILY/MONTHLY/YEARLY |
@@ -461,7 +459,7 @@
 | 376 | `DEF_Output_2mWMO` | 输出与重启 | `nl_colm` | logical | `.false.` |  |  |  | 2m WMO temperature |
 | 377 | `DEF_REST_CompressLevel` | 输出与重启 | `nl_colm` | integer | `1` |  |  |  |  |
 | 378 | `DEF_WRST_FREQ` | 输出与重启 | `nl_colm` | character(len=256) | `none` | DAILY, HOURLY, MONTHLY, TIMESTEP, YEARLY, none |  |  | write restart file frequency: TIMESTEP/HOURLY/DAILY/MONTHLY/YEARLY |
-| 379 | `DEF_dir_output` | 输出与重启 | `nl_colm` | character(len=256) | `path/to/output/data` |  | CatchLateralFlow |  |  |
+| 379 | `DEF_dir_output` | 输出与重启 | `nl_colm` | character(len=256) | `path/to/output/data` |  |  |  |  |
 | 380 | `USE_SITE_HistWriteBack` | 输出与重启 | `nl_colm` | logical | `.true.` |  |  |  |  |
 
 ## 输出变量

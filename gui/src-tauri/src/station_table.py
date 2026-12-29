@@ -25,20 +25,33 @@ NAMES = {
 }
 
 
-def columns(header):
+def columns(header, required=()):
     found = {}
     keys = [re.sub(r"[\[(（【].*$|[_\s-]", "", value.lower()) for value in header]
-    for i, key in enumerate(keys):
-        for name, aliases in NAMES.items():
-            if key in aliases:
-                if name in found:
-                    if name == "site_id" and key != keys[found[name]]:
-                        if aliases.index(key) < aliases.index(keys[found[name]]):
-                            found[name] = i
-                        continue
-                    raise ValueError(f"多列同时匹配 {name}，请保留一个明确的列名")
-                found[name] = i
-    return found
+    for name, aliases in NAMES.items():
+        indices = [i for i, key in enumerate(keys) if key in aliases]
+        if name == "site_id" and indices:
+            best = min((keys[i] for i in indices), key=aliases.index)
+            indices = [i for i in indices if keys[i] == best]
+        if len(indices) == 1:
+            found[name] = indices[0]
+        elif len(indices) > 1 and name in required:
+            raise ValueError(f"多列同时匹配 {name}，请保留一个明确的列名")
+    return dict(sorted(found.items(), key=lambda pair: pair[1]))
+
+
+def offset_minutes(value):
+    match = re.fullmatch(r"([+-])(\d{2}):([0-5]\d)", value)
+    if match:
+        minutes = (int(match[2]) * 60 + int(match[3])) * (-1 if match[1] == "-" else 1)
+    else:
+        hours = float(value)
+        if not -12 <= hours <= 14 or abs(round(hours * 60) / 60 - hours) > 1e-9:
+            raise ValueError(f"无效的 UTC 偏移：{value}")
+        minutes = round(hours * 60)
+    if not -720 <= minutes <= 840:
+        raise ValueError(f"无效的 UTC 偏移：{value}")
+    return minutes
 
 
 def read_xml(book, name):
@@ -89,6 +102,10 @@ def rich_text(item):
     return "".join(t.text or "" for t in item.findall("{*}t") + item.findall("{*}r/{*}t"))
 
 
+class ExcelClock(str):
+    """Keep the displayed time separate from any hidden date until the header is known."""
+
+
 class ExcelPercent(str):
     """Excel stores 80% as 0.8. Resolve the scale only after reading the units row."""
 
@@ -117,8 +134,11 @@ def cell_value(cell, strings, styles, mac):
         if abs(seconds - round(seconds)) > 0.001:
             raise ValueError(f"{cell.get('r')} 时间含小数秒，请先核对时间精度")
         stamp = epoch + timedelta(seconds=round(seconds))
-        if fmt == "clock" and 0 <= serial < 1:
-            return stamp.time().isoformat()
+        if fmt == "clock":
+            clock = ExcelClock(stamp.time().isoformat() if 0 <= serial < 1 else stamp.isoformat())
+            clock.time = stamp.time().isoformat()
+            clock.rollover = round(seconds) > int(serial) * 86400 and round(seconds) % 86400 == 0
+            return clock
         return stamp.date().isoformat() if fmt == "date" and stamp.time() == datetime.min.time() else stamp.isoformat()
     if re.fullmatch("0{2,64}", fmt) and re.fullmatch(r"\d+(?:\.0+)?", value):
         return value.split(".")[0].zfill(len(fmt))
@@ -158,7 +178,7 @@ def xlsx_rows(book, target, mac):
                 length += len(value)
                 if length > MIB:
                     raise ValueError(f"Excel 第 {n} 行文字超过 1 MiB")
-                row.append(value if isinstance(value, ExcelPercent) else value.strip())
+                row.append(value if isinstance(value, (ExcelPercent, ExcelClock)) else value.strip())
             elem.clear()
             while row and not row[-1]:
                 row.pop()
@@ -187,13 +207,13 @@ def source_rows(path, opt, info):
         raise ValueError("请将文件另存为 .xlsx 或 UTF-8 CSV 后导入")
     enc = (opt.get("encoding") or "auto").lower()
     if enc == "auto":
-        with path.open("rb") as f:
-            try:
-                import codecs
-                codecs.getincrementaldecoder("utf-8")(errors="strict").decode(f.read(65536))
-                enc = "utf-8"
-            except UnicodeDecodeError:
-                enc = "gb18030"
+        try:
+            with path.open(encoding="utf-8") as f:
+                while f.read(65536):
+                    pass
+            enc = "utf-8"
+        except UnicodeDecodeError:
+            enc = "gb18030"
     if enc not in ("utf8", "utf-8", "gbk", "gb18030"):
         raise ValueError(f"不支持的文本编码 {enc}")
     sep = opt.get("delimiter") or "auto"
@@ -231,12 +251,20 @@ def rows(path, opt, info):
         if u != units or len(line) > len(labels):
             raise ValueError(f"{path.name} 第 {units} 行单位与表头不匹配")
         for i, unit in enumerate(line):
+            unit = unit.strip()
+            if len(unit) >= 2 and unit[0] + unit[-1] in ("[]", "()", "（）", "【】"):
+                unit = unit[1:-1].strip()
             if unit and unit != "-":
-                labels[i] += "[" + unit.strip("[]()") + "]"
+                labels[i] += "[" + unit + "]"
     original = labels[:]
     excel = path.suffix.lower() == ".xlsx"
     known = columns(labels)
     idx = known.get("date") if "time" in known else None
+    # The CLI strips bracketed units. Keep alternate clock labels distinct for manual mapping.
+    if "time" not in known:
+        for i, label in enumerate(labels):
+            if re.match(r"^(time|时间|时刻)\s*[\[(（【]", label, re.I):
+                labels[i] = re.sub(r"[\[(（【](.*?)[\])）】]", r"_\1", label)
     width = len(labels)
     if idx is not None:
         labels[known["time"]] = "time"
@@ -267,6 +295,15 @@ def rows(path, opt, info):
                 raise ValueError(f"{path.name} 第 {n} 行的日期或时间为空")
             if re.fullmatch(r"\d{8}", date):
                 date = f"{date[:4]}-{date[4:6]}-{date[6:]}"
+            if isinstance(clock, ExcelClock):
+                if clock.rollover:
+                    date = date.replace("/", "-")
+                    try:
+                        stamp = datetime.fromisoformat(date)
+                    except ValueError:
+                        stamp = datetime.strptime(date, "%Y-%m-%d")
+                    date = (stamp + timedelta(days=1)).date().isoformat()
+                clock = clock.time
             if clock.isdigit() and len(clock) < 6:
                 stamp_unit = original[t].lower()
                 if "hhmmss" in stamp_unit:
@@ -284,7 +321,7 @@ def rows(path, opt, info):
 
 def metadata(path):
     it = rows(Path(path), {}, {})
-    fields = columns(next(it))
+    fields = columns(next(it), ("site_id", "lat", "lon", "landtype", "utc_offset"))
     if "site_id" not in fields:
         raise ValueError("站点清单缺少 site_id 列")
     table = {}
@@ -314,8 +351,8 @@ def prepare(path, output, opt):
             labels = next(data)
             if expected is None:
                 expected = labels[:]
-                fields = columns(labels)
                 if sites:
+                    fields = columns(labels, ("site_id", *next(iter(sites.values()))))
                     if "site_id" not in fields:
                         raise ValueError("关联站点清单需要气象表有 site_id 列")
                     for key in next(iter(sites.values())):
@@ -339,7 +376,10 @@ def prepare(path, output, opt):
                             continue
                         elif row[i].lower() in MISSING:
                             row[i] = value
-                        elif value != row[i] and float(value) != float(row[i]):
+                        elif value != row[i]:
+                            parse = offset_minutes if key == "utc_offset" else float
+                            if parse(value) == parse(row[i]):
+                                continue
                             raise ValueError(f"{source.name} 第 {n} 行站点 {site} 的 {key} 与清单不符")
                 if any("\n" in s or "\r" in s or "\x00" in s for s in row):
                     raise ValueError(f"{source.name} 第 {n} 行含换行或空字符，请整理成单行记录")

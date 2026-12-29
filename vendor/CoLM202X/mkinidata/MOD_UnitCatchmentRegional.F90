@@ -59,7 +59,7 @@ CONTAINS
    type(grid_type)             :: gridro
    type(worker_remapdata_type) :: remap
    logical, allocatable :: touched(:,:)
-   integer, allocatable :: ids(:)
+   integer(i8), allocatable :: ids(:)
    integer :: nlon, nlat, ng, iworker, i, ix, iy, nkeep, nsystem, year, nyear
    logical :: have_year
    character(len=256) :: file_regional
@@ -117,7 +117,7 @@ CONTAINS
          IF (p_is_master) THEN
             ng = remap%num_grid
             DO i = 1, ng
-               ix = mod(remap%ids_me(i)-1, nlon) + 1
+               ix = mod(remap%ids_me(i)-1, int(nlon,i8)) + 1
                iy = (remap%ids_me(i)-1) / nlon + 1
                touched(ix,iy) = .true.
             ENDDO
@@ -125,7 +125,7 @@ CONTAINS
             ng = remap%num_grid
             CALL mpi_send (ng, 1, MPI_INTEGER, p_address_master, mpi_tag_mesg, p_comm_glb, p_err)
             IF (ng > 0) THEN
-               CALL mpi_send (remap%ids_me, ng, MPI_INTEGER, p_address_master, mpi_tag_data, &
+               CALL mpi_send (remap%ids_me, ng, MPI_INTEGER8, p_address_master, mpi_tag_data, &
                   p_comm_glb, p_err)
             ENDIF
          ENDIF
@@ -135,10 +135,10 @@ CONTAINS
                   p_comm_glb, p_stat, p_err)
                IF (ng > 0) THEN
                   allocate (ids (ng))
-                  CALL mpi_recv (ids, ng, MPI_INTEGER, p_address_worker(iworker), mpi_tag_data, &
+                  CALL mpi_recv (ids, ng, MPI_INTEGER8, p_address_worker(iworker), mpi_tag_data, &
                      p_comm_glb, p_stat, p_err)
                   DO i = 1, ng
-                     ix = mod(ids(i)-1, nlon) + 1
+                     ix = mod(ids(i)-1, int(nlon,i8)) + 1
                      iy = (ids(i)-1) / nlon + 1
                      touched(ix,iy) = .true.
                   ENDDO
@@ -153,10 +153,10 @@ CONTAINS
                   p_comm_glb, p_stat, p_err)
                IF (ng > 0) THEN
                   allocate (ids (ng))
-                  CALL mpi_recv (ids, ng, MPI_INTEGER, p_address_worker(iworker), mpi_tag_data, &
+                  CALL mpi_recv (ids, ng, MPI_INTEGER8, p_address_worker(iworker), mpi_tag_data, &
                      p_comm_glb, p_stat, p_err)
                   DO i = 1, ng
-                     ix = mod(ids(i)-1, nlon) + 1
+                     ix = mod(ids(i)-1, int(nlon,i8)) + 1
                      iy = (ids(i)-1) / nlon + 1
                      touched(ix,iy) = .true.
                   ENDDO
@@ -167,7 +167,7 @@ CONTAINS
             ng = remap%num_grid
             CALL mpi_send (ng, 1, MPI_INTEGER, p_address_master, mpi_tag_mesg, p_comm_glb, p_err)
             IF (ng > 0) THEN
-               CALL mpi_send (remap%ids_me, ng, MPI_INTEGER, p_address_master, mpi_tag_data, &
+               CALL mpi_send (remap%ids_me, ng, MPI_INTEGER8, p_address_master, mpi_tag_data, &
                   p_comm_glb, p_err)
             ENDIF
          ENDIF
@@ -175,7 +175,7 @@ CONTAINS
 #else
          ng = remap%num_grid
          DO i = 1, ng
-            ix = mod(remap%ids_me(i)-1, nlon) + 1
+            ix = mod(remap%ids_me(i)-1, int(nlon,i8)) + 1
             iy = (remap%ids_me(i)-1) / nlon + 1
             touched(ix,iy) = .true.
          ENDDO

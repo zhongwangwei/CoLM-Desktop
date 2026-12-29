@@ -158,6 +158,7 @@ type Contract = {
 function pageHarness(
   options: {
     seed?: Record<string, string>;
+    listen?: () => Promise<() => void>;
     remoteStatus?: Record<string, unknown>;
     remoteJob?: (args?: Record<string, unknown>) => Promise<unknown>;
     remoteFetch?: (args?: Record<string, unknown>) => Promise<unknown>;
@@ -256,7 +257,7 @@ function pageHarness(
     if (command === 'bench_report' && options.reportError) throw new Error(options.reportError);
     return null;
   };
-  const listen = async () => () => {};
+  const listen = options.listen ?? (async () => () => {});
   const askConfirm = async () => confirmAnswer;
 
   const useState = (initial: unknown) => {
@@ -480,6 +481,7 @@ function pageHarness(
   };
   return {
     mount,
+    unmount: () => registered.forEach((entry) => entry.cleanup?.()),
     settle,
     render,
     nodes,
@@ -1953,4 +1955,23 @@ test('stopping a remote report transfer keeps the previous report without a fail
   await fetch('server', 'project');
   assert.deepEqual(errors, ['']);
   assert.deepEqual(notices, ['Stopped']);
+});
+
+test('unmount disposes a log listener even when registration completes later', async () => {
+  let registered!: (stop: () => void) => void;
+  let stopped = 0;
+  const page = pageHarness({
+    listen: () =>
+      new Promise((resolve) => {
+        registered = resolve;
+      }),
+  });
+  await page.mount();
+  page.unmount();
+  registered(() => {
+    stopped++;
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(stopped, 1);
 });

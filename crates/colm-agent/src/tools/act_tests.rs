@@ -21,7 +21,9 @@ fn values_are_typed_by_the_field_definitions() {
     assert!(typed_value("NOT_A_FIELD", "1").is_err());
     let (pft, _) = typed_value("DEF_PFT_VMAX25(3)", "41.5").unwrap();
     assert_eq!(pft.as_f64(), Some(41.5));
-    assert!(typed_value("DEF_PFT_VMAX25(3)", "abc").is_err());
+    for invalid in ["abc", "NaN", "inf", "-inf", "1e999"] {
+        assert!(typed_value("DEF_PFT_VMAX25(3)", invalid).is_err());
+    }
 }
 
 #[test]
@@ -231,5 +233,39 @@ fn cancellation_remains_live_after_a_cli_leader_exits_with_inherited_pipes() {
     assert!(cancelled.elapsed() < std::time::Duration::from_millis(1500));
     std::thread::sleep(std::time::Duration::from_secs(2));
     assert!(!dir.join("escaped").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn study_specs_are_private_unique_and_cleaned_after_failed_preflight() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_case("study-specs", "");
+    let cli = dir.join("cli");
+    std::fs::write(
+        &cli,
+        r#"#!/bin/sh
+echo "$4" >> "$2/specs"
+[ -f "$4" ] && [ ! -L "$4" ] && ls -l "$4" | grep -q '^-rw-------' || exit 1
+echo 'private file' >&2
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let ctx = ToolContext {
+        cli,
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let error = CreateStudy
+            .call(&json!({"root":dir,"spec_json":"{}"}), &ctx)
+            .unwrap_err();
+        assert!(error.to_string().contains("private file"), "{error}");
+    }
+    let paths = std::fs::read_to_string(dir.join("specs")).unwrap();
+    let paths: Vec<_> = paths.lines().collect();
+    assert_ne!(paths[0], paths[1]);
+    assert!(paths.iter().all(|s| !Path::new(s).exists()));
     std::fs::remove_dir_all(dir).unwrap();
 }

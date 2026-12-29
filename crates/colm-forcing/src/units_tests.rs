@@ -360,3 +360,53 @@ fn humidity_fallback_rejects_a_second_specific_series_or_incompatible_scale() {
         assert!(super::humidity_fallback_name(primary, punit, name, unit).is_err());
     }
 }
+
+#[test]
+fn dry_vpd_accepts_only_the_rounded_single_precision_limit() {
+    let t = [285.];
+    let p = [101325.];
+    for unit in ["Pa", "hPa", "kPa"] {
+        let limit = super::humidity_from_specific("VPD", unit, &[0.], &t, &p)
+            .unwrap()
+            .unwrap()[0];
+        let dry = limit as f32;
+        let read = |vpd| {
+            super::humidity_to_specific("VPD", unit, &[vpd], &t, &p)
+                .unwrap()
+                .unwrap()[0]
+        };
+        assert!(read(f64::from(dry)).is_finite());
+        assert!(read(f64::from(f32::from_bits(dry.to_bits() + 1))).is_nan());
+        assert!(read(limit * (1.0 + 1e-10)).is_nan());
+    }
+}
+
+#[test]
+fn humidity_round_trips_at_saturation_and_dry_limits() {
+    for t in 274..=305 {
+        let temperature = [f64::from(t)];
+        let pressure = [101325.0];
+        let saturated = super::humidity_to_specific("RH", "%", &[100.], &temperature, &pressure)
+            .unwrap()
+            .unwrap()[0];
+        for (name, unit) in [("RH", "%"), ("VPD", "hPa"), ("VPD", "kPa")] {
+            for q in [0.0, saturated, saturated + 5e-13] {
+                let written =
+                    super::humidity_from_specific(name, unit, &[q], &temperature, &pressure)
+                        .unwrap()
+                        .unwrap();
+                let read =
+                    super::humidity_to_specific(name, unit, &written, &temperature, &pressure)
+                        .unwrap()
+                        .unwrap();
+                assert!((read[0] - q).abs() < 1e-12, "{name} {unit} {t} {written:?}");
+            }
+        }
+    }
+    assert!(
+        super::humidity_to_specific("VPD", "Pa", &[2000.], &[285.], &[101325.])
+            .unwrap()
+            .unwrap()[0]
+            .is_nan()
+    );
+}

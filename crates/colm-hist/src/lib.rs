@@ -23,7 +23,6 @@ pub mod generated;
 pub mod history;
 pub mod methane;
 pub mod metric;
-#[cfg(feature = "io")]
 pub mod obs;
 pub mod pair;
 pub mod schedule;

@@ -401,6 +401,7 @@ case "$(uname -s)" in
     if [ "$PROFILE" = production ] && command -v strip >/dev/null 2>&1; then
       for p in mksrfdata mkinidata colm; do strip --strip-debug "$DEST/$p.exe"; done
     fi
+    bash "$REPO_ROOT/oracle/scripts/stage_windows_kernel_dlls.sh" "$DEST"
     EXE=.exe ;;
   *) EXE=.x ;;
 esac

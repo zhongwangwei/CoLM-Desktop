@@ -384,3 +384,21 @@ fn reading_code_without_a_workspace_reads_the_application_source() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn long_cli_preserves_non_utf8_diagnostics_and_rejects_empty_success() {
+    let ctx = ToolContext {
+        cli: "/bin/sh".into(),
+        ..Default::default()
+    };
+    let output = ctx
+        .cli_long(&[
+            "-c",
+            r#"printf 'before\377after\n'; printf 'reason\377here' >&2"#,
+        ])
+        .unwrap();
+    assert!(output.stdout_tail.contains("before�after"));
+    assert!(output.stderr_tail.contains("reason�here"));
+    assert!(ws(&ctx, "-c", &["exit 0"], true).is_err());
+}

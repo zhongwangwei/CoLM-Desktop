@@ -301,8 +301,16 @@ impl Store {
                 if count == 0 {
                     break;
                 }
-                ensure!(count <= 512 * 1024, "audit record exceeds evidence limit");
-                let r: Value = serde_json::from_slice(&line)?;
+                if count > 512 * 1024 {
+                    if !line.ends_with(b"\n") {
+                        reader.skip_until(b'\n')?;
+                    }
+                    continue;
+                }
+                // A torn record is never evidence. Still require a complete call and result below.
+                let Ok(r) = serde_json::from_slice::<Value>(&line) else {
+                    continue;
+                };
                 let e = &r["event"];
                 let Some(id) = e["id"].as_str() else { continue };
                 if !evidence_ids.iter().any(|wanted| wanted == id) {

@@ -21,6 +21,7 @@ jobs:
           python3 oracle/scripts/test_urban_flux_reference.py
           python3 oracle/scripts/test_urban_vegetated_flux_reference.py
           python3 oracle/scripts/test_rss6_reference.py
+          python3 oracle/scripts/test_interception_schemes_reference.py
           python3 oracle/scripts/test_pc_crown_ratio.py
           python3 oracle/scripts/test_kernel_source_copy.py
           python3 oracle/scripts/test_ensure_native_kernels.py
@@ -55,11 +56,17 @@ jobs:
       - name: Check offline tooling and packaging
         run: |
           python scripts/test-bind-knowledge.py
+          python scripts/bind-knowledge.py --check
+          python crates/colm-cli/src/remote_cmd/remote_cases_test.py
           python scripts/test_gui_linux_private_deps.py
           python scripts/test_prepare_private_cargo_vendor.py
           python -m unittest discover -s packaging/python/tests -p 'test_*.py'
       - name: Install synthetic NetCDF fixture dependencies
-        run: python -m pip install numpy xarray scipy cftime
+        run: python -m pip install numpy xarray scipy cftime netCDF4
+      - name: Check Python features and station tables
+        run: |
+          PYTHONPATH=python python -m unittest discover -s python/tests
+          python -m unittest discover -s gui/src-tauri/src -p 'test_station_table.py'
       - name: Check OpenBench preparation scripts
         run: python scripts/test-bench-scripts.py
 

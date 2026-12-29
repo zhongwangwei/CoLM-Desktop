@@ -176,7 +176,7 @@ fn integers_are_compared_bitwise_even_under_a_float_tier() {
     let a = directory.join("golden.nc");
     let b = directory.join("produced.nc");
     write_file(&a, &[("f_int", Values::Integer([1, 2, 3]))]);
-    write_file(&b, &[("f_int", Values::Integer([1, 2, 4]))]);
+    write_file(&b, &[("f_int", Values::Integer([1, 2, -1]))]);
     let tolerances = Tolerances::parse(TABLE).unwrap();
     let report = compare_within(&a, &b, &tolerances).unwrap();
     let failure = report
@@ -186,6 +186,18 @@ fn integers_are_compared_bitwise_even_under_a_float_tier() {
         .expect("an integer difference must fail");
     assert_eq!(failure.rule, "bitwise");
     assert_eq!(failure.differing, 1);
+    assert_eq!(failure.total, 3);
+}
+
+#[test]
+fn nonfinite_mismatch_reports_the_sample() {
+    let (a, b) = pair("nonfinite", f64::NAN, f64::INFINITY);
+    let report = compare_within(&a, &b, &Tolerances::parse(TABLE).unwrap()).unwrap();
+    assert!(!report.failures.is_empty());
+    for failure in report.failures {
+        let (index, golden, produced, _) = failure.worst.unwrap();
+        assert!(index == 0 && golden.is_nan() && produced == f64::INFINITY);
+    }
 }
 
 #[test]

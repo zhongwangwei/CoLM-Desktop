@@ -839,6 +839,39 @@ fn cdr_staged_checkpoint_verifies_completeness_publishes_sidecars_first_and_clea
 }
 
 #[test]
+fn cdr_publish_staged_checkpoint_preserves_old_files_on_delayed_write_error() {
+    let dir = std::env::temp_dir().join(colm_runtime::cdr_io::new_cdr_checkpoint_id());
+    let stage = dir.join("stage");
+    std::fs::create_dir_all(&stage).unwrap();
+    for name in ["main.nc", "sidecar.nc"] {
+        std::fs::write(dir.join(name), b"old").unwrap();
+        std::fs::write(stage.join(name), b"new").unwrap();
+    }
+    let mut flushed = 0;
+    let err = publish_staged_checkpoint_dir_with_sync(
+        &stage,
+        &dir,
+        &[stage.join("main.nc")],
+        &[],
+        |file| {
+            flushed += 1;
+            if flushed == 2 {
+                return Err(std::io::Error::other("delayed write failure"));
+            }
+            file.sync_all()
+        },
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("delayed write failure"));
+    assert!(!dir.join(CDR_PUBLISH_TXN_FILE).exists());
+    for name in ["main.nc", "sidecar.nc"] {
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"old");
+        assert_eq!(std::fs::read(stage.join(name)).unwrap(), b"new");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn cdr_publish_staged_checkpoint_rolls_back_previous_checkpoint_on_partial_failure() {
     use colm_runtime::cdr_io::{cdr_hist_restart_sidecar_path, cdr_restart_sidecar_path};
 
@@ -1860,4 +1893,22 @@ fn verify_restart_template_identity_tolerates_mtime_only_drift_and_rejects_inpla
     );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn spmd_rejects_both_local_forcing_downscaling_modes() {
+    use colm_runtime::spatial::downscaling::DownscalingSettings;
+    for key in [
+        "DEF_USE_Forcing_Downscaling",
+        "DEF_USE_Forcing_Downscaling_Simple",
+    ] {
+        let case = colm_namelist::parse(&format!("&nl_colm\n {key} = .true.\n/")).unwrap();
+        let enabled = DownscalingSettings::from_case(&case).unwrap().is_some();
+        check_spmd_downscaling(1, enabled).unwrap();
+        assert!(check_spmd_downscaling(2, enabled)
+            .unwrap_err()
+            .to_string()
+            .contains(key));
+    }
+    check_spmd_downscaling(2, false).unwrap();
 }

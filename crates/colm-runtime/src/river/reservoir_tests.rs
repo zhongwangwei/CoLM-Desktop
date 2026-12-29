@@ -266,3 +266,100 @@ fn cascade_dispatch_lags_one_substep_but_history_records_current_inflow() {
     assert_eq!(out.reservoirs[1].2[2], 800.0 * 120.0);
     assert_eq!(out.reservoirs[1].2[3], (900.0 + 800.0) * 60.0);
 }
+
+fn route_depression(year: i32, storage: f64, depth: f64) -> crate::river::SystemResult<'static> {
+    use crate::river::{
+        material::material_tests::network, network::RiverSystem, route_system, RiverHistory,
+        RiverState, SubstepGuard,
+    };
+    let mut net = network(&[1, -10]);
+    net.rivelv[0] = 1.0;
+    net.topo_distance = Some(vec![1000.0, 0.0]);
+    let system = RiverSystem {
+        cells: vec![0, 1],
+        next: net.next.clone(),
+        upstream_start: vec![0, 0, 1],
+        upstream: vec![0],
+    };
+    let mut r = funato_reservoir();
+    r.of_catchment = vec![None, Some(0)];
+    r.catchment[0] = 1;
+    r.dam_seq[0] = 2;
+    let state = RiverState {
+        wdsrf: vec![depth, 0.0],
+        veloc: vec![0.0; 2],
+        volwater: vec![net.curves[0].volume(depth), 0.0],
+        acc_rnof: vec![0.0; 2],
+        acctime_rnof: 60.0,
+        levsto: None,
+        levdph: None,
+        bifurcation: None,
+        volresv: Some(vec![storage]),
+        qresv_ups_prev: None,
+    };
+    let history = RiverHistory::zeros_for(2, false, None, Some(1));
+    let guard = SubstepGuard {
+        warn: 50,
+        abort: 99,
+        warned: &std::sync::atomic::AtomicBool::new(false),
+    };
+    route_system(
+        &net,
+        &system,
+        &state,
+        &history,
+        None,
+        Some((&r, year)),
+        None,
+        true,
+        true,
+        60.0,
+        &guard,
+        true,
+        None,
+    )
+}
+
+#[test]
+fn depression_spills_only_above_built_reservoir_capacity() {
+    let out = route_depression(1990, 9.8e7, 0.0);
+    assert_eq!(out.reservoirs[0].1, 9.8e7);
+    assert_eq!(out.reservoirs[0].2[3], 0.0);
+    let out = route_depression(1990, 1.0e8 + 600.0, 0.0);
+    assert_eq!(out.reservoirs[0].1, 1.0e8);
+    assert_eq!(out.reservoirs[0].2[3], 600.0);
+    assert_eq!(
+        out.tape.unwrap().substeps[0].1[1].overflow,
+        Some((1.0e8 + 600.0, 1.0e8))
+    );
+}
+
+#[test]
+fn immediate_upstream_uses_kinematic_velocity_from_dam_build_year() {
+    let velocity = 0.001_f64.sqrt() / 0.03;
+    let inflow = velocity * 50.0 * 60.0;
+    for storage in [0.0, 9.8e7] {
+        let out = route_depression(1990, storage, 1.0);
+        assert_eq!(out.substeps, 1);
+        assert!((out.veloc[0] - velocity).abs() < 1.0e-12);
+        assert!((out.reservoirs[0].2[2] - inflow).abs() < 1.0e-9);
+        assert!((out.reservoirs[0].1 - storage - inflow).abs() < 1.0e-8);
+        assert_eq!(out.momen[0], out.veloc[0] * out.wdsrf[0]);
+    }
+    let before = route_depression(1989, 9.8e7, 1.0);
+    assert!(before.reservoirs.is_empty());
+    assert!((before.veloc[0] - velocity).abs() > 1.0e-6);
+}
+
+#[test]
+fn kinematic_outflow_handles_dry_flat_and_overbank_cells() {
+    use crate::river::{material::material_tests::network, reservoir_upstream_outflow as flow};
+    let mut net = network(&[1, -10]);
+    net.topo_distance = Some(vec![-1.0, 0.0]);
+    assert_eq!(flow(&net, 0, 1, 1.0e-6, 1.0), (0.0, 0.0));
+    assert!((flow(&net, 0, 1, 1.0, 5e5).1 - 1e-5_f64.sqrt() / 0.03).abs() < 1e-12);
+    net.rivelv[0] = 100.0;
+    let (q, v) = flow(&net, 0, 1, 3.0, 3.0e6);
+    assert!((v - 0.01_f64.sqrt() / 0.03 * 3.0_f64.powf(2.0 / 3.0)).abs() < 1e-12);
+    assert!((q - 150.0 * v - 100.0 * 10.0 * 0.005_f64.sqrt()).abs() < 1e-10);
+}

@@ -6,6 +6,7 @@ import {
   preparedDatasetDestinations,
   preparedSiteDestination,
   preparedSiteNameValid,
+  preparationSiteModes,
 } from './case-model';
 import ts from 'typescript';
 import { ActionButtonStub, treeActions, treeReact } from '../../lib/rendered-tree';
@@ -99,6 +100,13 @@ function page(total = false, snow = true, draft: PrepDraft | null = null) {
     },
     invoke: async (name: string, args: Record<string, unknown>) => {
       calls.push({ name, args });
+      if (name === 'probe_observation_table')
+        return {
+          suggest_dst: '/output',
+          time_column: 'time',
+          utc_offset_column: 'zone',
+          variables: [{ name: 'Qh', column: 'H' }],
+        };
       if (name.startsWith('probe_'))
         return {
           ...(name === 'probe_forcing_table'
@@ -129,10 +137,7 @@ function page(total = false, snow = true, draft: PrepDraft | null = null) {
     preparedSiteNameValid,
     preparedSiteDestination,
     preparedDatasetDestinations,
-    preparationSiteModes: (crop: boolean) =>
-      crop
-        ? ['pft', 'pc', 'urban-pft', 'urban-pc']
-        : ['igbp', 'usgs', 'pft', 'pc', 'urban-igbp', 'urban-usgs', 'urban-pft', 'urban-pc'],
+    preparationSiteModes,
   };
   for (const name of ['Button', 'Card', 'Input', 'Select', 'Field', 'Advanced', 'Notice'])
     context[name] = name;
@@ -178,6 +183,22 @@ function page(total = false, snow = true, draft: PrepDraft | null = null) {
     },
   };
 }
+test('manual observation import preserves an explicitly cleared offset column and zero offset', async () => {
+  const p = page();
+  p.set('prep-mode', 'observation');
+  p.set('prep-src', '/input.csv');
+  await p.run('prep-inspect');
+  p.set('prep-advanced', 'true');
+  assert.equal(p.render().fields.find((f) => f.id === 'prep-utc_offset_column')?.value, 'zone');
+  p.set('prep-utc_offset_column', '');
+  p.set('prep-utc_offset', '0');
+  await p.run('prep-execute');
+  const call = p.calls.find((c) => c.name === 'convert_observation_table');
+  assert.ok(call);
+  const options = call.args.options as Record<string, unknown>;
+  assert.equal(options.utc_offset_column, '');
+  assert.equal(options.utc_offset, 0);
+});
 for (const mode of ['netcdf', 'table', 'gaps']) {
   test(`${mode} forwards explicitly confirmed snow components exactly once`, async () => {
     const p = page();
@@ -360,6 +381,7 @@ for (const restored of [false, true]) {
     assert.ok(scheme);
     assert.equal(scheme.value, 'pft');
     assert.ok(!scheme.options.includes('igbp'));
+    assert.deepEqual(scheme.options, ['pft', 'pc']);
     await p.run('prep-execute');
     const call = p.calls.find((c) => c.name === 'make_site');
     assert.ok(call);

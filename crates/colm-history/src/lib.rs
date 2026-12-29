@@ -284,6 +284,34 @@ pub struct History {
 // 2: needs_reconciliation 的 imported 终态列表补上 ui_*/paused/needs_review（与 remove_operation 一致）。
 const SCHEMA_VERSION: i64 = 2;
 
+// A burst of durable commits can outlast SQLite's five-second busy wait.
+// Only retry lock acquisition while other connections are making progress.
+fn begin_write(connection: &Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    let version =
+        || connection.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0));
+    let mut observed = version()?;
+    let mut retries = 2;
+    loop {
+        match rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Immediate,
+        ) {
+            Err(error)
+                if retries > 0
+                    && error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+            {
+                let current = version()?;
+                if current == observed {
+                    return Err(error);
+                }
+                observed = current;
+                retries -= 1;
+            }
+            result => return result,
+        }
+    }
+}
+
 impl History {
     pub fn open_default() -> Result<Self> {
         Self::open(default_db_path()?)
@@ -293,7 +321,7 @@ impl History {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        let mut connection = Connection::open(path).context("open operation ledger")?;
+        let connection = Connection::open(path).context("open operation ledger")?;
         connection.busy_timeout(Duration::from_secs(5))?;
         // Concurrent first opens can race while upgrading the journal lock; SQLite
         // may return BUSY here without invoking its busy handler.
@@ -321,9 +349,7 @@ impl History {
         }
         // Acquire the writer lock before schema reads to avoid read-to-write
         // upgrades racing other first opens; publish the complete schema at once.
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .context("lock operation ledger schema")?;
+        let transaction = begin_write(&connection).context("lock operation ledger schema")?;
         let schema_version: i64 =
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if schema_version < SCHEMA_VERSION {
@@ -430,7 +456,7 @@ impl History {
         Ok(inserted > 0)
     }
     pub(crate) fn append_batch(&self, events: &[Event]) -> Result<usize> {
-        let transaction = self.connection.unchecked_transaction()?;
+        let transaction = begin_write(&self.connection)?;
         let mut inserted = 0;
         for event in events {
             let (event, payload) = event_payload(event)?;

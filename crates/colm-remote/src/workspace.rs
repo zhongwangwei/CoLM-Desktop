@@ -108,8 +108,12 @@ pub fn safe_source_path(path: &Path) -> Result<()> {
         "unsafe archive path"
     );
     let text = path.to_str().context("non-UTF8 source path")?;
-    ensure!(!text.contains(['\r', '\n', '\0']), "unsafe source path");
-    for part in text.split('/') {
+    ensure!(
+        !text.is_empty() && !text.contains(['\r', '\n', '\0']),
+        "unsafe source path"
+    );
+    for part in text.split(['/', '\\']) {
+        ensure!(!matches!(part, "." | ".."), "unsafe source path");
         let p = part.to_ascii_lowercase();
         ensure!(
             ![
@@ -248,7 +252,11 @@ mod tests {
     #[test]
     fn boundary_validation() {
         for p in [
+            "",
             "../x",
+            r"..\x",
+            r".ssh\id_rsa",
+            r"foo\.env",
             "/tmp/x",
             ".ssh/id_rsa",
             "foo/.env.prod",

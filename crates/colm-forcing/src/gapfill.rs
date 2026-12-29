@@ -319,12 +319,27 @@ fn solar_noon_evidence(
     if local_times.len() != swdown.len() || local_times.is_empty() {
         return None;
     }
+    // Center each day on the radiation-weighted clock angle. UTC daylight
+    // at the date line spans midnight, which must not split a single peak.
+    let radians = std::f64::consts::TAU / 86400.0;
+    let (_, max_sw) = physical_range(7, false).ok()?;
+    let valid = |value: f64| value > 0.0 && value <= max_sw;
+    let (mut x, mut y) = (0.0, 0.0);
+    for (&time, &value) in local_times.iter().zip(swdown) {
+        if valid(value) {
+            let (sin, cos) = (time.rem_euclid(86400) as f64 * radians).sin_cos();
+            x += value * cos;
+            y += value * sin;
+        }
+    }
+    let center = y.atan2(x) / radians;
     let mut days = BTreeMap::<i64, Vec<(i64, f64)>>::new();
     for (&time, &value) in local_times.iter().zip(swdown) {
-        if value.is_finite() && value > 0.0 {
-            days.entry(time.div_euclid(86400))
-                .or_default()
-                .push((time, value));
+        if valid(value) {
+            let day = time
+                .checked_add(43200 - center.round() as i64)?
+                .div_euclid(86400);
+            days.entry(day).or_default().push((time, value));
         }
     }
     let mut eligible = days
@@ -343,7 +358,11 @@ fn solar_noon_evidence(
     let noons = eligible
         .iter()
         .take(5)
-        .map(|(_, samples)| daily_solar_noon(samples))
+        .map(|(_, samples)| {
+            let hour = daily_solar_noon(samples);
+            let anchor = center / 3600.0;
+            anchor + (hour - anchor + 12.0).rem_euclid(24.0) - 12.0
+        })
         .collect::<Vec<_>>();
     let observed_noon = noons.iter().sum::<f64>() / noons.len() as f64;
     let std_noon = (noons
@@ -352,6 +371,7 @@ fn solar_noon_evidence(
         .sum::<f64>()
         / noons.len() as f64)
         .sqrt();
+    let observed_noon = observed_noon.rem_euclid(24.0);
     let theoretical_utc_noon = 12.0 - longitude / 15.0;
     let best = nearest_solar_offset(observed_noon, theoretical_utc_noon);
     let classification = if std_noon >= 1.0 || best.residual > 0.75 {
@@ -691,7 +711,9 @@ fn validate_repair_plan(plan: &RepairPlan) -> Result<()> {
             );
         }
     }
-    Ok(())
+    crate::tabular::validate_wind_slots(
+        plan.slots.iter().map(|s| (s.index, s.source_name.as_str())),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -839,6 +861,34 @@ impl LocalRepair {
     }
 }
 
+fn mask_prior_qc(file: &netcdf::File, slot: &RepairSlot, values: &mut [f64]) -> Result<Vec<u8>> {
+    let steps = values.len();
+    let mut prior = vec![QC_OBSERVED; steps];
+    for name in std::iter::once(&slot.source_name).chain(&slot.also_add) {
+        if let Some(flags) = file.variable(&format!("{name}_gapfill_qc")) {
+            crate::convert::validate_point_series(&flags)?;
+            let codes = flags.get_values::<u8, _>(..)?;
+            if codes.len() != steps {
+                bail!("invalid {name} gapfill QC length");
+            }
+            for (i, code) in codes.into_iter().enumerate() {
+                match code {
+                    QC_OBSERVED => (),
+                    QC_INTERPOLATED | QC_ERA5_CORRECTED | QC_EXTERNAL | QC_DERIVED
+                    | QC_UPSTREAM | QC_NEARBY => {
+                        if prior[i] == QC_OBSERVED || code == QC_UPSTREAM {
+                            prior[i] = code;
+                        }
+                    }
+                    QC_UNRESOLVED => values[i] = f64::NAN,
+                    _ => bail!("invalid gap-fill QC code {code} for {name}"),
+                }
+            }
+        }
+    }
+    Ok(prior)
+}
+
 // Diagnosis and repair must try the same support-dependent derivations before
 // deciding that a station needs a donor.
 fn prepare_local(
@@ -887,29 +937,7 @@ fn prepare_local(
             }
         }
     }
-    let mut prior = vec![QC_OBSERVED; steps];
-    for name in std::iter::once(&slot.source_name).chain(&slot.also_add) {
-        if let Some(flags) = file.variable(&format!("{name}_gapfill_qc")) {
-            crate::convert::validate_point_series(&flags)?;
-            let codes = flags.get_values::<u8, _>(..)?;
-            if codes.len() != steps {
-                bail!("invalid {name} gapfill QC length");
-            }
-            for (i, code) in codes.into_iter().enumerate() {
-                match code {
-                    QC_OBSERVED => (),
-                    QC_INTERPOLATED | QC_ERA5_CORRECTED | QC_EXTERNAL | QC_DERIVED
-                    | QC_UPSTREAM | QC_NEARBY => {
-                        if prior[i] == QC_OBSERVED || code == QC_UPSTREAM {
-                            prior[i] = code;
-                        }
-                    }
-                    QC_UNRESOLVED => values[i] = f64::NAN,
-                    _ => bail!("invalid gap-fill QC code {code} for {name}"),
-                }
-            }
-        }
-    }
+    let prior = mask_prior_qc(file, slot, &mut values)?;
     let scalar_wind = slot.index == 6 && !plan.slots.iter().any(|candidate| candidate.index == 5);
     let quality_rejected = apply_basic_qc(&mut values, slot.index, scalar_wind)?;
     let upstream = prior
@@ -1356,7 +1384,7 @@ pub fn repair_file_with_external(
             }
         }
         let LocalRepair {
-            values,
+            mut values,
             mut qc,
             gap,
             quality_rejected,
@@ -1447,19 +1475,56 @@ pub fn repair_file_with_external(
             )?
         };
         if gap.missing > 0 {
+            use netcdf::types::{FloatType, NcVariableType};
             let mut primary = variable_values(&file, src, &slot.source_name, steps)?;
             for (index, code) in qc.iter().enumerate() {
                 if *code != QC_OBSERVED {
                     primary[index] = source_values[index];
                 }
             }
+            // Compute humidity against the temperature that the next NetCDF reader will see.
+            if slot.index == 1
+                && file
+                    .variable(&slot.source_name)
+                    .is_some_and(|v| v.vartype() == NcVariableType::Float(FloatType::F32))
+            {
+                for value in &mut primary {
+                    *value = f64::from(*value as f32);
+                }
+                let stored = crate::units::convert_units(&slot.source_units, "K", &primary)?;
+                for (index, code) in qc.iter().enumerate() {
+                    if *code != QC_OBSERVED {
+                        values[index] = stored[index];
+                    }
+                }
+            }
             replacements.insert(slot.source_name.clone(), primary);
             for extra in &slot.also_add {
                 let mut extra_values = variable_values(&file, src, extra, steps)?;
+                // The total is stored in the primary. A stale unresolved flag on
+                // the zeroed component would mask the repaired total on reimport.
+                let mut flags = file
+                    .variable(&format!("{extra}_gapfill_qc"))
+                    .map(|variable| variable.get_values::<u8, _>(..))
+                    .transpose()?;
                 for (index, code) in qc.iter().enumerate() {
                     if *code != QC_OBSERVED {
                         extra_values[index] = 0.0;
+                        if let Some(flags) = &mut flags {
+                            flags[index] = *code;
+                        }
                     }
+                }
+                if let Some(qc) = flags {
+                    quality.insert(
+                        extra.clone(),
+                        RepairQuality {
+                            qc,
+                            fit: None,
+                            trace: None,
+                            nearby: 0,
+                        },
+                    );
                 }
                 replacements.insert(extra.clone(), extra_values);
             }
@@ -1776,7 +1841,7 @@ fn combined_canonical(
 fn reject_packed(variable: &netcdf::Variable) -> Result<()> {
     if variable.attribute("scale_factor").is_some() || variable.attribute("add_offset").is_some() {
         bail!(
-            "{} is packed (scale_factor/add_offset); unpack it before gap repair",
+            "{} is packed (scale_factor/add_offset); unpack it before processing",
             variable.name()
         );
     }
@@ -1932,16 +1997,24 @@ fn file_timezone(
     steps: usize,
 ) -> Result<TimezoneDecision> {
     let solar = if let Some(slot) = plan.slots.iter().find(|slot| slot.index == 7) {
-        let mut swdown = combined_canonical(
-            file,
-            path,
-            slot,
-            &BTreeMap::new(),
-            steps,
-            source_step_seconds(local_times)? as f64,
-        )?;
-        apply_basic_qc(&mut swdown, 7, false)?;
-        solar_noon_evidence(local_times, &swdown, longitude)
+        let step = source_step_seconds(local_times)?;
+        let mut swdown =
+            combined_canonical(file, path, slot, &BTreeMap::new(), steps, step as f64)?;
+        mask_prior_qc(file, slot, &mut swdown)?;
+        if file.attribute("tabular_interval_label").is_some() {
+            let shift = if interval_start(file, path)? {
+                step / 2
+            } else {
+                -step / 2
+            };
+            let midpoints = local_times
+                .iter()
+                .map(|time| time + shift)
+                .collect::<Vec<_>>();
+            solar_noon_evidence(&midpoints, &swdown, longitude)
+        } else {
+            solar_noon_evidence(local_times, &swdown, longitude)
+        }
     } else {
         None
     };
@@ -2339,7 +2412,7 @@ impl Era5Catalog {
         longitude: f64,
         transform: DonorTransform,
     ) -> Result<Option<Vec<f64>>> {
-        let mut merged = BTreeMap::<i64, f64>::new();
+        let mut merged = BTreeMap::new();
         let mut found = false;
         for path in &self.files {
             let file = netcdf::open(path)
@@ -2376,28 +2449,20 @@ impl Era5Catalog {
                 })
                 .unwrap_or_default();
             let interval_amounts = era5_interval_amounts(path, &file, &variable);
-            apply_donor_transform(&times, &mut values, &units, transform, interval_amounts)?;
+            let cumulative =
+                normalize_donor(&times, &mut values, &units, transform, interval_amounts)?;
             for (time, value) in times.into_iter().zip(values) {
-                // Padded or repeated downloads can overlap. Files are oldest first,
-                // so a later successful download replaces stale cached values while
-                // a finite older boundary still survives a newer missing sample.
-                match merged.entry(time) {
-                    std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert(value);
-                    }
-                    std::collections::btree_map::Entry::Occupied(mut entry)
-                        if value.is_finite() =>
-                    {
-                        entry.insert(value);
-                    }
-                    _ => {}
+                // Files are oldest first. Preserve an older finite sample over a newer gap.
+                let sample = merged.entry(time).or_insert((value, cumulative));
+                if value.is_finite() {
+                    *sample = (value, cumulative);
                 }
             }
         }
         if !found {
             return Ok(None);
         }
-        let (times, values): (Vec<_>, Vec<_>) = merged.into_iter().unzip();
+        let (times, values) = donor_rates(merged);
         sample_donor(
             &times,
             &values,
@@ -2469,7 +2534,14 @@ fn era5_manifest_dataset(path: &Path) -> Option<String> {
         let Ok(text) = std::fs::read_to_string(entry_path) else {
             continue;
         };
-        if text.contains(file_name) && text.contains("reanalysis-era5-land-timeseries") {
+        let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if manifest["dataset"] == "reanalysis-era5-land-timeseries"
+            && manifest["files"]
+                .as_array()
+                .is_some_and(|files| files.iter().any(|name| name == file_name))
+        {
             return Some("reanalysis-era5-land-timeseries".into());
         }
     }
@@ -2583,13 +2655,14 @@ fn extract_grid_series(
     Ok(variable.get_values(netcdf::Extents::from(&ranges[..]))?)
 }
 
-fn apply_donor_transform(
+/// Convert to canonical units, returning true for daily totals that still need differencing.
+fn normalize_donor(
     times: &[i64],
     values: &mut [f64],
     units: &str,
     transform: DonorTransform,
     interval_amounts: bool,
-) -> Result<()> {
+) -> Result<bool> {
     if times.len() != values.len() {
         bail!("ERA5-Land time and value axes differ");
     }
@@ -2601,12 +2674,12 @@ fn apply_donor_transform(
             let converted = crate::units::convert_units(units.trim(), unit, values)
                 .with_context(|| format!("unsupported ERA5-Land unit {units:?} for {unit}"))?;
             values.copy_from_slice(&converted);
-            return Ok(());
+            return Ok(false);
         }
     };
     if let Ok(converted) = crate::units::convert_units(units, canonical, values) {
         values.copy_from_slice(&converted);
-        return Ok(());
+        return Ok(false);
     }
     let step = source_step_seconds(times)?;
     if !interval_amounts && (step != 3600 || times[0].rem_euclid(3600) != 0) {
@@ -2639,29 +2712,44 @@ fn apply_donor_transform(
                 f64::NAN
             };
         }
-        return Ok(());
+        return Ok(false);
     }
-    // Legacy ERA5-Land grid downloads are cumulative within the forecast day.
-    let original = values.to_vec();
-    for index in 0..values.len() {
-        // Each forecast day starts at 01 UTC. A decrease anywhere else
-        // is not evidence of a dry interval. Allow only roundoff near zero.
-        let current = original[index];
-        let previous = if times[index].rem_euclid(86400) == 3600 {
-            0.0
-        } else {
-            index.checked_sub(1).map_or(f64::NAN, |i| original[i])
-        };
-        let amount = current - previous;
-        let tolerance = 8.0 * f64::EPSILON * current.abs().max(previous.abs());
-        values[index] =
-            if amount.is_finite() && previous >= 0.0 && current >= 0.0 && amount >= -tolerance {
-                amount.max(0.0) * scale / step as f64
+    for value in values {
+        *value *= scale;
+    }
+    Ok(true)
+}
+
+fn donor_rates(merged: BTreeMap<i64, (f64, bool)>) -> (Vec<i64>, Vec<f64>) {
+    // At month boundaries the preceding forecast hour lives in another file.
+    // Only adjacent cumulative samples can be differenced, never interval rates.
+    let mut last = None;
+    merged
+        .into_iter()
+        .map(|(time, (value, cumulative))| {
+            let previous = last;
+            last = cumulative.then_some((time, value));
+            if !cumulative {
+                return (time, value);
+            }
+            let prior = if time.rem_euclid(86400) == 3600 {
+                0.0
+            } else {
+                previous
+                    .filter(|(stamp, _)| time.checked_sub(3600) == Some(*stamp))
+                    .map_or(f64::NAN, |(_, amount)| amount)
+            };
+            let amount = value - prior;
+            let tolerance = 8.0 * f64::EPSILON * value.abs().max(prior.abs());
+            let rate = if amount.is_finite() && prior >= 0.0 && value >= 0.0 && amount >= -tolerance
+            {
+                amount.max(0.0) / 3600.0
             } else {
                 f64::NAN
             };
-    }
-    Ok(())
+            (time, rate)
+        })
+        .unzip()
 }
 
 fn sample_donor(
@@ -2741,12 +2829,21 @@ fn sample_donor(
 }
 
 fn specific_humidity(dewpoint_kelvin: f64, pressure_pa: f64) -> f64 {
-    if !dewpoint_kelvin.is_finite() || !pressure_pa.is_finite() || pressure_pa <= 0.0 {
+    if !dewpoint_kelvin.is_finite()
+        || dewpoint_kelvin <= 29.65
+        || !pressure_pa.is_finite()
+        || pressure_pa <= 0.0
+    {
         return f64::NAN;
     }
     let dewpoint_c = dewpoint_kelvin - 273.15;
     let vapor_pressure = 611.2 * ((17.67 * dewpoint_c) / (dewpoint_c + 243.5)).exp();
-    (0.622 * vapor_pressure / (pressure_pa - 0.378 * vapor_pressure)).max(0.0)
+    let denominator = pressure_pa - 0.378 * vapor_pressure;
+    if denominator > 0.0 && denominator.is_finite() {
+        0.622 * vapor_pressure / denominator
+    } else {
+        f64::NAN
+    }
 }
 
 // NetCDF casts fractional writes into integer variables by truncation. Keep
@@ -2756,21 +2853,24 @@ fn copy_for_repair(
     temp: &Path,
     replacements: &mut BTreeMap<String, Vec<f64>>,
 ) -> Result<()> {
-    use netcdf::types::{IntType, NcVariableType};
+    use netcdf::types::{FloatType, IntType, NcVariableType};
     let mut promote = BTreeSet::new();
     for (name, values) in replacements.iter() {
         let var = source.variable(name).context("missing repair variable")?;
-        let NcVariableType::Int(kind) = var.vartype() else {
-            continue;
-        };
+        let dtype = var.vartype();
         let fill = numeric_markers(&var, "_FillValue");
         let missing = numeric_markers(&var, "missing_value");
-        if values
-            .iter()
-            .any(|x| fill.contains(x) || missing.contains(x))
-        {
-            bail!("repair of {name} would write a declared missing value; change the missing marker before repair");
+        // A valid f64 interpolation can round to a float32 sentinel on write.
+        let single = dtype == NcVariableType::Float(FloatType::F32);
+        if values.iter().any(|&x| {
+            let stored = if single { f64::from(x as f32) } else { x };
+            !stored.is_finite() || fill.contains(&stored) || missing.contains(&stored)
+        }) {
+            bail!("repair of {name} would write a missing value; change the missing marker or storage precision before repair");
         }
+        let NcVariableType::Int(kind) = dtype else {
+            continue;
+        };
         let fractional = values.iter().any(|x| x.fract() != 0.);
         let unsafe_integer = |x: &f64| x.abs() >= (1u64 << 53) as f64;
         if matches!(kind, IntType::I64 | IntType::U64)

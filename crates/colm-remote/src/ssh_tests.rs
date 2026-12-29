@@ -169,6 +169,28 @@ exec /bin/bash -c "${!#}"
     assert!(dest.join("complete.rs").is_file());
     assert!(engine::uploaded(&ssh, &server, &snapshot.id).unwrap());
     assert!(!engine::upload(&ssh, &server, &snapshot).unwrap());
+
+    let bin = source.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (_, name) in engine::BINARIES {
+        let binary = bin.join(name);
+        std::fs::write(&binary, "complete").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    pack();
+    let prebuilt = engine::Prebuilt::open(&tarball).unwrap();
+    let target = std::path::PathBuf::from(engine::engine_dir(&server, &prebuilt.id));
+    std::fs::create_dir_all(target.join("bin")).unwrap();
+    std::fs::copy(bin.join("colm-rs"), target.join("bin/colm-rs")).unwrap();
+    assert!(!engine::prebuilt_present(&ssh, &server, &prebuilt.id).unwrap());
+    assert!(engine::upload_prebuilt(&ssh, &server, &prebuilt).unwrap());
+    assert!(target.join(".upload-complete").is_file());
+    assert!(!engine::upload_prebuilt(&ssh, &server, &prebuilt).unwrap());
+    std::fs::remove_file(bin.join("colm-cli")).unwrap();
+    pack();
+    let broken = engine::Prebuilt::open(&tarball).unwrap();
+    assert!(engine::upload_prebuilt(&ssh, &server, &broken).is_err());
+    assert!(!engine::prebuilt_present(&ssh, &server, &broken.id).unwrap());
 }
 
 #[cfg(unix)]

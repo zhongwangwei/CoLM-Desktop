@@ -1873,6 +1873,12 @@ fn candidates_map_bad_responses_to_invalid_response() {
     let error = handle.candidates(&snapshot, "some", 5).unwrap_err();
     assert!(matches!(error, RetrievalError::NotReady(_)), "{error:?}");
 
+    assert!(handle.inner.lock_state().manifest.is_none());
+    handle.ensure(snapshot.clone());
+    assert_eq!(
+        handle.wait_for_idle(Duration::from_secs(5))["state"],
+        "ready"
+    );
     fake.push_failure(TransportError::Unavailable("connection failed".to_owned()));
     assert!(matches!(
         handle.candidates(&snapshot, "some", 5),
@@ -2533,4 +2539,23 @@ fn handle_reuse_requires_matching_configuration_and_key() {
     changed.index = "other-index".into();
     assert!(!handle.matches_configuration(&changed, "private-test-key"));
     assert!(!format!("{handle:?}").contains("private-test-key"));
+}
+
+#[test]
+fn build_identity_keeps_equal_documents_in_different_scopes_separate() {
+    let (_docs, _fake, handle, snapshot) = ready_handle("scope-key", &[("a.md", "# A")]);
+    let mut other = snapshot.clone();
+    other.scope_key.push_str("-other");
+    let mut state = RuntimeState {
+        worker_active: true,
+        building_identity: Some(snapshot.build_identity()),
+        ..Default::default()
+    };
+    handle.plan_build(&mut state, other.clone(), false);
+    assert_eq!(state.pending.unwrap().scope_key, other.scope_key);
+    let mut state = RuntimeState {
+        failed_identity: Some(snapshot.build_identity()),
+        ..Default::default()
+    };
+    assert!(handle.plan_build(&mut state, other, false).is_some());
 }

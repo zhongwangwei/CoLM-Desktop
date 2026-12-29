@@ -288,10 +288,10 @@ impl Agent<'_> {
                 .zip(results)
                 .map(|(call, result)| {
                     let tool = self.registry.find(&call.name)?;
-                    if tool.tier() != Tier::Read {
+                    let args = serde_json::from_str::<Value>(&call.arguments).ok()?;
+                    if tool.tier_for(&args) != Tier::Read {
                         return None;
                     }
-                    let args = serde_json::from_str::<Value>(&call.arguments).ok()?;
                     // Read-tier UI actions can advance pages without changing their arguments.
                     Some((call.name.clone(), args, result))
                 })

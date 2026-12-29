@@ -475,7 +475,7 @@ impl RiverHistoryWriter {
                         .map(move |&v| if t > 0.0 { v / t } else { SPVAL })
                 })
                 .collect::<Vec<_>>();
-            bifflw = Some((levels, bifflw_mean));
+            bifflw = (levels > 0).then_some((levels, bifflw_mean));
         }
         // 水库（`totalnumresv > 0`）：逐水库按 `acctime_resv` 平均，没累加时为 `spval`。
         let mut reservoirs = Vec::new();

@@ -13,8 +13,8 @@ pub use merge::{
     LoadedConfig,
 };
 pub use render::{
-    render_case_nml, render_cdr_toml, render_forcing_nml, render_hybrid_toml, render_project,
-    RenderResult, RenderedCase,
+    case_directories, render_case_nml, render_cdr_toml, render_forcing_nml, render_hybrid_toml,
+    render_project, RenderResult, RenderedCase,
 };
 pub use schema::*;
 pub use template::init_template;
@@ -28,3 +28,6 @@ impl ColmConfig {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod render_regressions;

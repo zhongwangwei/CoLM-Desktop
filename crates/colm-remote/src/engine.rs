@@ -875,20 +875,32 @@ fn verify_source_archive(snapshot: &Snapshot, archive: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Never use unverified SSH output as a cleanup path.
+pub(crate) fn upload_stage(ssh: &Ssh, dest: &str) -> Result<String> {
+    let (parent, _) = dest.rsplit_once('/').context("missing remote parent")?;
+    let prefix = format!("{dest}.upload.");
+    let stage = ssh.run_ok(&format!(
+        "mkdir -p -- {} && mktemp -d {}",
+        quote(parent),
+        quote(&format!("{prefix}XXXXXXXX")),
+    ))?;
+    let stage = stage.trim_end();
+    ensure!(
+        stage
+            .strip_prefix(&prefix)
+            .is_some_and(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_alphanumeric())),
+        "invalid remote staging directory"
+    );
+    Ok(stage.to_owned())
+}
+
 /// 把快照传上去（已经在就跳过）。
 pub fn upload(ssh: &Ssh, root: &str, snapshot: &Snapshot) -> Result<bool> {
     if uploaded(ssh, root, &snapshot.id)? {
         return Ok(false);
     }
     let dest = format!("{}/src", engine_dir(root, &snapshot.id));
-    let stage = ssh
-        .run_ok(&format!(
-            "mkdir -p {engine} && mktemp -d {template}",
-            engine = quote(&engine_dir(root, &snapshot.id)),
-            template = quote(&format!("{dest}.upload.XXXXXXXX")),
-        ))?
-        .trim()
-        .to_owned();
+    let stage = upload_stage(ssh, &dest)?;
     let result: Result<()> = (|| {
         let directory = source_archive_directory(&std::env::temp_dir())?;
         let archive = directory.join("source.tar.gz");
@@ -960,9 +972,25 @@ pub fn lock_text(snapshot: &Snapshot) -> Result<String> {
     }
 }
 
+pub(crate) fn programs_ready(dir: &str) -> String {
+    // Check the marker last. Older complete source snapshots have no marker.
+    BINARIES
+        .iter()
+        .map(|(_, b)| format!("[ -f {dir}/bin/{b} ] && [ -x {dir}/bin/{b} ]"))
+        .chain(std::iter::once(format!("[ ! -e {dir}/.publishing ]")))
+        .collect::<Vec<_>>()
+        .join(" && ")
+}
+
 /// 作业脚本里“确保引擎编好”的一段：没编过就加锁编译，编好把四个程序放进 `bin`。
 pub fn ensure_script(root: &str, id: &str, jobs: u32) -> String {
     let engine = quote(&engine_dir(root, id));
+    if id.starts_with("pre-") {
+        return format!(
+            "{} && test -f {engine}/.upload-complete || {{ echo 'incomplete prebuilt engine' >&2; exit 1; }}\n",
+            programs_ready(&engine)
+        );
+    }
     let target = quote(&format!("{}/target", root.trim_end_matches('/')));
     let packages: Vec<String> = BINARIES
         .iter()
@@ -971,14 +999,18 @@ pub fn ensure_script(root: &str, id: &str, jobs: u32) -> String {
     let copies: Vec<String> = BINARIES.iter().map(|(_, b)| b.to_string()).collect();
     format!(
         r#"{build_path}E={engine}
-if [ ! -x "$E/bin/colm-rs" ]; then
+if ! ( {ready} ); then
   exec 9>"$E/.build.lock"
   flock 9
-  if [ ! -x "$E/bin/colm-rs" ]; then
+  if ! ( {ready} ); then
     {toolchain}
     echo "building the Rust engine" >> phase
     echo "building the Rust engine"
     C=$(command -v cargo || echo "$HOME/.cargo/bin/cargo")
+    # Cargo releases its lock before we copy. Keep the shared target stable through publication.
+    mkdir -p {target}
+    exec 7>{target}/.colm-build.lock
+    flock 7
     colm_build() {{ (cd "$E/src" && CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=100 CARGO_TARGET_DIR={target} "$C" build --release --locked -j {jobs} {packages} "$@") 2>"$E/build.log" || {{ tr '\r' '\n' < "$E/build.log" | grep -av '^ *Building \[' | tail -n 80 >&2; return 1; }}; }}
     K=$({{ sha256sum "$E/src/Cargo.lock" 2>/dev/null || shasum -a 256 "$E/src/Cargo.lock"; }} | cut -c1-16)
     if [ -n "$K" ] && [ -f {vendor_prefix}"$K/.complete" ]; then
@@ -986,13 +1018,25 @@ if [ ! -x "$E/bin/colm-rs" ]; then
     else
       colm_build || exit 1
     fi
-    mkdir -p "$E/bin"
-    for b in {copies}; do cp {target}/release/$b "$E/bin/$b" || exit 1; done
+    (
+      set -e
+      mkdir -p "$E/bin"
+      stage=$(mktemp -d "$E/.bin.XXXXXXXX")
+      trap 'rm -rf -- "$stage"' EXIT
+      for b in {copies}; do cp {target}/release/"$b" "$stage/$b"; test -x "$stage/$b"; done
+      touch "$E/.publishing"
+      for b in {copies}; do test ! -d "$E/bin/$b"; mv -f -- "$stage/$b" "$E/bin/$b"; done
+      rm -- "$E/.publishing"
+    )
+    colm_publish_status=$?
+    [ "$colm_publish_status" -eq 0 ] || exit "$colm_publish_status"
+    exec 7>&-
   fi
   exec 9>&-
 fi
 "#,
         build_path = crate::probe::BUILD_PATH_PRELUDE,
+        ready = programs_ready("\"$E\""),
         toolchain = crate::toolchain::install_script(),
         vendor_prefix = quote(&crate::offline::vendor_dir(root, "")),
         // `quote` protects the path from the shell; the escapes keep it a valid TOML string for cargo.
@@ -1393,9 +1437,12 @@ pub fn unpack_docs(source: &Path, destination: &Path) -> Result<()> {
 
 /// 服务器上这个预编包已经在不在。
 pub fn prebuilt_present(ssh: &Ssh, root: &str, id: &str) -> Result<bool> {
-    let exe = quote(&format!("{}/bin/colm-rs", engine_dir(root, id)));
+    let dir = quote(&engine_dir(root, id));
+    let ready = programs_ready(&dir);
     Ok(ssh
-        .run_ok(&format!("test -x {exe} && echo yes || echo no"))?
+        .run_ok(&format!(
+            "{ready} && test -f {dir}/.upload-complete && echo yes || echo no"
+        ))?
         .trim()
         == "yes")
 }
@@ -1405,12 +1452,38 @@ pub fn upload_prebuilt(ssh: &Ssh, root: &str, prebuilt: &Prebuilt) -> Result<boo
     if prebuilt_present(ssh, root, &prebuilt.id)? {
         return Ok(false);
     }
-    ssh.upload_tarball(&prebuilt.tarball, &engine_dir(root, &prebuilt.id))?;
-    if !prebuilt_present(ssh, root, &prebuilt.id)? {
-        bail!(
-            "the prebuilt engine was uploaded but bin/colm-rs is not there; the package is damaged"
-        );
+    let dest = engine_dir(root, &prebuilt.id);
+    let stage = upload_stage(ssh, &dest)?;
+    let result = ssh
+        .upload_tarball(&prebuilt.tarball, &stage)
+        .and_then(|()| {
+            ssh.run_ok(&format!(
+                r#"set -e
+E={dest}
+stage={stage}
+exec 9>"$E.upload.lock"
+flock 9
+if [ ! -f "$E/.upload-complete" ] || ! ( {ready} ); then
+  ( {staged} ) || {{ echo "incomplete prebuilt engine" >&2; exit 1; }}
+  mkdir -p "$E/bin"
+  rm -f -- "$E/.upload-complete"
+  for b in {copies}; do mv -f -- "$stage/bin/$b" "$E/bin/$b"; done
+  if [ -f "$stage/ENGINE" ]; then mv -f -- "$stage/ENGINE" "$E/ENGINE"; fi
+  touch "$E/.upload-complete"
+fi
+rm -rf -- "$stage"
+"#,
+                dest = quote(&dest),
+                stage = quote(&stage),
+                ready = programs_ready("\"$E\""),
+                staged = programs_ready("\"$stage\""),
+                copies = BINARIES.map(|(_, b)| b).join(" "),
+            ))
+        });
+    if result.is_err() {
+        let _ = ssh.run_ok(&format!("rm -rf -- {}", quote(&stage)));
     }
+    result?;
     Ok(true)
 }
 

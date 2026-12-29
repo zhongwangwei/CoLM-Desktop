@@ -243,7 +243,7 @@ fn find_docx(dir: &Path) -> Option<PathBuf> {
 fn which(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
-        .map(|dir| dir.join(program))
+        .map(|dir| dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
 }
 
@@ -251,14 +251,29 @@ fn run_with_timeout(program: &str, args: &[std::ffi::OsString]) -> Result<()> {
     let mut child = std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .with_context(|| format!("cannot start {program}"))?;
+    // Drain diagnostics while the converter runs. Keep only a bounded tail.
+    let mut stderr = child.stderr.take().context("missing converter stderr")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut tail = Vec::new();
+        let mut chunk = [0; 4096];
+        while let Ok(n) = stderr.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            tail.extend_from_slice(&chunk[..n]);
+            tail.drain(..tail.len().saturating_sub(8192));
+        }
+        let _ = tx.send(tail);
+    });
     let deadline = Instant::now() + Duration::from_secs(DOC_CONVERT_TIMEOUT_SECS);
-    loop {
-        if child.try_wait()?.is_some() {
-            break;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -266,10 +281,13 @@ fn run_with_timeout(program: &str, args: &[std::ffi::OsString]) -> Result<()> {
             bail!("{program} timed out after {DOC_CONVERT_TIMEOUT_SECS}s");
         }
         std::thread::sleep(Duration::from_millis(100));
-    }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    };
+    if !status.success() {
+        // A converter may leave a helper with a copy of its pipe.
+        let bytes = rx
+            .recv_timeout(Duration::from_millis(500))
+            .unwrap_or_default();
+        let stderr = String::from_utf8_lossy(&bytes);
         let tail = stderr.trim().lines().rev().take(3).collect::<Vec<_>>();
         bail!(
             "{program} failed: {}",

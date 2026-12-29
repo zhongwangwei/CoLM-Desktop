@@ -355,7 +355,7 @@ fn potential_needed(
     state.deficit_mm = 0.0;
     {
         state.deficit_mm = if liquid < threshold {
-            let goal = if method == IRRIGATION_FLOOD {
+            let goal = if matches!(method, IRRIGATION_FLOOD | IRRIGATION_PADDY) {
                 saturation_total
             } else {
                 field_total

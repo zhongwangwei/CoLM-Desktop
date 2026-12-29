@@ -2021,3 +2021,41 @@ fn malformed_batch_recovery_preserves_unknown_effect_without_reexecuting_action(
         matches!(&provider.seen.lock().unwrap()[2][1], Message::Tool { content, .. } if content.contains("x must not be -1"))
     );
 }
+
+#[test]
+fn repeated_destructive_clicks_are_not_classified_as_reads() {
+    struct Window;
+    impl crate::tools::ui::UiBridge for Window {
+        fn request(&self, action: &str, _: Value) -> Result<Value> {
+            assert_eq!(action, "click");
+            Ok(serde_json::json!({"ok":true}))
+        }
+    }
+    let mut turns = (0..3)
+        .map(|i| {
+            tool_turn(vec![call(
+                &i.to_string(),
+                "ui_click",
+                r#"{"target":"prep-stop"}"#,
+            )])
+        })
+        .collect::<Vec<_>>();
+    turns.push(answer("done"));
+    let provider = Scripted::new(turns);
+    let registry = Registry::standard_with(false, true);
+    let mut runner = agent(&provider, &registry);
+    runner.context.ui = Some(crate::tools::ui::UiHandle(std::sync::Arc::new(Window)));
+    let mut approvals = Answers(vec![Decision::Approve; 3], 0);
+    runner
+        .run_turn(
+            &mut vec![Message::User {
+                content: "stop".into(),
+            }],
+            &mut |_| {},
+            &mut approvals,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(approvals.1, 3);
+    assert!(!provider.seen_tools.lock().unwrap()[3].is_empty());
+}

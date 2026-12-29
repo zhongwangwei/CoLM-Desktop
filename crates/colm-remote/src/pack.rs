@@ -50,7 +50,8 @@ fn carrier_script(pool: &str, jobs: &str, slots: u32, header: &[String]) -> Stri
         script.push('\n');
     }
     script.push_str(&format!(
-        r#"cd "${{SLURM_SUBMIT_DIR:-${{PBS_O_WORKDIR:-${{LS_SUBCWD:-.}}}}}}"
+        r#"cd "${{SLURM_SUBMIT_DIR:-${{PBS_O_WORKDIR:-${{LS_SUBCWD:-.}}}}}}" || exit 1
+[ ! -f closing ] || exit 1
 P={pool}; JOBS={jobs}
 SLOTS={slots}
 [ "$SLOTS" -gt 0 ] 2>/dev/null || SLOTS=$(cat "$P/slots" 2>/dev/null)
@@ -139,9 +140,9 @@ done
 /// `$COLM_BASE`（slurm、lsf、pbs、bare）选问法；仅供打包提交估算载体数量。
 pub(crate) const ALIVE: &str = r#"colm_alive() {
   case "$COLM_BASE" in
-  slurm) squeue -h -j "$1" -o %T 2>/dev/null | head -n 1 ;;
+  slurm) squeue -h -j "$1" -o %T 2>/dev/null | awk 'NR == 1 && $1 !~ /^(CANCELLED|FAILED|COMPLETED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|PREEMPTED|BOOT_FAIL|DEADLINE)$/ {print $1}' ;;
   lsf) bjobs -noheader -o stat "$1" 2>/dev/null | awk 'NR == 1 && $1 != "DONE" && $1 != "EXIT" { print $1 }' ;;
-  pbs) qstat -f "$1" 2>/dev/null | sed -n 's/^ *job_state = *//p' | head -n 1 | awk '$1 != "F" && $1 != "X" { print $1 }' ;;
+  pbs) qstat -f "$1" 2>/dev/null | sed -n 's/^ *job_state = *//p' | head -n 1 | awk '$1 != "C" && $1 != "F" && $1 != "X" { print $1 }' ;;
   bare) kill -0 "$1" 2>/dev/null && echo RUNNING ;;
   esac
 }
@@ -165,7 +166,7 @@ fn carrier_submit(scheduler: Scheduler) -> &'static str {
         }
         Scheduler::Pbs => {
             r#"colm_carrier() {
-  OUT=$(qsub -l "select=1:ncpus=$SLOTS" script.sh 2>&1) || { echo "qsub failed: $OUT" >&2; return 1; }
+  OUT=$(qsub -l "select=1:ncpus=$SLOTS" script.sh) || { echo "qsub failed: $OUT" >&2; return 1; }
   ID=$(echo "$OUT" | tail -n 1)
   case "$ID" in ''|*[!A-Za-z0-9._-]*) echo "qsub gave no job id: $OUT" >&2; return 1;; esac
 }
@@ -258,7 +259,6 @@ P={pool}; J={job}
 mkdir -p "$P/queue" "$P/claimed" "$P/carriers"
 echo {kind}-pack > scheduler
 echo "$P" > pool
-echo {batch} > sched_id
 exec 8>"$P/.lock"
 flock 8
 SLOTS={slots}
@@ -295,13 +295,18 @@ if [ "$W" -gt $((L * SLOTS - R)) ]; then
   # 打开的文件走，载体活着锁就一直被占着。T7920 上 90 站批量的后续站点因此卡在 flock 上，直到载体
   # 空闲满 LINGER（180 s）重开 8 号描述符才放行，提交整整停了 5 分钟（2026-10-22）。
   if ! ( cd "$C" && colm_carrier 8>&- && echo "$ID" > sched_id ); then
-    # 没有载体来跑它：撤出队列，这次提交按失败报告。撤出以后它确定不会再跑，记下来：之后核对
-    # 这次提交时据此判为失败、放开重新提交，而不是永远"身份不完整、不要重新提交"。
-    rm -f "$P/queue/$J" sched_id
-    echo "the node job could not be submitted" > submit_failed
-    exit 1
+    # Compete for the same claim as every carrier before allowing a retry.
+    : > "$C/closing"
+    if mkdir "$P/claimed/$J" 2>/dev/null; then
+      rm -f "$P/queue/$J"
+      echo "the node job could not be submitted" > submit_failed
+      exit 1
+    fi
+    [ -d "$P/claimed/$J" ] || exit 1
   fi
 fi
+echo {batch} > sched_id.tmp
+mv sched_id.tmp sched_id
 exec 8>&-
 echo pack {batch}
 "#,

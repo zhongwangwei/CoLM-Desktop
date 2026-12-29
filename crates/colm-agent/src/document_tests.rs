@@ -157,3 +157,18 @@ fn a_docx_that_inflates_past_the_limit_is_cut_not_read_whole() {
     assert!(document.truncated);
     assert!((document.text.len() as u64) < MAX_DOCX_XML_BYTES);
 }
+
+#[cfg(unix)]
+#[test]
+fn noisy_converter_cannot_block_on_full_output_pipes() {
+    let error = run_with_timeout(
+        "/bin/sh",
+        &[
+            "-c".into(),
+            "head -c 262144 /dev/zero; head -c 262144 /dev/zero >&2; echo diagnostics >&2; exit 1"
+                .into(),
+        ],
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("diagnostics"));
+}

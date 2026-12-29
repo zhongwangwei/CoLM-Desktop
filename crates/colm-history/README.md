@@ -57,6 +57,9 @@ are not copied into the ledger. Authentication records retain only login method.
 SQLite uses WAL, FULL synchronization, a five-second busy timeout, atomic event
 batches, uniqueness constraints and UPDATE/DELETE rejection triggers. Event ID
 reuse for changed content fails. Separate processes open their own connections.
+Schema setup and batch appends retry acquiring the write lock at most twice,
+only if another connection committed during the wait. A stalled writer still
+times out after one wait. These retries precede all changes in the transaction.
 
 Dependency decision: rusqlite 0.32 with bundled SQLite maintains compatibility
 with the workspace's Rust 1.85.1 contract. Current upstream explicitly requires

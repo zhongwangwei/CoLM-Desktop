@@ -56,8 +56,9 @@ async fn save_yaml(suggested: String, yaml_text: String) -> Result<ExportYamlRes
 
     let write_path = path.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::sidecar::refuse_writes_into_running_cases(&[&write_path])?;
-        crate::config::write_export_text_atomic(&write_path, yaml_text)
+        crate::sidecar::with_case_writes(&[&write_path], || {
+            crate::config::write_export_text_atomic(&write_path, yaml_text)
+        })
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -134,33 +135,72 @@ pub async fn import_yaml_config() -> Result<ImportYamlResult, String> {
         None
     };
 
-    tauri::async_runtime::spawn_blocking(move || {
-        let rendered = colm_config::render_project(&loaded, effective_out.as_deref())
-            .map_err(|e| format!("{e:#}"))?;
-        let first_case_dir = rendered
+    let rendered = render_import(loaded, effective_out).await?;
+    let first_case_dir = rendered
+        .cases
+        .first()
+        .map(|c| c.dir.to_string_lossy().to_string());
+    Ok(ImportYamlResult {
+        cancelled: false,
+        yaml_path: Some(path_str),
+        root: Some(rendered.root.to_string_lossy().to_string()),
+        cases: rendered
             .cases
-            .first()
-            .map(|c| c.dir.to_string_lossy().to_string());
-        Ok(ImportYamlResult {
-            cancelled: false,
-            yaml_path: Some(path_str),
-            root: Some(rendered.root.to_string_lossy().to_string()),
-            cases: rendered
-                .cases
-                .iter()
-                .map(|c| c.dir.to_string_lossy().to_string())
-                .collect(),
-            scripts: rendered
-                .scripts
-                .iter()
-                .map(|s| s.to_string_lossy().to_string())
-                .collect(),
-            warnings: report.warnings,
-            first_case_dir,
-        })
+            .iter()
+            .map(|c| c.dir.to_string_lossy().to_string())
+            .collect(),
+        scripts: rendered
+            .scripts
+            .iter()
+            .map(|s| s.to_string_lossy().to_string())
+            .collect(),
+        warnings: report.warnings,
+        first_case_dir,
+    })
+}
+
+fn prepare_point_inputs(loaded: &mut colm_config::LoadedConfig) -> Result<(), String> {
+    colm_config::render::prepare_point_inputs(loaded, |site, met| {
+        let mut args = vec!["config".into(), "point-inputs".into()];
+        for (key, path) in [("--site", site), ("--met", met)] {
+            if let Some(path) = path {
+                args.extend([key.to_owned(), path.to_owned()]);
+            }
+        }
+        let json = crate::sidecar::capture(&args)?;
+        serde_json::from_str(&json).map_err(|e| format!("colm-cli config point-inputs: {e}"))
+    })
+    .map_err(|e| format!("{e:#}"))
+}
+
+pub(crate) async fn render_import(
+    mut loaded: colm_config::LoadedConfig,
+    out: Option<PathBuf>,
+) -> Result<colm_config::RenderResult, String> {
+    // Finish NetCDF probes before taking the locks shared with saves and run launches.
+    let (loaded, out, targets) = tauri::async_runtime::spawn_blocking(move || {
+        prepare_point_inputs(&mut loaded)?;
+        let targets =
+            colm_config::case_directories(&loaded, out.as_deref()).map_err(|e| format!("{e:#}"))?;
+        Ok::<_, String>((loaded, out, targets))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    let dirs: Vec<_> = targets
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    crate::remote_cases::with_case_sync_locks(&dirs, async move {
+        tauri::async_runtime::spawn_blocking(move || {
+            let paths: Vec<_> = targets.iter().map(PathBuf::as_path).collect();
+            crate::sidecar::with_case_writes(&paths, || {
+                colm_config::render_project(&loaded, out.as_deref()).map_err(|e| format!("{e:#}"))
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    })
+    .await
 }
 
 fn resolve_default_root(paths_root: &str, yaml_path: &Path) -> PathBuf {
@@ -244,8 +284,15 @@ pub async fn validate_yaml_config(
 ) -> Result<colm_config::ValidationReport, String> {
     let path = PathBuf::from(yaml_path);
     tauri::async_runtime::spawn_blocking(move || {
-        let loaded = colm_config::load_config(&path).map_err(|e| format!("{e:#}"))?;
-        Ok(colm_config::validate_config(&loaded, check_paths))
+        let mut loaded = colm_config::load_config(&path).map_err(|e| format!("{e:#}"))?;
+        let mut report = colm_config::validate_config(&loaded, check_paths);
+        if check_paths && report.ok {
+            if let Err(error) = prepare_point_inputs(&mut loaded) {
+                report.ok = false;
+                report.errors.push(error);
+            }
+        }
+        Ok(report)
     })
     .await
     .map_err(|e| e.to_string())?

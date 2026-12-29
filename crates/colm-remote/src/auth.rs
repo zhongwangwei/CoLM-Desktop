@@ -227,7 +227,8 @@ pub fn initialize_from_stdin() -> Result<()> {
                     .map(|prompt| (prompt, password.clone()));
         }
     } else if matches!(auth.auth.as_str(), "password" | "key-password") {
-        let prompt = password_prompt(&auth)?;
+        let prompt = direct_password_prompt(&resolved_config(&auth)?)?
+            .context("automatic password entry is unavailable through SSH proxies or jump hosts")?;
         auth.broker = Some(start_broker(auth.password.clone().unwrap(), prompt)?);
     }
     AUTH.set(auth)
@@ -337,10 +338,6 @@ fn resolved_config(auth: &Auth) -> Result<String> {
         "cannot resolve SSH connection settings"
     );
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-fn password_prompt(auth: &Auth) -> Result<String> {
-    prompt_from_config(&resolved_config(auth)?)
 }
 
 fn direct_password_prompt(config: &str) -> Result<Option<String>> {

@@ -94,6 +94,21 @@ fn fake_kernel(dir: &Path) {
 }
 
 #[test]
+fn relative_case_paths_leave_namelist_values_and_siblings_intact() {
+    let prefixes = case_prefixes(Path::new(".")).unwrap();
+    let current = std::env::current_dir().unwrap();
+    let current = current.display();
+    let text = format!("name='.' x=.true. y=.false. z=1800. f='forcing.nml' dir='{current}/out' other='{current}-old/out'");
+    assert_eq!(
+        rebase_paths(&text, &prefixes, "copy"),
+        text.replace(&format!("'{current}/out'"), "'copy/out'")
+    );
+    let prefixes = case_prefixes(Path::new("src")).unwrap();
+    let text = "name='src' f='src.nml'";
+    assert_eq!(rebase_paths(text, &prefixes, "copy"), text);
+}
+
+#[test]
 fn a_case_copy_writes_its_output_into_itself() {
     let root = temp("copy");
     let case = reference_case(&root);
@@ -105,7 +120,7 @@ fn a_case_copy_writes_its_output_into_itself() {
         "outputs and fingerprints are not copied"
     );
     let nml = std::fs::read_to_string(copy.join("case.nml")).unwrap();
-    let new = copy.canonicalize().unwrap().to_string_lossy().into_owned();
+    let new = crate::layout::git_spelling(&copy.canonicalize().unwrap().to_string_lossy());
     assert!(
         nml.contains(&format!("{new}/out/")) && nml.contains(&format!("{new}/input.txt")),
         "{nml}"

@@ -723,6 +723,18 @@ def nested_case_directory_resolves_history(workdir):
 
 
 @test
+def degenerate_grid_has_no_extent(workdir):
+    folder = os.path.join(workdir, "history[2]")
+    write_grid(
+        os.path.join(folder, "Grid_hist_2000-01.nc"),
+        times("2000-01-01T00:30", 2, 1440),
+        lat=[20.0], lon=[30.0], lat_bounds=([20.0], [20.0]),
+        variables={"f_xy_t": ("time", "lat", "lon")},
+    )
+    assert inspect(folder)["extent"] is None
+
+
+@test
 def single_cell_grid_is_grid_not_station(workdir):
     """1×1 的 lat×lon 网格：显式判 grid，范围按格子边界归一化，0–360 经度要落在 ±180 内。"""
     folder = os.path.join(workdir, "history")

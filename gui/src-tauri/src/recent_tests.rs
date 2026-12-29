@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn file_picker_reopens_beside_an_editor_bundle() {
+    let dir = std::env::temp_dir().join(format!("colm-picker-{}", std::process::id()));
+    let bundle = dir.join("Editor.APP");
+    std::fs::create_dir_all(&bundle).unwrap();
+    for path in [&dir, &bundle, &dir.join("file.txt")] {
+        assert_eq!(file_dialog_directory(path), Some(dir.as_path()));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_empty_value_does_not_erase_the_remembered_one() {
     // 用户清空一个框通常是想重新填，不是想忘掉历史。
     // 直接写进去的话，下次打开那个框就又是空的 —— 而这个功能的全部意义

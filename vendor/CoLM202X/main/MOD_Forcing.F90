@@ -378,6 +378,7 @@ CONTAINS
 
 !-----------------------------------------------------------------------
    SUBROUTINE read_forcing (idate, dir_forcing, is_spinup)
+   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_nan
    USE MOD_OrbCosazi
    USE MOD_Precision
    USE MOD_Namelist
@@ -601,7 +602,8 @@ CONTAINS
                      DO i = 1, gforc%xcnt(ib)
 
                         IF (DEF_forcing%has_missing_value) THEN
-                           IF (forcn_UB(1)%blk(ib,jb)%val(i,j) == forc_missing_value) THEN
+                           IF (forcn_UB(1)%blk(ib,jb)%val(i,j) == forc_missing_value .OR. &
+                               ieee_is_nan(forcn_UB(1)%blk(ib,jb)%val(i,j))) THEN
                               CYCLE
                            ENDIF
                         ENDIF

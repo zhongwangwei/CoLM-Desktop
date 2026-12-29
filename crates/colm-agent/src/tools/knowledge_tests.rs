@@ -118,6 +118,21 @@ fn remote_bindings_use_server_bytes_and_withhold_obsolete_assertions() {
     let path = "crates/core/flux.rs";
     let local_hash = digest(&std::fs::read(root.join(path)).unwrap());
     let info = json!({"source":"/server/code","sources":[{"path":path,"sha256":local_hash,"from_line":1,"lines":["server same bytes"]}]});
+    let ctx = crate::tools::ToolContext {
+        docs_root: Some(root.join("unrelated")),
+        model_context: Some(crate::tools::ModelContext {
+            model: json!({}),
+            model_root: root.clone(),
+            source_dir: root.clone(),
+            docs_dir: Some(root.join("docs")),
+            source_case: None,
+        }),
+        ..Default::default()
+    };
+    let mut result =
+        json!({"scope":{"kind":"remote","source":info["source"]},"sources":info["sources"]});
+    augment_remote(&ctx, &mut result, "energy").unwrap();
+    assert_eq!(result["knowledge_checks"]["cards.md"]["status"], "current");
     let matched = Bindings::load(&root.join("docs"), &info).check("cards.md", &text, "energy");
     assert_eq!(matched["status"], "current");
     let mut changed = info.clone();

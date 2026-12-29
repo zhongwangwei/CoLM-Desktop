@@ -633,9 +633,7 @@
     "group": "nl_colm",
     "kind": "Character { len: 256 }",
     "name": "DEF_dir_output",
-    "requires": [
-      "CatchLateralFlow"
-    ],
+    "requires": [],
     "section": "输出与重启",
     "values": []
   },
@@ -1776,11 +1774,7 @@
     "name": "DEF_UnitCatchment_file",
     "requires": [],
     "section": "河道与水库",
-    "values": [
-      "",
-      "NONE",
-      "NULL"
-    ]
+    "values": []
   },
   {
     "arity": null,

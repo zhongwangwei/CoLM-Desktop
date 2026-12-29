@@ -85,6 +85,123 @@ def assert_da_nextmonth_formula() -> None:
     assert "nextmonth ok" in out.stdout
 
 
+def assert_river_restart_grid_ids_survive_fine_grids() -> None:
+    network = read("HYDRO/MOD_Grid_RiverLakeNetwork.F90")
+    material = read("MATERIAL/GENERIC_WATER/MOD_MT_RiverLake.F90")
+    declaration = next(line for line in network.splitlines() if ":: ucat_gdid " in line)
+    assignment = next(line for line in network.splitlines() if line.strip().startswith("ucat_gdid ="))
+    check = next(line for line in material.splitlines() if "network_meta_matches =" in line and "ucat_gdid" in line)
+    write = next(line for line in material.splitlines() if "tmpvec(:) = real(ucat_gdid" in line)
+    scatter = network.split("CALL mpi_bcast (inpn,", 1)[1].split("#ifdef FLAT_SPMD", 1)[1]
+    scatter = scatter.split("deallocate (idata_recv)", 1)[0]
+    adapter = subroutine_body((SHARE / "MOD_WorkerPushData.F90").read_text(), "build_worker_pushdata_multi_i4")
+    convert = adapter[adapter.index("IF (num_req > 0)"):adapter.index("CALL build_worker_pushdata_multi")]
+    probe = (SHARE / "MOD_Precision.F90").read_text() + f"""
+program probe
+  use MOD_Precision
+  implicit none
+  integer :: nlon_ucat, x_ucat(2), y_ucat(2), numucat
+  integer, parameter :: inpn=1, totalnumucat=2, num_req=2
+  integer :: idmap_x(1,2), idmap_y(1,2), ids_req(1,2)
+  integer, allocatable :: idata1d(:), idata_recv(:)
+  integer(i8), allocatable :: idmap_gd2uc(:,:), requested(:,:)
+  logical, parameter :: p_is_master=.true.
+  real(r8) :: tmpvec(2)
+  logical :: network_meta_matches, p_is_worker
+  {declaration}
+  p_is_worker = .true.
+  numucat = 2
+  nlon_ucat = 86400
+  x_ucat = [1, 86400]
+  y_ucat = [1, 43200]
+  allocate(ucat_gdid(numucat))
+  {assignment}
+  {write}
+  if (any(tmpvec /= [1._r8, 3732480000._r8])) error stop "invalid restart grid ID"
+  {check}
+  if (.not. network_meta_matches) error stop "large ID failed to round-trip"
+  tmpvec(2) = tmpvec(2) - 1._r8
+  {check}
+  if (network_meta_matches) error stop "accepted a different grid"
+  allocate(idmap_gd2uc(inpn,totalnumucat))
+  idmap_x(1,:) = x_ucat
+  idmap_y(1,:) = y_ucat
+  {scatter}
+  if (any(idmap_gd2uc(1,:) /= ucat_gdid)) error stop "grid ID truncated in scatter"
+  ids_req(1,:) = [2, 1]
+  {convert}
+  if (any(requested /= ids_req)) error stop "invalid weighted mapping"
+contains
+  subroutine scatter_ucat_integer_fields(src, nfield, dst)
+    integer, allocatable, intent(inout) :: src(:)
+    integer, intent(in) :: nfield
+    integer, allocatable, intent(out) :: dst(:)
+    if (nfield /= inpn) error stop "doubled MPI count"
+    call move_alloc(src, dst)
+  end subroutine
+end program
+"""
+    result = compile_and_run_fortran(probe, extra_flags=["-fcheck=all", "-ftrapv", "-fno-realloc-lhs"])
+    assert result.returncode == 0, result.stderr
+
+
+def assert_nan_forcing_skipped_before_preprocessing_and_normalization() -> None:
+    pre = subroutine_body(read("MOD_UserSpecifiedForcing.F90"), "metpreprocess")
+    norm = subroutine_body((SHARE / "MOD_SpatialMapping.F90").read_text(), "spatial_mapping_normalize")
+    guard = pre[pre.index("IF (has_missing_value)"):pre.index("select CASE")]
+    guard = guard.replace("forcfirst%blk(ib,jb)%val(i,j)", "v(i)")
+    mask = norm[norm.index("WHERE ("):norm.index("ENDWHERE")].strip().rsplit("\n", 1)[0]
+    mask = mask.replace("sumdata%blk(xblk,yblk)%val", "v").replace("this%missing_value", "missing_value")
+    result = compile_and_run_fortran(f"""
+program probe
+  use, intrinsic :: ieee_arithmetic
+  implicit none
+  logical, parameter :: has_missing_value=.true.
+  real(8) :: v(4), missing_value
+  logical :: valid(4)
+  integer :: i, k
+  v = [ieee_value(0d0, ieee_quiet_nan), -1d36, 0d0, 2d0]
+  do k = 1, 2
+     missing_value = v(k)
+     valid = .false.
+     do i = 1, 4
+        {guard}
+        valid(i) = .true.
+     end do
+     if (any(valid .neqv. [.false., k==1, .true., .true.])) error stop 'invalid preprocess mask'
+     valid = .false.
+     {mask}
+        valid = .true.
+     endwhere
+     if (any(valid .neqv. [.false., k==1, .false., .true.])) error stop 'invalid normalization mask'
+  end do
+end program
+""", extra_flags=["-fcheck=all", "-ffpe-trap=invalid,zero"])
+    assert result.returncode == 0, result.stderr
+
+
+def assert_fire_humidity_is_a_percentage() -> None:
+    fire = read("BGC/MOD_BGC_Veg_CNFireLi2016.F90")
+    assignment = next(line for line in fire.splitlines() if line.strip().startswith("forc_rh ="))
+    probe = (SHARE / "MOD_Precision.F90").read_text() + "\n" + read("MOD_Qsadv.F90") + f"""
+program probe
+  use MOD_Qsadv
+  implicit none
+  integer, parameter :: i=1
+  integer :: percent
+  real(r8) :: eq, deqdt, qsatq, qsatqdt, forc_q(1), forc_rh
+  call qsadv(285._r8, 101325._r8, eq, deqdt, qsatq, qsatqdt)
+  do percent=0,100,10
+    forc_q(i) = qsatq * percent / 100._r8
+    {assignment}
+    if (abs(forc_rh - percent) > 1.e-10_r8) error stop "fire RH is not a percentage"
+  end do
+end program
+"""
+    result = compile_and_run_fortran(probe)
+    assert result.returncode == 0, result.stderr
+
+
 def assert_bgc_sasu_uses_actual_endofyear_gate() -> None:
     src = read("BGC/MOD_BGC_CNSASU.F90")
     assert "USE MOD_TimeManager, only: isendofyear" in src
@@ -495,6 +612,9 @@ end program
 def main() -> None:
     assert_da_nextmonth_formula()
     assert_bgc_sasu_uses_actual_endofyear_gate()
+    assert_fire_humidity_is_a_percentage()
+    assert_river_restart_grid_ids_survive_fine_grids()
+    assert_nan_forcing_skipped_before_preprocessing_and_normalization()
     assert_synop_qref_preserves_fractional_humidity()
     assert_da_lifecycle_deallocates_owned_arrays()
     assert_odd_ensemble_rejected_even_accepted()

@@ -17,6 +17,11 @@ use super::{object, req_str, Tier, Tool, ToolContext};
 
 /// 把一次界面请求交给 GUI 并等它回话（取消或超时时返回错误）。
 pub trait UiBridge: Send + Sync {
+    /// A terminal may provide remote operations without a GUI selection.
+    fn has_window(&self) -> bool {
+        true
+    }
+
     fn request(&self, action: &str, args: Value) -> Result<Value>;
 }
 

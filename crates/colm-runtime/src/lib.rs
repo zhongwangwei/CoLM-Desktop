@@ -86,8 +86,7 @@ pub struct PointRuntimeConfig {
     pub observation_height_mode: colm_core::ObservationHeightMode,
     /// `DEF_USE_CBL_HEIGHT`：第 9 个强迫变量的文件（`DEF_forcing%CBL_fprefix`）、变量名与插值方式。
     pub boundary_layer: Option<colm_forcing::BoundaryLayerSource>,
-    /// `DEF_URBAN_RUN`：城市单点把强迫文件的 `Snowf` 并入 `Rainf` 槽，见
-    /// [`colm_forcing::load_point_forcing_with_options`]。
+    /// 保留 `DEF_URBAN_RUN` 标志以兼容既有调用。POINT 的降雪合并由文件中的变量决定。
     pub urban_snowfall: bool,
 }
 
@@ -134,10 +133,17 @@ pub struct PointDownscalingTemplate<'a> {
 /// `MOD_NetSolar` 的 `dlon`、`CoLMMAIN.F90:2076` 与 history 的 `lat`/`lon` ——
 /// 用的都是这个被 f32 截断过的值。
 ///
-/// 本仓库不读站点文件里的经纬度（运行时保持无 NetCDF 依赖），改用 `f32(namelist)`：
-/// 本仓库的站点文件由 namelist 值生成，二者逐位相等。
+/// 不论坐标来自 namelist 还是站点文件，都按同一精度计算。
 fn site_coordinate_degrees(value: f64) -> f64 {
     f64::from(value as f32)
+}
+
+fn check_point_coordinates(lon: f64, lat: f64) -> Result<()> {
+    ensure!(
+        (-180.0..=360.0).contains(&lon) && (-90.0..=90.0).contains(&lat),
+        "invalid POINT coordinates: SITE_lon_location={lon}, SITE_lat_location={lat}"
+    );
+    Ok(())
 }
 
 impl PointRuntimeConfig {
@@ -293,10 +299,7 @@ pub struct PointRuntime {
 impl PointRuntime {
     /// Opens the configured POINT forcing series once, before stepping.
     pub fn open(config: PointRuntimeConfig) -> Result<Self> {
-        ensure!(
-            config.longitude_degrees.is_finite() && config.latitude_degrees.is_finite(),
-            "POINT runtime location must be finite"
-        );
+        check_point_coordinates(config.longitude_degrees, config.latitude_degrees)?;
         Ok(Self {
             clock: RuntimeClock::with_lai_update_schedule(
                 config.start,
@@ -1866,6 +1869,36 @@ pub fn read_point_runtime_config(case_namelist: impl AsRef<Path>) -> Result<Poin
     } else {
         simulation_date(&case, "spinup")?
     };
+    // Legacy and remotely rendered cases can supply only SITE_fsitedata.
+    let mut lon = required_real(&case, "SITE_lon_location")?;
+    let mut lat = required_real(&case, "SITE_lat_location")?;
+    if lon == colm_core::MISSING || lat == colm_core::MISSING {
+        let path = required_string(&case, "SITE_fsitedata")?;
+        ensure!(
+            !path.trim().is_empty() && !path.trim().eq_ignore_ascii_case("null"),
+            "invalid POINT coordinates: supply SITE_lon_location and SITE_lat_location or SITE_fsitedata"
+        );
+        let path = case_namelist
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(path.trim());
+        let site =
+            netcdf::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
+        for (name, value) in [("longitude", &mut lon), ("latitude", &mut lat)] {
+            if *value == colm_core::MISSING {
+                let variable = site
+                    .variable(name)
+                    .with_context(|| format!("{} lacks {name}", path.display()))?;
+                ensure!(
+                    variable.len() == 1,
+                    "{} must contain a single {name}",
+                    path.display()
+                );
+                *value = variable.get_value::<f64, _>(..)?;
+            }
+        }
+    }
+    check_point_coordinates(lon, lat)?;
     Ok(PointRuntimeConfig {
         start,
         end: simulation_date(&case, "end")?,
@@ -1896,8 +1929,8 @@ pub fn read_point_runtime_config(case_namelist: impl AsRef<Path>) -> Result<Poin
         // 上游的 `-0.9249790629433169`（逐位相等），`f_coszen` 同样归位。
         // 白天这一项还会经 `prepare_surface_optics` 进反射率；本步是夜间，所以
         // 其余物理量一个也没动（见 docs/implementation-verification.md 该节）。
-        longitude_degrees: site_coordinate_degrees(required_real(&case, "SITE_lon_location")?),
-        latitude_degrees: site_coordinate_degrees(required_real(&case, "SITE_lat_location")?),
+        longitude_degrees: site_coordinate_degrees(lon),
+        latitude_degrees: site_coordinate_degrees(lat),
         // 由装配方从常数重启读入（`patchlonr`/`patchlatr`），见 [`PointRuntimeConfig::site_radians`]
         site_radians: None,
         forcing_file,
@@ -2251,6 +2284,42 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn legacy_point_cases_resolve_missing_coordinates_before_calendar_math() {
+        let root = directory("point-site-coordinates");
+        let case = root.join("case.nml");
+        write_case(&case, &root.join("forcing.nml"), "/unused/", "POINT");
+        let original = std::fs::read_to_string(&case).unwrap();
+        let missing = original.replace("SITE_lon_location=113.0", "SITE_fsitedata='site.nc'");
+        let mut site = netcdf::create(root.join("site.nc")).unwrap();
+        site.add_variable::<f64>("longitude", &[])
+            .unwrap()
+            .put_value(11.3175, ())
+            .unwrap();
+        site.close().unwrap();
+        for coord in ["", "SITE_lon_location=-1.e36"] {
+            std::fs::write(
+                &case,
+                missing.replace("SITE_fsitedata", &format!("{coord}\n SITE_fsitedata")),
+            )
+            .unwrap();
+            let cfg = read_point_runtime_config(&case).unwrap();
+            assert_eq!(cfg.longitude_degrees, site_coordinate_degrees(11.3175));
+            assert_eq!(cfg.latitude_degrees, 23.0);
+        }
+        for text in [
+            missing.replace("site.nc", "null"),
+            original.replace("113.0", "-1.e36"),
+        ] {
+            std::fs::write(&case, text).unwrap();
+            assert!(read_point_runtime_config(&case)
+                .unwrap_err()
+                .to_string()
+                .contains("invalid POINT coordinates"));
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

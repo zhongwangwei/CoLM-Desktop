@@ -245,6 +245,7 @@ impl TerminalRemote {
         }
         let mut streams = [None, None];
         let mut written = auth.is_none();
+        let mut broken_pipe = false;
         let deadline = Instant::now() + Duration::from_secs(1800);
         let status = loop {
             if cancel.load(Ordering::SeqCst) || Instant::now() >= deadline {
@@ -255,6 +256,11 @@ impl TerminalRemote {
                 match result {
                     Ok(bytes) if stream < 2 => streams[stream] = Some(bytes),
                     Ok(_) => written = true,
+                    Err(error) if stream == 2 && error.kind() == std::io::ErrorKind::BrokenPipe => {
+                        // The CLI may have rejected arguments before reading authentication.
+                        written = true;
+                        broken_pipe = true;
+                    }
                     Err(_) => {
                         stop(&mut child);
                         bail!("cannot exchange data with colm-cli");
@@ -277,8 +283,11 @@ impl TerminalRemote {
         let stdout = streams[0].take().unwrap();
         let stderr = streams[1].take().unwrap();
         let secret = auth.as_ref().and_then(|a| a["password"].as_str());
-        if !status.success() {
+        if !status.success() || broken_pipe {
             let mut error = String::from_utf8_lossy(&stderr).into_owned();
+            if broken_pipe && error.trim().is_empty() {
+                bail!("colm-cli closed its input before authentication");
+            }
             if let Some(secret) = secret {
                 let escaped = serde_json::to_string(secret)?;
                 error = error

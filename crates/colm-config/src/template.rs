@@ -39,7 +39,7 @@ pub fn init_template(kind: CaseKind) -> String {
     site_file: examples/Sitedata/AT-Neu_2010-2012_FLUXNET-CH4_site.nc
     # 若没有现成 site_file，可改为只给经纬度（由 site-new 从 rawdata 抽取）：
     # lon: 11.3175
-    # lat: 47.1167
+    # lat: 47.1166
     # landtype: 10                      # 可选；不写则从站点文件/rawdata 自动读取
     met_file: examples/Forcing/AT-Neu_2010-2012_FLUXNET-CH4_Met.nc  # 可选"#
     } else {
@@ -51,7 +51,7 @@ pub fn init_template(kind: CaseKind) -> String {
   #   site_file: examples/Sitedata/AT-Neu_2010-2012_FLUXNET-CH4_site.nc
   #   # 若没有现成 site_file，可改为只给经纬度（由 site-new 从 rawdata 抽取）：
   #   # lon: 11.3175
-  #   # lat: 47.1167
+  #   # lat: 47.1166
   #   # landtype: 10                    # 可选；不写则从站点文件/rawdata 自动读取
   #   # met_file: examples/Forcing/AT-Neu_2010-2012_FLUXNET-CH4_Met.nc  # 可选"#
     };
@@ -159,7 +159,11 @@ forcing:
     let subgrid = if kind.is_spatial() { "pft" } else { "lct" };
     let segment = if kind.is_spatial() { "yearly" } else { "none" };
     let data_prefix = if kind.is_spatial() { "" } else { "# " };
-    let run_year = if kind.is_spatial() { 2016 } else { 2011 };
+    let (start_year, end_year) = if kind.is_spatial() {
+        (2016, 2016)
+    } else {
+        (2010, 2011)
+    };
     let target = if kind.is_spatial() { "slurm" } else { "local" };
 
     format!(
@@ -252,8 +256,8 @@ time:
   timestep_s: 1800
 {spinup_block}
   run:
-    start: {run_year}-01-01
-    end: {run_year}-12-31
+    start: {start_year}-01-01
+    end: {end_year}-12-31
     # start_sec: 0
     # end_sec: 86400
   segment: {segment}                       # none | yearly（大算例建议 yearly 自动串联）

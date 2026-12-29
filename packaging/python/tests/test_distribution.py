@@ -65,6 +65,23 @@ class DistributionTests(unittest.TestCase):
         struct.pack_into("<IIIIII", data, 32, 0x32, 24, 1, 13 << 16, 0, 0)
         self.assertEqual(builder.binary_platform(data, "aarch64-apple-darwin"), "macosx_13_0_arm64")
 
+    def test_elf_and_pe_reject_truncated_headers(self):
+        for size in [0, 6, 19, 20, 63]:
+            with self.subTest(elf_size=size), self.assertRaises(ValueError):
+                builder.binary_platform(elf()[:size], "x86_64-unknown-linux-gnu")
+        target = "x86_64-pc-windows-msvc"
+        pe = bytearray(88)
+        pe[:2] = b"MZ"
+        struct.pack_into("<I4sH", pe, 60, 64, b"PE\0\0", 0x8664)
+        self.assertEqual(builder.binary_platform(pe, target), "win_amd64")
+        for size in [0, 2, 63, 64, 68, 69, 70, 87]:
+            with self.subTest(pe_size=size), self.assertRaises(ValueError):
+                builder.binary_platform(pe[:size], target)
+        for offset in [0, 48, 0xffffffff]:
+            struct.pack_into("<I", pe, 60, offset)
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                builder.binary_platform(pe, target)
+
     def test_macho_rejects_truncated_load_commands(self):
         target = "aarch64-apple-darwin"
         header = struct.pack("<IIIIIIII", 0xfeedfacf, 0x100000C, 0, 2, 1, 24, 0, 0)

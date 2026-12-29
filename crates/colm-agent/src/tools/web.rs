@@ -537,6 +537,22 @@ fn refuse(message: impl Into<String>) -> anyhow::Error {
     anyhow::Error::new(PolicyRefusal(message.into()))
 }
 
+/// Reject local names and literal IPs before DNS or remote API fallback.
+fn check_host_name(host: &str) -> Result<()> {
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    if name == "localhost"
+        || name.ends_with(".localhost")
+        || name.ends_with(".local")
+        || name
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| !public_address(ip))
+    {
+        return Err(refuse("local addresses cannot be fetched"));
+    }
+    Ok(())
+}
+
 /// 检查一个网址能不能本机访问：只许 http(s)，主机解析出的每个地址都必须是公网地址。
 fn check_public(url: &str) -> Result<()> {
     let uri: ureq::http::Uri = url.parse().with_context(|| format!("not a URL: {url}"))?;
@@ -546,12 +562,7 @@ fn check_public(url: &str) -> Result<()> {
     }
     let host = uri.host().context("the URL has no host")?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    if host.eq_ignore_ascii_case("localhost")
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-    {
-        return Err(refuse("local addresses cannot be fetched"));
-    }
+    check_host_name(host)?;
     let port = uri
         .port_u16()
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
@@ -580,6 +591,7 @@ fn redirect_target(from: &str, location: &str) -> String {
         let base = from.split(['#', '?']).next().unwrap_or(from);
         return format!("{base}?{query}");
     }
+    let from = from.split(['?', '#']).next().unwrap_or(from);
     let scheme_end = from.find("://").map(|i| i + 3).unwrap_or(0);
     let origin_end = from[scheme_end..]
         .find('/')
@@ -899,9 +911,7 @@ fn checked_fetch_url(url: &str) -> Result<&str> {
     if !matches!(uri.scheme_str(), Some("http" | "https")) {
         bail!("only http and https URLs can be fetched");
     }
-    if uri.host().is_none() {
-        bail!("the URL has no host");
-    }
+    check_host_name(uri.host().context("the URL has no host")?)?;
     if uri
         .authority()
         .is_some_and(|authority| authority.as_str().contains('@'))

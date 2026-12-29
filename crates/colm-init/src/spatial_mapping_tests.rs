@@ -53,6 +53,11 @@ fn missing_cells_drop_out_of_the_mapping() {
         &[1.0, 1.0],
     )
     .unwrap();
+    let mut nan_map = mapping.clone();
+    assert_eq!(
+        nan_map.set_missing_value(|x, _| if x == 0 { f64::NAN } else { 1.0 }, f64::NAN,),
+        vec![true, false]
+    );
     // 格子 (ilon 0, ilat 0) 缺测。
     let mask = mapping.set_missing_value(
         |ilon, ilat| if (ilon, ilat) == (0, 0) { -9999.0 } else { 1.0 },

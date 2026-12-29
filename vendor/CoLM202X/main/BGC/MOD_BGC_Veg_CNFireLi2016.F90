@@ -427,7 +427,7 @@ CONTAINS
       ! calculate other fires
       !
       CALL qsadv(forc_t(i),forc_psrf(i),eq,deqdT,qsatq,qsatqdT)
-      forc_rh = forc_q(i) / eq
+      forc_rh = 100._r8 * forc_q(i) / qsatq
 
       IF( cropf(i)  <  1._r8 )THEN
          fuelc(i) = totlitc(i)+totvegc(i)-rootc(i)-fuelc_crop(i)*cropf(i)

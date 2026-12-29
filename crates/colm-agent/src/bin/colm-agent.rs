@@ -634,6 +634,7 @@ impl TurnSink for PanelSink {
 
 /// Frontend bridge: remote transfers have a bounded budget separate from window actions.
 struct ChannelUi {
+    has_window: bool,
     emitter: Emitter,
     results: Arc<Mutex<Receiver<(String, bool, Value)>>>,
     cancel: Arc<AtomicBool>,
@@ -732,6 +733,10 @@ fn frontend_timeout_message() -> &'static str {
 }
 
 impl UiBridge for ChannelUi {
+    fn has_window(&self) -> bool {
+        self.has_window
+    }
+
     fn request(&self, action: &str, args: Value) -> Result<Value> {
         let timeout = frontend_timeout(action, &args);
         let id = format!("ui-{}", UI_REQUESTS.fetch_add(1, Ordering::SeqCst));
@@ -973,7 +978,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
         let raw: Value = match serde_json::from_str(&line) {
             Ok(raw) => raw,
             Err(error) => {
-                emitter.emit(Outbound::Error {
+                emitter.emit_unaudited(Outbound::Error {
                     message: format!("unreadable request: {error}"),
                 });
                 continue;
@@ -992,7 +997,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
         let message: Inbound = match serde_json::from_value(raw) {
             Ok(message) => message,
             Err(error) => {
-                emitter.emit(Outbound::Error {
+                emitter.emit_unaudited(Outbound::Error {
                     message: format!("unreadable request: {error}"),
                 });
                 continue;
@@ -1029,7 +1034,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                     .as_ref()
                     .and_then(|model| model.validate().err())
                 {
-                    emitter.emit(Outbound::Error {
+                    emitter.emit_unaudited(Outbound::Error {
                         message: format!("invalid selected model context: {error:#}"),
                     });
                     continue;
@@ -1173,7 +1178,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
             }
             Inbound::ResumeSession { id } => {
                 if busy.load(Ordering::SeqCst) {
-                    emitter.emit(Outbound::Error {
+                    emitter.emit_unaudited(Outbound::Error {
                         message: "stop the current answer before switching conversations".into(),
                     });
                     continue;
@@ -1195,7 +1200,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                             *external.lock().unwrap() = None;
                         }
                         Err(error) => {
-                            emitter.emit(Outbound::Error {
+                            emitter.emit_unaudited(Outbound::Error {
                                 message: format!("{error:#}"),
                             });
                             continue;
@@ -1213,7 +1218,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
             }
             Inbound::NewSession => {
                 if busy.load(Ordering::SeqCst) {
-                    emitter.emit(Outbound::Error {
+                    emitter.emit_unaudited(Outbound::Error {
                         message: "stop the current answer before starting a new conversation"
                             .into(),
                     });
@@ -1253,7 +1258,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                     Ok(task) => emitter.emit(Outbound::TaskState {
                         task: task.unwrap_or(Value::Null),
                     }),
-                    Err(error) => emitter.emit(Outbound::Error {
+                    Err(error) => emitter.emit_unaudited(Outbound::Error {
                         message: format!("cannot record effect reconciliation: {error:#}"),
                     }),
                 }
@@ -1284,7 +1289,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                     )
                 });
                 let Some((token, handle)) = current else {
-                    emitter.emit(Outbound::Error {
+                    emitter.emit_unaudited(Outbound::Error {
                         message: "the assistant is not configured yet".into(),
                     });
                     continue;
@@ -1324,7 +1329,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                         };
                         warm_docs_index(&settings, &emitter, true);
                     }
-                    other => emitter.emit(Outbound::Error {
+                    other => emitter.emit_unaudited(Outbound::Error {
                         message: format!("unknown document index action: {other}"),
                     }),
                 }
@@ -1348,7 +1353,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                     }
                 };
                 if busy.swap(true, Ordering::SeqCst) {
-                    emitter.emit(Outbound::Error {
+                    emitter.emit_unaudited(Outbound::Error {
                         message: "still answering the previous message".into(),
                     });
                     continue;
@@ -1380,7 +1385,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                 })
                 else {
                     busy.store(false, Ordering::SeqCst);
-                    emitter.emit(Outbound::Error {
+                    emitter.emit_unaudited(Outbound::Error {
                         message: "the assistant is not configured yet".into(),
                     });
                     continue;
@@ -1403,7 +1408,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                     session_token_limit,
                 ) {
                     busy.store(false, Ordering::SeqCst);
-                    emitter.emit(Outbound::Error { message });
+                    emitter.emit_unaudited(Outbound::Error { message });
                     continue;
                 }
                 if backend == BackendKind::Builtin {
@@ -1411,7 +1416,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                         Ok(key) => provider.api_key = key,
                         Err(error) => {
                             busy.store(false, Ordering::SeqCst);
-                            emitter.emit(Outbound::Error {
+                            emitter.emit_unaudited(Outbound::Error {
                                 message: format!("{error:#}"),
                             });
                             continue;
@@ -1453,6 +1458,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                 );
                 if ui || remote {
                     tool_context.ui = Some(UiHandle(Arc::new(ChannelUi {
+                        has_window: ui,
                         emitter: emitter.clone(),
                         results: Arc::clone(&ui_rx),
                         cancel: Arc::clone(&cancel),

@@ -184,9 +184,9 @@ impl Comms {
         let _ = std::fs::remove_file(rendezvous);
         let deadline = Instant::now() + timeout;
         while let Err(error) = write_rendezvous(rendezvous, &host, port) {
-            if !error
+            if error
                 .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == ErrorKind::StaleNetworkFileHandle)
+                .is_none_or(|e| e.kind() != ErrorKind::StaleNetworkFileHandle)
                 || Instant::now() >= deadline
             {
                 return Err(error);

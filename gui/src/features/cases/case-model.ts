@@ -285,7 +285,7 @@ export const PREPARATION_SITE_MODES = [
  * subgrid == Lct`）时才失败，GUI 应提前只给可行选项（GUI 审查 F-D-04）。
  */
 export function preparationSiteModes(crop: boolean): readonly string[] {
-  return crop ? ['pft', 'pc', 'urban-pft', 'urban-pc'] : PREPARATION_SITE_MODES;
+  return crop ? ['pft', 'pc'] : PREPARATION_SITE_MODES;
 }
 
 /**

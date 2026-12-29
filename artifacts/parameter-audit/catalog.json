@@ -2101,9 +2101,7 @@
     "value_kind": "character",
     "unit": null,
     "visibility": "editable-common",
-    "activation": [
-      "CatchLateralFlow"
-    ],
+    "activation": [],
     "default": "path/to/output/data",
     "default_provider": "MOD_Namelist.F90 declaration",
     "validation": {
@@ -5761,11 +5759,7 @@
     "validation": {
       "min": null,
       "max": null,
-      "allowed_values": [
-        "",
-        "NONE",
-        "NULL"
-      ],
+      "allowed_values": [],
       "finite": false
     },
     "write_strategy": "write sparse explicit override to case.nml only when user changes it",

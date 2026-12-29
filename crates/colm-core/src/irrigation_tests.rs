@@ -148,6 +148,20 @@ fn rainfed_classes_and_other_hours_are_not_irrigated_but_rice_flood_becomes_padd
 }
 
 #[test]
+fn paddy_above_field_capacity_still_refills_to_saturation() {
+    let (mut water, mut zwt, mut wa) = ([40., 80., 120.], 2., 4000.);
+    let rice = run(
+        vec![IRRIGATION_FLOOD],
+        &[62],
+        settings(),
+        &mut water,
+        &mut zwt,
+        &mut wa,
+    );
+    assert_eq!(rice.deficit_mm, 30.0);
+}
+
+#[test]
 fn campbell_groundwater_withdrawal_keeps_the_column_water_balance() {
     let mut allocation = settings();
     allocation.allocation = 2;

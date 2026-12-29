@@ -579,6 +579,13 @@ fn multisite_import_normalizes_utc_inserts_missing_rows_and_keeps_sites_separate
     assert!(a.final_path.ends_with("Forcing/A_Met.nc"));
 
     let f = netcdf::open(&a.staged_path).unwrap();
+    assert_eq!(
+        f.attribute("tabular_interval_label")
+            .unwrap()
+            .value()
+            .unwrap(),
+        netcdf::AttributeValue::Str("start".into())
+    );
     let time: Vec<f64> = f.variable("time").unwrap().get_values(..).unwrap();
     assert_eq!(time.len(), 4);
     assert_eq!(time[1] - time[0], 3600.0);
@@ -1120,6 +1127,15 @@ fn fluxnet_intervals_detect_missing_records_and_preserve_explicit_end_labels() {
     p.time_column = "TIMESTAMP_END".into();
     let ends = super::import_table(&src, &out, &p).unwrap();
     assert_eq!(ends[0].start_utc, sites[0].start_utc + 1800);
+    assert_eq!(
+        netcdf::open(&ends[0].staged_path)
+            .unwrap()
+            .attribute("tabular_interval_label")
+            .unwrap()
+            .value()
+            .unwrap(),
+        netcdf::AttributeValue::Str("end".into())
+    );
     write(
         &src,
         &text
@@ -1557,4 +1573,43 @@ fn repeated_scales_survive_bad_extremes_and_do_not_change_unit_inference() {
     let normal = super::ColumnStats::from_values([287.5, 290., -9999., 15., f64::NAN].into_iter());
     assert!(normal.scale_groups.is_empty());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn solar_noon_uses_interval_midpoints_and_screened_canonical_flux() {
+    for (label, shift) in [
+        ("time", 0.5),
+        ("TIMESTAMP_START", 0.5),
+        ("TIMESTAMP_END", -0.5),
+    ] {
+        let root = temp(&format!("solar-{label}"));
+        let src = root.join("site.csv");
+        let mut csv = format!("site,{label},lat,lon,landtype,Tair,Qair,Psurf,Precip,Wind,SWdown,LWdown,SWdown_gapfill_qc\n");
+        for i in 0..96 {
+            let day = 1 + i / 24;
+            let hour = i % 24;
+            let cosine = ((hour as f64 + shift - 12.) * std::f64::consts::PI / 12.).cos();
+            let sw = match hour {
+                1 => 9999.,
+                2 => 10.,
+                3 => 1.7,
+                _ => 0.9 * cosine.max(0.).powi(2),
+            };
+            let qc = if hour == 3 { 9 } else { 0 };
+            csv.push_str(&format!(
+                "A,2020-01-{day:02} {hour:02}:00,39,120,10,280,.005,100000,0,2,{sw},300,{qc}\n"
+            ));
+        }
+        write(&src, &csv);
+        let mut p = plan();
+        p.time_column = label.into();
+        p.step_seconds = None;
+        p.slots[5].source_units = "kW/m2".into();
+        let site = super::import_table(&src, &root.join("Forcing"), &p)
+            .unwrap()
+            .remove(0);
+        assert_eq!(site.timezone_source, "solar_noon_inferred_offset");
+        assert_eq!(site.timezone_offset_hours, Some(8.0));
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

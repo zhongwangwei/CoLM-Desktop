@@ -89,7 +89,7 @@ fn ws(ctx: &ToolContext, command: &str, args: &[&str], long: bool) -> Result<Val
                 }
             );
         }
-        serde_json::from_str(done.stdout_tail.lines().last().unwrap_or("{}")).map_err(|e| {
+        serde_json::from_str(done.stdout_tail.lines().last().unwrap_or_default()).map_err(|e| {
             anyhow::anyhow!("{command} did not print JSON ({e}): {}", done.stdout_tail)
         })
     } else {

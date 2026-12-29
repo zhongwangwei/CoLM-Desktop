@@ -262,6 +262,7 @@ fn the_server_state_is_read_from_its_report() {
                 vendor: false,
             },
             online: false,
+            repair_rust: false,
         }
     );
     assert!(
@@ -341,9 +342,76 @@ mod shell {
         std::fs::write(&binary, "").unwrap();
         std::fs::set_permissions(&binary, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
+        assert!(!report(Some(&engine)).contains("built=1"));
+        for (_, name) in crate::engine::BINARIES {
+            let file = format!("{engine}/bin/{name}");
+            std::fs::write(&file, "binary").unwrap();
+            std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+        }
         assert_eq!(report(Some(&engine)), "built=1\n");
+        std::fs::write(format!("{engine}/.publishing"), "").unwrap();
+        assert!(!report(Some(&engine)).contains("built=1"));
         assert!(report(None).contains("home="));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incomplete_private_rust_needs_repair_even_when_online() {
+        let home = scratch("rust-shadow");
+        std::fs::create_dir_all(home.join(".local/share/colm/toolchain/rust/bin")).unwrap();
+        let shell = format!(
+            "cargo() {{ :; }}\nrustc() {{ echo \"$HOME\"; }}\ncurl() {{ :; }}\n{}",
+            state_script(home.to_str().unwrap(), "abc", None)
+        );
+        let output = run(&shell, &home);
+        let state = parse_state(&String::from_utf8(output.stdout).unwrap()).unwrap();
+        assert!(state.online && state.repair_rust && !state.present.rust);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_component_install_retries_without_touching_other_stages() {
+        let home = scratch("rust-retry");
+        let base = home.join("tools");
+        let stage = base.join("upload-one");
+        std::fs::create_dir_all(base.join("upload-two")).unwrap();
+        for (part, action) in [
+            ("rustc", "echo rustc >> \"$HOME/log\""),
+            ("rust-std", "exit 1"),
+            ("cargo", "echo cargo >> \"$HOME/log\""),
+        ] {
+            let dir = stage.join(format!("{part}-component"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("install.sh"), action).unwrap();
+        }
+        let script = format!(
+            r#"flock() {{ :; }}
+cargo() {{ :; }}
+rustc() {{ echo "$HOME"; }}
+cmake() {{ echo 'cmake version 4.4.4'; }}
+{}"#,
+            install_script(base.to_str().unwrap(), stage.to_str().unwrap(), true, false)
+        );
+        assert!(!run(&script, &home).status.success());
+        assert_eq!(
+            std::fs::read_to_string(home.join("log")).unwrap(),
+            "rustc\n"
+        );
+        std::fs::write(
+            stage.join("rust-std-component/install.sh"),
+            "touch \"$HOME/libstd-restored.rlib\"",
+        )
+        .unwrap();
+        let retry = run(&script, &home);
+        assert!(
+            retry.status.success(),
+            "{}",
+            String::from_utf8_lossy(&retry.stderr)
+        );
+        assert!(base.join("upload-two").exists());
+        assert!(!stage.exists());
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

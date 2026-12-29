@@ -33,6 +33,8 @@ import {
   stationHeights,
   sourceForm,
   withOverwrite,
+  humidityChoices,
+  shortGapMinutes,
   type Fields,
   type FluxResult,
   type Mapping,
@@ -85,6 +87,7 @@ const options = (values: string[], labels = values) =>
   values.map((value, i) => ({ value, label: labels[i] }));
 const filename = (path: string) => path.split(/[\\/]/).at(-1) ?? '';
 type Batch = {
+  context: string;
   form: Fields;
   manualHeights: string[];
   append: string[];
@@ -96,6 +99,17 @@ type Batch = {
   stationsComplete: boolean;
   flux: FluxResult[];
 };
+function batchForCase(batch: Batch, context: string, siteMode: string): Batch {
+  if (batch.context === context) return batch;
+  return {
+    ...batch,
+    context,
+    form: { ...batch.form, site_mode: siteMode },
+    results: [],
+    stationsComplete: false,
+    flux: [],
+  };
+}
 // Workbook staging paths live until the app exits. Retain this batch across page switches only.
 let session: Batch | undefined;
 export default function StationPreparationPage() {
@@ -104,8 +118,11 @@ export default function StationPreparationPage() {
   const t = (zh: string, english: string) => (en ? english : zh);
   const setup = casePreparationOptions(state.selectedCase?.profile, state.newCaseSeed);
   const modes = preparationSiteModes(setup.crop);
+  const context = JSON.stringify([state.selectedCase?.entry.dir, setup.mode, setup.crop]);
+  const siteMode = modes.includes(setup.mode) ? setup.mode : modes[0];
   const empty = (): Batch => ({
-    form: { ...initial, site_mode: modes.includes(setup.mode) ? setup.mode : modes[0] },
+    context,
+    form: { ...initial, site_mode: siteMode },
     manualHeights: [],
     append: [],
     sheets: [],
@@ -117,7 +134,9 @@ export default function StationPreparationPage() {
   });
   const [showAll, setShowAll] = useState(false);
   const [manual, setManual] = useState(false);
-  const [batch, setBatch] = useState<Batch>(() => session ?? empty());
+  const [saved, setBatch] = useState<Batch>(() => session ?? empty());
+  const batch = batchForCase(saved, context, siteMode);
+  if (batch !== saved) setBatch(batch);
   useEffect(() => {
     session = batch;
   }, [batch]);
@@ -172,7 +191,7 @@ export default function StationPreparationPage() {
   }, []);
   if (manual) return <PreparationPage onBack={() => setManual(false)} />;
   function change(patch: Partial<Batch>) {
-    setBatch((prev) => ({ ...prev, ...patch }));
+    setBatch((prev) => (prev.context === context ? { ...prev, ...patch } : prev));
   }
   function edit(k: string, value: string) {
     if (lock.current || value === f[k]) return;
@@ -272,12 +291,15 @@ export default function StationPreparationPage() {
     });
   }
   async function pick(k: string, folder = false) {
-    try {
+    let path: string | null = null;
+    await task(t('正在选择路径', 'Choosing a path'), async () => {
       const key = 'station-' + k;
-      const path = folder
+      path = folder
         ? await invoke<string | null>('pick_folder', { key })
         : await invoke<string | null>('pick_file', { key, filter: null });
-      if (!path || lock.current) return;
+    });
+    if (!path || stop.current) return;
+    try {
       if (k === 'src') {
         change({ sheets: [] });
         await inspect(sourceForm(initial, f, path), []);
@@ -378,6 +400,7 @@ export default function StationPreparationPage() {
       : intervals.every((v) => v === intervals[0])
         ? (intervals[0] ?? undefined)
         : undefined;
+  const gapMinutes = shortGapMinutes(f.short_gap, step);
   const mappingHeaders = en
     ? ['CoLM variable', 'Source and range', 'Source unit', 'Conversion example', 'Check']
     : ['CoLM 气象量', '来源列与范围', '原始单位', '换算示例', '核对'];
@@ -571,13 +594,7 @@ export default function StationPreparationPage() {
             'fallback',
             t('辅助湿度列', 'Secondary humidity column'),
             aux?.name ?? '',
-            [
-              { value: '', label: t('不使用辅助列', 'Off') },
-              ...available.map((c) => ({
-                value: c.name,
-                label: c.name + (c.units ? ' [' + c.units + ']' : ''),
-              })),
-            ],
+            humidityChoices(available, aux?.name, t),
             setSource,
           )}
           {aux &&
@@ -1683,10 +1700,8 @@ export default function StationPreparationPage() {
                     {field(
                       'short_gap',
                       t('短缺口上限（步）', 'Short gap limit (steps)'),
-                      step
-                        ? t('首站对应 ', 'First station ') +
-                            (Number(f.short_gap) * step) / 60 +
-                            t(' 分钟', ' min')
+                      gapMinutes != null
+                        ? t('首站对应 ', 'First station ') + gapMinutes + t(' 分钟', ' min')
                         : undefined,
                     )}
                     {field('min_overlap', t('最少有效重叠样本', 'Minimum valid overlap'))}

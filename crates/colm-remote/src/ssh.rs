@@ -33,6 +33,12 @@ pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// Command run by the remote shell when receiving a gzipped tar stream.
+pub fn unpack_command(remote_dir: &str) -> String {
+    let dir = quote(remote_dir);
+    format!("mkdir -p -- {dir} && tar -xzf - -C {dir}")
+}
+
 /// 一次 ssh 调用的结果。
 #[derive(Debug, Clone)]
 pub struct Output {
@@ -101,12 +107,17 @@ impl Ssh {
             .stderr(Stdio::piped())
             .spawn()
             .context("cannot start ssh (is OpenSSH installed?)")?;
-        child
-            .stdin
-            .take()
-            .context("no stdin")?
-            .write_all(with_env_script(self.env_script.as_deref(), script).as_bytes())?;
-        let output = child.wait_with_output()?;
+        let mut stdin = child.stdin.take().context("no stdin")?;
+        let script = with_env_script(self.env_script.as_deref(), script);
+        // Drain both output pipes while sending. A failed connection often closes stdin first.
+        let (output, sent) = std::thread::scope(|scope| {
+            let sender = scope.spawn(move || stdin.write_all(script.as_bytes()));
+            (child.wait_with_output(), sender.join())
+        });
+        let output = output?;
+        if output.status.success() {
+            sent.map_err(|_| anyhow::anyhow!("SSH input writer panicked"))??;
+        }
         Ok(Output {
             success: output.status.success(),
             code: output.status.code(),
@@ -196,10 +207,7 @@ impl Ssh {
     }
 
     fn upload_stream(&self, stream: Stdio, remote_dir: &str) -> Result<()> {
-        let remote = format!(
-            "mkdir -p {dir} && tar -xzf - -C {dir}",
-            dir = quote(remote_dir)
-        );
+        let remote = unpack_command(remote_dir);
         let ssh = self
             .command()?
             .arg(remote)

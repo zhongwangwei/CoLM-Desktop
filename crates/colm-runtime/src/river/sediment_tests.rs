@@ -53,6 +53,7 @@ fn two_cell_sediment(tag: &str) -> (RiverNetwork, Sediment) {
         rivelv: vec![0.0; 2],
         rivhgt: vec![rivhgt; 2],
         rivlen: vec![rivlen; 2],
+        topo_distance: None,
         rivman: vec![0.03; 2],
         rivwth: vec![rivwth; 2],
         rivare: vec![curve.rivare; 2],

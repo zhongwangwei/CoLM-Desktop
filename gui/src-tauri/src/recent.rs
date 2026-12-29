@@ -82,6 +82,9 @@ mod recent_tests;
 #[tauri::command]
 pub async fn pick_folder(app: tauri::AppHandle, key: String) -> Option<String> {
     let picked = choose_folder(app, &key).await;
+    if let Some(path) = picked.as_deref() {
+        crate::project::remember_open_pick(path);
+    }
     if key == "prep-dataset" {
         crate::sitedata::select_dataset_root(picked.as_deref());
     }
@@ -121,21 +124,47 @@ pub async fn pick_file(
     key: String,
     filter: Option<String>,
 ) -> Option<String> {
+    let picked = choose_file(app, &key, filter).await;
+    if let Some(path) = picked.as_deref() {
+        if key == "external-editor" {
+            crate::workspace::select_editor(Some(path));
+        } else {
+            crate::project::remember_open_pick(path);
+        }
+    }
+    picked
+}
+
+fn file_dialog_directory(path: &std::path::Path) -> Option<&std::path::Path> {
+    // An editor .app is a selectable file in the dialog, even though it is a directory on disk.
+    if path.is_dir()
+        && !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        Some(path)
+    } else {
+        path.parent().filter(|dir| dir.is_dir())
+    }
+}
+
+async fn choose_file(app: tauri::AppHandle, key: &str, filter: Option<String>) -> Option<String> {
     #[cfg(feature = "e2e-driver")]
     if let Some(path) = crate::e2e_driver::take_pick() {
         return Some(path);
     }
     // 起始目录取上次那个**值所在的目录** —— 记住的是文件路径时，
     // 直接当目录用会打不开。
-    let start = load_recent(app.clone()).get(&key).cloned().and_then(|s| {
-        let p = std::path::PathBuf::from(&s);
-        if p.is_dir() {
-            Some(p)
-        } else {
-            p.parent().filter(|d| d.is_dir()).map(|d| d.to_path_buf())
-        }
-    });
+    let recent = load_recent(app.clone());
+    let start = recent
+        .get(key)
+        .and_then(|s| file_dialog_directory(std::path::Path::new(s)));
     let mut d = rfd::AsyncFileDialog::new();
+    if key == "external-editor" {
+        d = d.set_title(
+            "选择用于打开源码的编辑器程序 / Select an editor application for source files",
+        );
+    }
     if let Some(s) = start {
         d = d.set_directory(s);
     }
@@ -150,7 +179,7 @@ pub async fn pick_file(
         }
     }
     let picked = d.pick_file().await.map(|h| h.path().display().to_string());
-    remember_pick(&app, &key, picked.as_deref());
+    remember_pick(&app, key, picked.as_deref());
     picked
 }
 

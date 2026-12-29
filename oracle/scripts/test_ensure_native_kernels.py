@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -72,12 +73,12 @@ class NativeKernelTests(unittest.TestCase):
                 self.assertEqual(run.call_args_list[1].args[0], [str(launcher), '-n', '1', 'hostname'])
                 self.assertEqual(run.call_args_list[1].kwargs['env']['OPAL_PREFIX'], str(root / 'kernels/_runtime'))
 
-    def run_main(self, root, presets, current, environment, run=None):
+    def run_main(self, root, presets, current, environment, run=None, windows=False):
         """main() for `presets`, with `current(directory, preset, fingerprint, platform)` deciding;
         returns every command it ran."""
         (root / 'oracle/scripts').mkdir(parents=True, exist_ok=True)
         (root / 'oracle/scripts/kernel-presets.config').write_text(' '.join(presets))
-        launcher = root / 'kernels/_runtime/bin/mpiexec'
+        launcher = root / 'kernels/_runtime/bin' / ('mpiexec.exe' if windows else 'mpiexec')
         launcher.parent.mkdir(parents=True, exist_ok=True)
         launcher.write_text('launcher')
         launcher.chmod(0o755)
@@ -88,7 +89,7 @@ class NativeKernelTests(unittest.TestCase):
                 patch.dict(os.environ, environment), \
                 patch.object(kernels, 'source_fingerprint', return_value='source'), \
                 patch.object(kernels, 'current', side_effect=current), \
-                patch.object(kernels.subprocess, 'check_output', side_effect=['Darwin', 'arm64']), \
+                patch.object(kernels.subprocess, 'check_output', side_effect=['MINGW64_NT', 'x86_64'] if windows else ['Darwin', 'arm64']), \
                 patch.object(kernels.subprocess, 'run', side_effect=run) as mock:
             kernels.main()
         return [call.args[0] for call in mock.call_args_list]
@@ -117,6 +118,77 @@ class NativeKernelTests(unittest.TestCase):
             commands = self.run_main(Path(temp), ['default', 'latlon'], current,
                                      {'COLM_BUILD_KERNELS': '1'}, run=record)
         self.assertEqual([c[2] for c in commands if c[1].endswith('build_kernel.sh')], ['latlon'])
+
+    def test_windows_rebuild_stages_dlls_before_mpi(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            results = iter([False, True, True])
+            commands = self.run_main(root, ['default'], lambda *_: next(results),
+                                     {'COLM_BUILD_KERNELS': '1'}, windows=True)
+            self.assertEqual([Path(cmd[1]).name for cmd in commands[:2]],
+                             ['build_kernel.sh', 'stage_mpi_runtime.sh'])
+            build = Path(__file__).with_name('build_kernel.sh').read_text()
+            self.assertLess(build.index('stage_windows_kernel_dlls.sh'), build.index('cat > "$DEST/manifest.json"'))
+
+    def test_windows_cache_retries_missing_dll_staging(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            commands = self.run_main(root, ['default'], lambda *_: True, {'COLM_BUILD_KERNELS': ''}, windows=True)
+            self.assertEqual(commands[0][1:], [str(root / 'oracle/scripts/stage_windows_kernel_dlls.sh'),
+                                               str(root / 'kernels/default'), '--check'])
+            commands = self.run_main(root, ['default'], lambda *_: True, {'COLM_BUILD_KERNELS': '1'}, windows=True)
+            self.assertEqual(Path(commands[0][1]).name, 'stage_windows_kernel_dlls.sh')
+
+    def test_windows_dlls_include_recursive_imports_but_not_system_files(self):
+        script = Path(__file__).with_name('stage_windows_kernel_dlls.sh')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / 'bin'
+            binary.mkdir()
+            target = root / 'kernel path'
+            target.mkdir()
+            tools = {
+                'ldd': 'echo "/ucrt64/bin/direct.dll"\necho "KERNEL32.dll"',
+                'ntldd': r"""test "$1" = -R || exit 1
+printf '%s\n' 'C:\ucrt64\bin\recursive.dll'""",
+            }
+            for name, body in tools.items():
+                tool = binary / name
+                tool.write_text('#!/bin/sh\n' + body + '\n')
+                tool.chmod(0o755)
+            for name in ['direct.dll', 'recursive.dll', 'unused.dll']:
+                (binary / name).write_text(name)
+            env = dict(os.environ, MSYSTEM_PREFIX=temp, PATH=str(binary) + os.pathsep + os.environ['PATH'])
+            command = ['bash', str(script), str(target)]
+            subprocess.run(command, env=env, check=True)
+            self.assertEqual({p.name for p in target.iterdir()}, {'direct.dll', 'recursive.dll'})
+            check = command + ['--check']
+            subprocess.run(check, env=env, check=True)
+            (target / 'recursive.dll').unlink()
+            missing = subprocess.run(check, env=env, capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn('recursive.dll', missing.stderr)
+            self.assertFalse((target / 'recursive.dll').exists())
+            subprocess.run(command, env=env, check=True)
+            env['MSYSTEM_PREFIX'] = str(root / 'empty')
+            self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+
+    def test_windows_empty_scan_has_a_diagnostic_and_failed_scans_are_fatal(self):
+        script = Path(__file__).with_name('stage_windows_kernel_dlls.sh')
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / 'bin'
+            binary.mkdir()
+            (binary / 'direct.dll').write_text('direct')
+            env = dict(os.environ, MSYSTEM_PREFIX=temp, PATH=str(binary) + os.pathsep + os.environ['PATH'])
+            for tool in ['ldd', 'ntldd']:
+                (binary / tool).write_text('#!/bin/sh\nexit 0\n')
+                (binary / tool).chmod(0o755)
+            empty = subprocess.run([script, temp], env=env, capture_output=True, text=True)
+            self.assertNotEqual(empty.returncode, 0)
+            self.assertIn('No Windows kernel DLLs found', empty.stderr)
+            (binary / 'ldd').write_text('#!/bin/sh\necho direct.dll\n')
+            (binary / 'ntldd').write_text('#!/bin/sh\nexit 2\n')
+            self.assertNotEqual(subprocess.run([script, temp], env=env, capture_output=True).returncode, 0)
 
     def test_editing_this_script_does_not_make_every_kernel_stale(self):
         with tempfile.TemporaryDirectory() as temp:

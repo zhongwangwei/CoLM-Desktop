@@ -189,6 +189,30 @@ fn blocking(check: &FreezeCheck) -> Vec<&'static str> {
 }
 
 #[test]
+fn a_material_only_namelist_change_requires_fresh_generated_tables() {
+    let root = temp("freeze-material");
+    let repo = root.join("source");
+    source_repo(&repo);
+    let mut ws = Workspace::create(&root.join("ws"), "v", repo.to_str().unwrap(), None).unwrap();
+    let file = ws.src().join(MATERIAL_NAMELIST_SOURCE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, "NAMELIST /nl_colm/ DEF_USE_ISOTOPE\n").unwrap();
+    git::set_identity(&ws.src()).unwrap();
+    git::run(&ws.src(), &["add", MATERIAL_NAMELIST_SOURCE]).unwrap();
+    git::run(
+        &ws.src(),
+        &["commit", "-q", "-m", "add material parameters"],
+    )
+    .unwrap();
+    assert!(blocking(&freeze_check(&ws, &[]).unwrap()).contains(&"drift"));
+    ws.info
+        .gates
+        .tests
+        .insert("drift".into(), gate(&ws.head().unwrap()));
+    assert!(!blocking(&freeze_check(&ws, &[]).unwrap()).contains(&"drift"));
+}
+
+#[test]
 fn a_version_freezes_only_when_built_consistent_and_its_parameters_still_exist() {
     let root = temp("freeze-check");
     let repo = root.join("source");

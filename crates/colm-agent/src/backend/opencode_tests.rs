@@ -434,3 +434,11 @@ fn unknown_version_cannot_modify_the_profile_database() {
     assert!(Server::start(&fixture.exe, &profile, None).is_err());
     assert_eq!(before, std::fs::read(&db).unwrap());
 }
+
+#[test]
+fn profile_verification_accepts_only_the_expected_counts_with_lf_or_crlf() {
+    assert!(verified_profile_output(b"0\n2\n"));
+    assert!(verified_profile_output(b"0\r\n2\r\n"));
+    assert!(!verified_profile_output(b"1\r\n2\r\n"));
+    assert!(!verified_profile_output(b"0\r\n2\r\nextra"));
+}

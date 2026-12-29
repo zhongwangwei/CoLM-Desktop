@@ -17,7 +17,7 @@
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use colm_srfdata::raster::{point_f64, point_i32};
+use colm_srfdata::raster::{point_f64, point_optional_i32};
 use oracle::sitedata::urban_sites;
 
 /// 一个剖面量：Rust 字段名、site.nc 变量名、栅格文件名、栅格里的层变量前缀。
@@ -109,8 +109,7 @@ fn main() -> Result<()> {
         if !texture_path.is_file() {
             bail!("{} is missing", texture_path.display());
         }
-        let texture = point_i32(&texture_path, TEXTURE_VAR, lon, lat)
-            .ok()
+        let texture = point_optional_i32(&texture_path, TEXTURE_VAR, lon, lat)?
             .filter(|t| (1..=12).contains(t))
             .unwrap_or(TEXTURE_FILL);
         rows.push((name.clone(), lon, lat, profiles, texture));

@@ -233,7 +233,8 @@ export async function inspectStation(
   try {
     probe = await preview(adapted?.path ?? path);
   } catch (error) {
-    if (adapted || !/utf-?8|invalid timestamp|时间戳/i.test(String(error))) throw error;
+    if (adapted || !/utf-?8|invalid timestamp|duplicate column|时间戳/i.test(String(error)))
+      throw error;
     adapted = await read();
     probe = await preview(adapted.path);
   }
@@ -272,6 +273,33 @@ export async function inspectStation(
   }
   return data;
 }
+export function shortGapMinutes(raw: string, step?: number | null) {
+  const count = Number(raw);
+  if (
+    step == null ||
+    step <= 0 ||
+    !Number.isFinite(step) ||
+    !raw.trim() ||
+    !Number.isInteger(count) ||
+    count < 0 ||
+    count > 1000000
+  )
+    return undefined;
+  return (count * step) / 60;
+}
+
+export function humidityChoices(available: Column[], current: string | undefined, t: Translate) {
+  const choices = [{ value: '', label: t('不使用辅助列', 'Off') }];
+  if (current && !available.some((c) => c.name === current))
+    choices.push({
+      value: current,
+      label: current + t('（已占用或不可用）', ' (in use or unavailable)'),
+    });
+  for (const c of available)
+    choices.push({ value: c.name, label: c.name + (c.units ? ' [' + c.units + ']' : '') });
+  return choices;
+}
+
 function unitByValue(index: number, v: number) {
   if (index === 1) return v >= 180 && v <= 350 ? 'K' : v >= -90 && v <= 65 ? 'degC' : '';
   if (index === 3) {
@@ -719,7 +747,6 @@ export async function prepareStations(
     if (!f.time_column) throw Error(t('请选择时间列。', 'Select a time column.'));
     batch = await invoke<Imported[]>('convert_forcing_table', {
       src: data.path,
-      dst: await invoke<string>('station_staging_dir'),
       slots: mapped,
       humidityFallback,
       options: {

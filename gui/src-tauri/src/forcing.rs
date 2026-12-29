@@ -413,7 +413,7 @@ fn append_humidity_fallback(
 #[tauri::command]
 pub async fn convert_forcing_table(
     src: String,
-    dst: String,
+    dst: Option<String>,
     slots: Vec<SlotChoice>,
     options: TableImportOptions,
     humidity_fallback: Option<[String; 2]>,
@@ -421,15 +421,26 @@ pub async fn convert_forcing_table(
     if slots.is_empty() {
         return Err("请映射实测气象列，缺少的必需变量可逐项选择外部驱动 / Map observed forcing columns first".into());
     }
+    let (dst, stage) = match dst {
+        Some(dst) => (dst, None),
+        None => {
+            let stage = crate::station_table::StationStage::new()?;
+            (stage.0.display().to_string(), Some(stage))
+        }
+    };
     let mut args = build_table_convert_args(&src, &dst, &slots, &options);
     append_humidity_fallback(&mut args, humidity_fallback)?;
     std::fs::create_dir_all(&dst).map_err(|error| format!("产物目录 {dst} 无法创建：{error}"))?;
     let json = crate::sidecar::capture_preparation_async(args).await?;
-    serde_json::from_str(&json).map_err(|error| {
+    let imported = serde_json::from_str(&json).map_err(|error| {
         format!(
             "colm-cli forcing-table-convert 的输出解析不了（两边的字段可能已经对不上）：{error}"
         )
-    })
+    })?;
+    if let Some(stage) = stage {
+        stage.keep()?;
+    }
+    Ok(imported)
 }
 
 /// 产物已存在时不直接覆盖：转换会截断重写它，而它可能正被某个算例的强迫场引用。前处理页换了源文件、
@@ -490,7 +501,8 @@ pub async fn stage_station_forcing(
     heights: Option<[f64; 3]>,
     humidity_fallback: Option<[String; 2]>,
 ) -> Result<String, String> {
-    let dst = crate::station_table::station_staging_dir()?.join("station_Met.nc");
+    let stage = crate::station_table::StationStage::new()?;
+    let dst = stage.0.join("station_Met.nc");
     let dst = dst.display().to_string();
     let mut args = build_convert_args(&src, &dst, &slots, heights);
     args[0] = "forcing-stage".into();
@@ -500,6 +512,7 @@ pub async fn stage_station_forcing(
         args.extend(["--humidity-fallback".into(), "off".into()]);
     }
     crate::sidecar::capture_preparation_async(args).await?;
+    stage.keep()?;
     Ok(dst)
 }
 

@@ -39,17 +39,17 @@ MODULE MOD_Grid_RiverLakeNetwork
    integer, allocatable :: x_ucat_all (:)
    integer, allocatable :: y_ucat_all (:)
 #endif
-   integer, allocatable :: ucat_gdid (:)   !
+   integer(i8), allocatable :: ucat_gdid (:)   ! 1-based global grid ID, also written to material restarts
 
    integer, allocatable :: numucat_wrk (:)
    type(pointer_int32_1d), allocatable :: ucat_data_address (:)
 
    ! ----- Part 1: between runoff input elements and unit catchments -----
    integer :: numinpm
-   integer,  allocatable :: inpm_gdid (:)
+   integer(i8), allocatable :: inpm_gdid (:)
 
    integer :: inpn
-   integer,  allocatable :: idmap_gd2uc (:,:)
+   integer(i8), allocatable :: idmap_gd2uc (:,:)
    real(r8), allocatable :: area_gd2uc  (:,:)
 
    integer :: nucpart
@@ -319,7 +319,7 @@ CONTAINS
    integer , allocatable :: nuc_rs(:), iwrk_rs(:), nwrk_rs(:), nave_rs(:)
    real(r8), allocatable :: wt_uc (:), wt_rs  (:), wt_wrk (:), nuc_wrk(:)
 
-   integer,  allocatable :: grdindex(:)
+   integer(i8), allocatable :: grdindex(:), grid_buffer(:,:)
 
 
    integer,  allocatable :: idata1d(:), idata2d(:,:), idata_recv(:)
@@ -328,7 +328,8 @@ CONTAINS
    integer, allocatable :: counts(:), counts_data(:), disps(:), disps_data(:)
    integer, allocatable :: ucat_next_all(:)
 
-   integer,  allocatable :: allgrd_in_inp (:), nucat_g2d(:,:), iucat_g(:)
+   integer(i8), allocatable :: allgrd_in_inp (:)
+   integer,  allocatable :: nucat_g2d(:,:), iucat_g(:)
 
    integer,  allocatable :: idmap_uc2gd_all(:,:)
    real(r8), allocatable :: area_uc2gd_all (:,:)
@@ -587,6 +588,7 @@ CONTAINS
       IF (allocated(x_ucat_all)) deallocate (x_ucat_all)
       IF (allocated(y_ucat_all)) deallocate (y_ucat_all)
       IF (p_is_master) THEN
+         allocate (x_ucat_all(totalnumucat), y_ucat_all(totalnumucat))
          x_ucat_all = x_ucat
          y_ucat_all = y_ucat
       ELSE
@@ -687,20 +689,22 @@ CONTAINS
 
       IF (p_is_worker) THEN
          numinpm = remap_patch2inpm%num_grid
-         IF (numinpm > 0) THEN
-            allocate (inpm_gdid (numinpm))
-            inpm_gdid = remap_patch2inpm%ids_me
-         ENDIF
+         allocate (inpm_gdid (numinpm))
+         IF (numinpm > 0) inpm_gdid = remap_patch2inpm%ids_me
       ENDIF
 
 
       IF (p_is_master) THEN
 
          inpn = size(idmap_x,1)
+#ifdef FLAT_SPMD
+         IF (int(inpn,i8)*totalnumucat > huge(0)) &
+            CALL CoLM_stop ('GridRiverLake: input map exceeds MPI scatter count range')
+#endif
 
          allocate(idmap_gd2uc (inpn,totalnumucat))
 
-         idmap_gd2uc = (idmap_y-1)*nlon_ucat + idmap_x
+         idmap_gd2uc = (idmap_y-1_i8)*nlon_ucat + idmap_x
 
          WHERE ((area_gd2uc <= 0) .or. (idmap_gd2uc <= 0))
             idmap_gd2uc = 0
@@ -728,7 +732,7 @@ CONTAINS
             DO j = 1, nlon_ucat
                IF (nucat_g2d(j,i) > 0) THEN
                   igrd = igrd + 1
-                  allgrd_in_inp(igrd) = (i-1)*nlon_ucat + j
+                  allgrd_in_inp(igrd) = (i-1_i8)*nlon_ucat + j
                ENDIF
             ENDDO
          ENDDO
@@ -755,16 +759,21 @@ CONTAINS
       CALL mpi_bcast (inpn, 1, MPI_INTEGER, p_address_master, p_comm_glb, p_err)
 
 #ifdef FLAT_SPMD
+      ! Scatter one coordinate at a time so MPI displacements fit a default integer.
       IF (p_is_master) THEN
-         allocate (idata1d(inpn*totalnumucat))
-         idata1d = reshape(idmap_gd2uc, (/inpn*totalnumucat/))
          deallocate (idmap_gd2uc)
+         allocate (idata1d(inpn*totalnumucat))
+         idata1d = reshape(idmap_y, shape(idata1d))
       ENDIF
       CALL scatter_ucat_integer_fields (idata1d, inpn, idata_recv)
-      IF (numucat > 0) THEN
-         allocate (idmap_gd2uc(inpn,numucat))
-         idmap_gd2uc = reshape(idata_recv, shape(idmap_gd2uc))
+      allocate (idmap_gd2uc(inpn,numucat))
+      idmap_gd2uc = (reshape(idata_recv, shape(idmap_gd2uc))-1_i8)*nlon_ucat
+      IF (p_is_master) THEN
+         allocate (idata1d(inpn*totalnumucat))
+         idata1d = reshape(idmap_x, shape(idata1d))
       ENDIF
+      CALL scatter_ucat_integer_fields (idata1d, inpn, idata_recv)
+      idmap_gd2uc = idmap_gd2uc + reshape(idata_recv, shape(idmap_gd2uc))
       deallocate (idata_recv)
 
       IF (p_is_master) THEN
@@ -776,6 +785,7 @@ CONTAINS
       IF (numucat > 0) THEN
          allocate (area_gd2uc(inpn,numucat))
          area_gd2uc = reshape(rdata_recv, shape(area_gd2uc))
+         WHERE (area_gd2uc <= 0) idmap_gd2uc = 0
       ENDIF
       deallocate (rdata_recv)
 
@@ -784,21 +794,20 @@ CONTAINS
       allocate (counts(0:p_np_glb-1), counts_data(0:p_np_glb-1))
       allocate (disps(0:p_np_glb-1), disps_data(0:p_np_glb-1))
       CALL mpi_allgather (numinpm, 1, MPI_INTEGER, counts, 1, MPI_INTEGER, p_comm_glb, p_err)
+      IF (sum(int(counts,i8)) > huge(0)/max(1,nucpart)) &
+         CALL CoLM_stop ('GridRiverLake: reverse input map exceeds MPI scatter count range')
       disps(0) = 0
       DO iworker = 1, p_np_glb-1
          disps(iworker) = disps(iworker-1) + counts(iworker-1)
       ENDDO
 
-      allocate (idata1d(max(1,numinpm)))
-      IF (numinpm > 0) idata1d(1:numinpm) = inpm_gdid
       IF (p_is_master) THEN
          allocate (grdindex(max(1,sum(counts))))
       ELSE
          allocate (grdindex(1))
       ENDIF
-      CALL mpi_gatherv (idata1d, numinpm, MPI_INTEGER, grdindex, counts, disps, &
-         MPI_INTEGER, p_root, p_comm_glb, p_err)
-      deallocate (idata1d)
+      CALL mpi_gatherv (inpm_gdid, numinpm, MPI_INTEGER8, grdindex, counts, disps, &
+         MPI_INTEGER8, p_root, p_comm_glb, p_err)
 
       counts_data = counts * nucpart
       disps_data = disps * nucpart
@@ -839,12 +848,12 @@ CONTAINS
             nucat = numucat_wrk(iworker)
 
             IF (nucat > 0) THEN
-               allocate (idata2d (inpn, nucat))
+               allocate (grid_buffer (inpn, nucat))
                DO i = 1, nucat
-                  idata2d(:,i) = idmap_gd2uc(:,ucat_data_address(iworker)%val(i))
+                  grid_buffer(:,i) = idmap_gd2uc(:,ucat_data_address(iworker)%val(i))
                ENDDO
 
-               CALL mpi_send (idata2d, inpn*nucat, MPI_INTEGER, p_address_worker(iworker), &
+               CALL mpi_send (grid_buffer, inpn*nucat, MPI_INTEGER8, p_address_worker(iworker), &
                   mpi_tag_data, p_comm_glb, p_err)
 
                allocate (rdata2d (inpn, nucat))
@@ -855,7 +864,7 @@ CONTAINS
                CALL mpi_send (rdata2d, inpn*nucat, MPI_REAL8, p_address_worker(iworker), &
                   mpi_tag_data, p_comm_glb, p_err)
 
-               deallocate (idata2d)
+               deallocate (grid_buffer)
                deallocate (rdata2d)
             ENDIF
          ENDDO
@@ -868,7 +877,7 @@ CONTAINS
          IF (numucat > 0) THEN
 
             allocate (idmap_gd2uc (inpn, numucat))
-            CALL mpi_recv (idmap_gd2uc, inpn*numucat, MPI_INTEGER, p_address_master, &
+            CALL mpi_recv (idmap_gd2uc, inpn*numucat, MPI_INTEGER8, p_address_master, &
                mpi_tag_data, p_comm_glb, p_stat, p_err)
 
             allocate (area_gd2uc (inpn, numucat))
@@ -894,7 +903,7 @@ CONTAINS
                allocate (idata2d  (nucpart, ngrd));  idata2d(:,:) = 0
                allocate (rdata2d  (nucpart, ngrd));  rdata2d(:,:) = 0.
 
-               CALL mpi_recv (grdindex, ngrd, MPI_INTEGER, &
+               CALL mpi_recv (grdindex, ngrd, MPI_INTEGER8, &
                   p_address_worker(iworker), mpi_tag_data, p_comm_glb, p_stat, p_err)
 
                DO i = 1, ngrd
@@ -922,7 +931,7 @@ CONTAINS
 
          IF (numinpm > 0) THEN
 
-            CALL mpi_send (inpm_gdid, numinpm, MPI_INTEGER, p_address_master, &
+            CALL mpi_send (inpm_gdid, numinpm, MPI_INTEGER8, p_address_master, &
                mpi_tag_data, p_comm_glb, p_err)
 
             allocate (idmap_uc2gd (nucpart,numinpm))
@@ -957,7 +966,7 @@ CONTAINS
       IF (p_is_worker) THEN
          IF (numucat > 0) THEN
             allocate (ucat_gdid (numucat))
-            ucat_gdid = (y_ucat-1)*nlon_ucat + x_ucat
+            ucat_gdid = (y_ucat-1_i8)*nlon_ucat + x_ucat
          ENDIF
       ENDIF
 
@@ -981,6 +990,10 @@ CONTAINS
       IF (p_is_master) THEN
 
          upnmax = maxval(nups_nst)
+#ifdef FLAT_SPMD
+         IF (int(upnmax,i8)*totalnumucat > huge(0)) &
+            CALL CoLM_stop ('GridRiverLake: upstream map exceeds MPI scatter count range')
+#endif
          allocate (ucat_ups (upnmax,totalnumucat))
          ucat_ups(:,:) = 0
 
@@ -1446,7 +1459,8 @@ CONTAINS
    type(worker_remapdata_type), intent(in) :: remap
 
    logical, allocatable :: touched(:,:), routed_full(:,:), routed_regional(:,:)
-   integer, allocatable :: src_x(:,:), src_y(:,:), ids(:)
+   integer, allocatable :: src_x(:,:), src_y(:,:)
+   integer(i8), allocatable :: ids(:)
    integer :: ng, ix, iy, nmiss
 #ifdef USEMPI
    integer :: iworker
@@ -1467,7 +1481,7 @@ CONTAINS
       ELSE
          ng = remap%num_grid
          CALL mpi_send (ng, 1, MPI_INTEGER, p_address_master, mpi_tag_mesg, p_comm_glb, p_err)
-         IF (ng > 0) CALL mpi_send (remap%ids_me, ng, MPI_INTEGER, p_address_master, mpi_tag_data, &
+         IF (ng > 0) CALL mpi_send (remap%ids_me, ng, MPI_INTEGER8, p_address_master, mpi_tag_data, &
             p_comm_glb, p_err)
       ENDIF
       IF (p_is_master) THEN
@@ -1476,7 +1490,7 @@ CONTAINS
                p_stat, p_err)
             IF (ng > 0) THEN
                allocate (ids (ng))
-               CALL mpi_recv (ids, ng, MPI_INTEGER, p_address_worker(iworker), mpi_tag_data, &
+               CALL mpi_recv (ids, ng, MPI_INTEGER8, p_address_worker(iworker), mpi_tag_data, &
                   p_comm_glb, p_stat, p_err)
                CALL mark (ids)
                deallocate (ids)
@@ -1487,7 +1501,7 @@ CONTAINS
       IF (p_is_worker) THEN
          ng = remap%num_grid
          CALL mpi_send (ng, 1, MPI_INTEGER, p_address_master, mpi_tag_mesg, p_comm_glb, p_err)
-         IF (ng > 0) CALL mpi_send (remap%ids_me, ng, MPI_INTEGER, p_address_master, mpi_tag_data, &
+         IF (ng > 0) CALL mpi_send (remap%ids_me, ng, MPI_INTEGER8, p_address_master, mpi_tag_data, &
             p_comm_glb, p_err)
       ELSEIF (p_is_master) THEN
          DO iworker = 0, p_np_worker-1
@@ -1495,7 +1509,7 @@ CONTAINS
                p_stat, p_err)
             IF (ng > 0) THEN
                allocate (ids (ng))
-               CALL mpi_recv (ids, ng, MPI_INTEGER, p_address_worker(iworker), mpi_tag_data, &
+               CALL mpi_recv (ids, ng, MPI_INTEGER8, p_address_worker(iworker), mpi_tag_data, &
                   p_comm_glb, p_stat, p_err)
                CALL mark (ids)
                deallocate (ids)
@@ -1532,10 +1546,10 @@ CONTAINS
    CONTAINS
 
       SUBROUTINE mark (cell_ids)
-      integer, intent(in) :: cell_ids(:)
+      integer(i8), intent(in) :: cell_ids(:)
       integer :: k
          DO k = 1, size(cell_ids)
-            ix = mod(cell_ids(k)-1, nlon) + 1
+            ix = mod(cell_ids(k)-1, int(nlon,i8)) + 1
             iy = (cell_ids(k)-1) / nlon + 1
             touched(ix,iy) = .true.
          ENDDO

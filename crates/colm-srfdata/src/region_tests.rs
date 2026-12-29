@@ -119,6 +119,50 @@ fn source_tree(root: &Path) {
 }
 
 #[test]
+fn empty_subset_skips_the_block_file_even_for_eastern_blocks_with_w_in_name() {
+    let dir = root("empty");
+    let source = dir.join("soil_water_e005_s01.nc");
+    assert_eq!(block_key(&source).as_deref(), Some("e005_s01"));
+    vector(&source, "landurban", "urban", &[1., 2.]);
+    let out = dir.join("empty.nc");
+    clip_vector_file(
+        &source,
+        &out,
+        &BTreeMap::from([("landurban".into(), vec![false; 2])]),
+    )
+    .unwrap();
+    assert!(!out.exists());
+    crate::remove_test_tree(dir);
+}
+
+#[test]
+fn mixed_pixelsets_keep_selected_patches_without_an_empty_pft_axis() {
+    let dir = root("mixed-pixelsets");
+    let source = dir.join("mixed.nc");
+    vector(&source, "patch", "elevation", &[10., 20.]);
+    let mut file = netcdf::append(&source).unwrap();
+    file.add_dimension("pft", 2).unwrap();
+    file.add_variable::<f64>("pft_data", &["pft"])
+        .unwrap()
+        .put_values(&[0.25, 0.75], ..)
+        .unwrap();
+    file.close().unwrap();
+
+    let target = dir.join("clipped.nc");
+    let masks = BTreeMap::from([
+        ("patch".into(), vec![true, false]),
+        ("pft".into(), vec![false; 2]),
+    ]);
+    clip_vector_file(&source, &target, &masks).unwrap();
+    let clipped = netcdf::open(target).unwrap();
+    assert_eq!(values_f64(&clipped, "elevation").unwrap(), [10.]);
+    assert!(clipped.dimension("pft").is_none());
+    assert!(clipped.variable("pft_data").is_none());
+    clipped.close().unwrap();
+    crate::remove_test_tree(dir);
+}
+
+#[test]
 fn existing_surface_clip_keeps_only_vectors_owned_by_selected_elements() {
     let source = root("clip");
     source_tree(&source);

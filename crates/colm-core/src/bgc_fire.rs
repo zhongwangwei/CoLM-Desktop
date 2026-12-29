@@ -49,7 +49,7 @@ pub fn cn_fire_area(
     let afuel: f64;
     let mut s_node: f64;
     let mut btran2: f64;
-    let mut btran2_p = vec![0.0; d.nl_soil_full + 2];
+    let mut btran2_p = vec![0.0; npft];
     let mut satfrac_fire: f64;
     let mut eta_fire: f64;
     let mut pgr0_fire: f64 = 0.0;
@@ -353,8 +353,8 @@ pub fn cn_fire_area(
             * (1.0 - satfrac_fire);
     }
     let sat = crate::atmosphere::saturation_specific_humidity(p.forc_t[0], p.forc_psrf[0])?;
-    let eq: f64 = sat.vapor_pressure_pa;
-    let forc_rh: f64 = p.forc_q[0] / eq;
+    let qsatq: f64 = sat.specific_humidity;
+    let forc_rh: f64 = 100.0 * p.forc_q[0] / qsatq;
     if s.patch.cropf[0] < 1.0 {
         s.patch.fuelc[0] = (-s.patch.fuelc_crop[0]).contract(
             s.patch.cropf[0],

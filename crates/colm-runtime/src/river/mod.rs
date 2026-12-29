@@ -1249,6 +1249,7 @@ struct ReservoirView<'r> {
     built: &'r [Option<usize>],
     reservoirs: &'r [(usize, f64, [f64; 4])],
     q: &'r mut [(f64, f64)],
+    prev: &'r mut [(usize, f64)],
 }
 
 /// `DEF_GRIDBASED_ROUTING_MOMENTUM_DT_LIMIT` 在分汊子步里要看的动量与流速。
@@ -1281,9 +1282,8 @@ struct BifurcationRun<'a> {
 )]
 /// 一个河系把 `acctime` 秒推进完（`grid_riverlake_flow` 的 `DO WHILE` 循环限于这一河系）。
 ///
-/// 开分汊时（`bif` 非空）`system` 是全网：每个子步先按河系求各自的子步长，再做普通出流限制
-/// （`normal_outgoing_rate`/`ordinary_scale`），然后同步到全局最小子步长
-/// （`sync_global_routing_dt`），算分汊通量并加进 `sum_hflux_riv`。
+/// 开分汊时（`bif` 非空）`system` 是全网：先同步同簇河系的子步长，再限制普通出流、
+/// 计算分汊通量并加进 `sum_hflux_riv`。
 fn route_system<'a>(
     net: &RiverNetwork,
     system: &network::RiverSystem,
@@ -1467,6 +1467,7 @@ fn route_system<'a>(
             ]
         })
         .collect::<Vec<_>>();
+    let mut kine_velocity = vec![0.0; if reservoirs.is_empty() { 0 } else { n }];
     let mut faces = vec![Face::default(); n];
     let mut sums = vec![(0.0, 0.0, 0.0); n];
     let mut dt_res = acctime;
@@ -1507,7 +1508,7 @@ fn route_system<'a>(
                 if let Some(k) = binding.k {
                     if bif.is_none() || binding.dt <= last_dt * (1.0 + 1.0e-10) {
                         let i = cells[k];
-                        let gid = (net.y[i] as i64 - 1) * net.nlon as i64 + net.x[i] as i64;
+                        let gid = net.grid_id(i);
                         eprintln!(
                             "WARNING grid_riverlake_flow: substep {ntimestep} binding dt={:.4e} s; \
                              cell ucat={} gid={gid} rivlen={:.4e} rivare={:.4e} wdsrf={:.4e} \
@@ -1548,6 +1549,28 @@ fn route_system<'a>(
             // 已建成的水库没有出口面通量（`zgrad_dn` 也清零）。
             faces[k] = if built[k].is_some() {
                 Face::default()
+            } else if reservoir_upstream(system, &built, k) {
+                let i = cells[k];
+                let volume = if volume_state {
+                    volwater_ucat[k]
+                } else {
+                    net.curves[i].volume(wdsrf[k])
+                };
+                let (q, v) = reservoir_upstream_outflow(
+                    net,
+                    i,
+                    cells[system.next[k] as usize],
+                    wdsrf[k],
+                    volume,
+                );
+                kine_velocity[k] = v;
+                Face {
+                    hflux: q,
+                    mflux: q * v,
+                    sum_hflux: q,
+                    sum_mflux: q * v,
+                    ..Face::default()
+                }
             } else {
                 face_of(net, system, &wdsrf, &veloc, k, faces[k].zgrad_dn)
             };
@@ -1633,7 +1656,7 @@ fn route_system<'a>(
                 sums[k].0 -= upstream_release;
                 sums[k].1 -= push_resv(k, |face| face.mflux);
                 if let Some(j) = built[k] {
-                    if dt_group_buf[groups[net.river_system[cells[k]]]] > 0.0 {
+                    if bif.is_none() {
                         reservoir_prev[j].1 = upstream_release;
                     }
                     // 历史入流用本子步实际水量平衡，分汊限流后还会再算一次。
@@ -1647,6 +1670,9 @@ fn route_system<'a>(
             let i = cells[k];
             // 开分汊时每个河系从自己的子步长起算（`dt_this = dt_all(irivsys(i))`）。
             let g = groups[net.river_system[i]];
+            if dt_res_groups.as_ref().is_some_and(|res| res[g] <= 0.0) {
+                continue;
+            }
             let mut dt_this = match dt_sys.as_ref() {
                 Some(dt_sys) => dt_sys[net.river_system[i]],
                 None => dt_group_buf[g],
@@ -1674,7 +1700,7 @@ fn route_system<'a>(
                 }
             }
             // 动量限制：流速超过 0.1 m/s 且动量收支要把它推向反向时，子步长不超过让动量归零的时间。
-            if momentum_limit && built[k].is_none() {
+            if momentum_limit && built[k].is_none() && !reservoir_upstream(system, &built, k) {
                 let gradient = sums[k].1 - sums[k].2;
                 if v.abs() > 0.1 && v * gradient > 0.0 {
                     dt_this = dt_this.min(((momen[k] * net.rivare[i]) / gradient).abs());
@@ -1707,6 +1733,7 @@ fn route_system<'a>(
                     built: &built,
                     reservoirs: &reservoirs,
                     q: &mut qresv,
+                    prev: &mut reservoir_prev,
                 },
                 MomentumLimit {
                     on: momentum_limit,
@@ -1726,7 +1753,7 @@ fn route_system<'a>(
             dt_group_buf.copy_from_slice(&new_dt);
         }
         let dt_group = dt_group_buf.as_slice();
-        let dt_global = dt_group.iter().fold(f64::INFINITY, |a, &b| a.min(b));
+        let dt_global = active_routing_dt(dt_group);
         let dt_for = |k: usize| dt_group[groups[net.river_system[cells[k]]]];
         last_dt = dt_global;
         // `material_lifecycle_route_sediment_bif`：每条活动路径逐层限流后的毛水量。
@@ -1748,6 +1775,9 @@ fn route_system<'a>(
         });
         // 蓄量、水深与动量。
         for k in 0..n {
+            if dt_for(k) <= 0.0 {
+                continue;
+            }
             let i = cells[k];
             let curve = &net.curves[i];
             let (sum_h, sum_m, sum_z) = sums[k];
@@ -1798,15 +1828,21 @@ fn route_system<'a>(
                 }
             }
             volwater = volwater.max(0.0);
-            if system.next[k] == INLAND_DEPRESSION && volwater > net.rivstomax[i] {
-                if let Some(cells_tape) = cells_tape.as_mut() {
-                    cells_tape[k].overflow = Some((volwater, net.rivstomax[i]));
+            if system.next[k] == INLAND_DEPRESSION {
+                let capacity = match built[k] {
+                    Some(j) => resv.expect("built reservoir").0.volume_total[reservoirs[j].0],
+                    None => net.rivstomax[i],
+                };
+                if volwater > capacity {
+                    if let Some(cells_tape) = cells_tape.as_mut() {
+                        cells_tape[k].overflow = Some((volwater, capacity));
+                    }
+                    faces[k].hflux = (volwater - capacity) / dt_for(k);
+                    if let Some(j) = built[k] {
+                        qresv[j].1 = faces[k].hflux;
+                    }
+                    volwater = capacity;
                 }
-                faces[k].hflux = (volwater - net.rivstomax[i]) / dt_for(k);
-                if let Some(j) = built[k] {
-                    qresv[j].1 = faces[k].hflux;
-                }
-                volwater = net.rivstomax[i];
             }
             if let Some(j) = built[k] {
                 // 水库：水深由库容反算，库容写回 `volresv`，动量与流速为 0。
@@ -1836,7 +1872,9 @@ fn route_system<'a>(
             };
             wdsrf[k] = w;
             volwater_ucat[k] = volwater;
-            if w >= RIVERMIN {
+            if w >= RIVERMIN && reservoir_upstream(system, &built, k) {
+                veloc[k] = kine_velocity[k];
+            } else if w >= RIVERMIN {
                 let manning = net.rivman[i];
                 let friction = (manning * manning * GRAV / w.lpow(7.0 / 3.0)) * momen[k].abs();
                 let gradient = (sum_m - sum_z) / net.rivare[i];
@@ -1869,6 +1907,9 @@ fn route_system<'a>(
         }
         // history 累加：`a_x = FMA(x, dt, a_x)`，`acctime` 平铺相加。
         for k in 0..n {
+            if dt_for(k) <= 0.0 {
+                continue;
+            }
             let i = cells[k];
             let curve = &net.curves[i];
             let w = wdsrf[k];
@@ -2048,13 +2089,15 @@ fn bifurcation_substep(
     for k in 0..n {
         normal[k] += push(&reverse, k, |face| face.hflux);
     }
-    // `ordinary_scale`：本河系子步长内出流不超过蓄量。
+    // 限流无法撤销，先把同簇河系同步到实际子步长。
+    let mut dt_group = bifurcation::cluster_routing_dt(dt_sys, groups, dt_res);
+    assert_eq!(dt_group.len(), n_groups, "one dt per cluster");
     let mut scale = vec![1.0; n];
     for k in 0..n {
         if normal[k] <= 0.0 {
             continue;
         }
-        let dt = dt_sys[net.river_system[k]];
+        let dt = dt_group[groups[net.river_system[k]]];
         scale[k] = if !dt.is_finite() || dt <= 0.0 {
             0.0
         } else {
@@ -2086,12 +2129,28 @@ fn bifurcation_substep(
         // 水库入流取缩放后上游推来的出口通量（`qresv_in = hflux_sumups`）。
         if let Some(j) = resv.built[k] {
             resv.q[j].0 = inflow;
+            // 级联调度只缓存上游水库的实际泄量，不含普通河道的来水。
+            if dt_group[groups[net.river_system[k]]] > 0.0 {
+                let mut release = 0.0;
+                for &u in &system.upstream[system.upstream_start[k]..system.upstream_start[k + 1]] {
+                    if resv.built[u].is_some() {
+                        bifurcation::accumulate(&mut release, faces[u].hflux);
+                    }
+                }
+                resv.prev[j].1 = release;
+            }
         }
     }
-    // 缩放后再做一次动量限制（同步全局子步长之前）。
+    // 缩放后动量限制可能收紧步长，需要二次同步。
     if momentum.on {
+        for (dt, &group) in dt_sys.iter_mut().zip(groups) {
+            *dt = dt_group[group];
+        }
         for k in 0..n {
-            if resv.built[k].is_some() {
+            if resv.built[k].is_some()
+                || reservoir_upstream(system, resv.built, k)
+                || dt_group[groups[net.river_system[k]]] <= 0.0
+            {
                 continue;
             }
             let v = momentum.veloc[k];
@@ -2103,10 +2162,8 @@ fn bifurcation_substep(
                 momentum.binding.note(limit, k);
             }
         }
+        dt_group = bifurcation::cluster_routing_dt(dt_sys, groups, dt_res);
     }
-    // `sync_global_routing_dt`：无效的河系子步长退回 `min(10, dt_res)`，再按簇取最小。
-    let dt_group = bifurcation::cluster_routing_dt(dt_sys, groups, dt_res);
-    assert_eq!(dt_group.len(), n_groups, "one dt per cluster");
     // 每条路径/单元用所属簇的 dt；分汊两端在同一连通簇，必然同 dt。
     let mut dt_paths = vec![0.0; run.bif.paths()];
     for p in 0..run.bif.paths() {
@@ -2160,6 +2217,54 @@ fn bifurcation_substep(
     run.layer_flux = flux.hflux_lev;
     run.layer_active = flux.active;
     dt_group
+}
+
+/// 已完成的簇步长为零，不能用它解释仍在推进的簇的子步数。
+fn active_routing_dt(dt_group: &[f64]) -> f64 {
+    dt_group
+        .iter()
+        .copied()
+        .filter(|dt| *dt > 0.0)
+        .reduce(f64::min)
+        .unwrap_or(0.0)
+}
+
+fn reservoir_upstream(system: &network::RiverSystem, built: &[Option<usize>], k: usize) -> bool {
+    let down = system.next[k];
+    built[k].is_none() && down >= 0 && built[down as usize].is_some()
+}
+
+/// MOD_Grid_ReservoirUpstream：直接入库的普通河道用本格水深和河岸坡度，
+/// 不让集中在下游单格的全库水量产生虚假回水。返回流量和河道速度。
+fn reservoir_upstream_outflow(
+    net: &RiverNetwork,
+    i: usize,
+    down: usize,
+    w: f64,
+    volume: f64,
+) -> (f64, f64) {
+    if w < RIVERMIN {
+        return (0.0, 0.0);
+    }
+    let bank = |k: usize| net.rivelv[k] + net.rivhgt[k];
+    let distance = net.topo_distance.as_ref().map_or(0.0, |d| d[i]);
+    let length = if distance > 0.0 {
+        distance
+    } else {
+        net.rivlen[i]
+    };
+    let slope = ((bank(i) - bank(down)) / length).max(1.0e-5);
+    let velocity = net.rivman[i].recip() * slope.sqrt() * w.lpow(2.0 / 3.0);
+    let mut q = net.rivwth[i] * w * velocity;
+    let flood_depth = w - net.rivhgt[i];
+    if flood_depth > 0.0 {
+        let channel = net.rivstomax[i] + net.rivlen[i] * net.rivwth[i] * flood_depth;
+        let flood = (volume - channel).max(0.0);
+        let area = (flood / net.rivlen[i] - flood_depth * net.rivwth[i]).max(0.0);
+        let flood_velocity = 10.0 * slope.min(0.005).sqrt() * flood_depth.lpow(2.0 / 3.0);
+        q += area * flood_velocity;
+    }
+    (q, velocity)
 }
 
 /// 一个单元流域出口面本子步的通量与它自己的收支初值。

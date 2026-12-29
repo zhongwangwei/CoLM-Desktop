@@ -135,7 +135,7 @@ fn responses_roundtrip_encrypted_reasoning_and_tools_without_foreign_state() {
         {"type":"function_call","call_id":"call_1","name":"inspect","arguments":"{}"}
     ]);
     let wire = stream(&[
-        json!({"type":"response.output_text.delta","delta":"hello"}),
+        json!({"type":"response.output_text.delta","delta":"hello","error":null}),
         json!({"type":"response.completed","response":{"status":"completed","output":output,"usage":{"input_tokens":9,"output_tokens":3}}}),
     ]);
     let turn = adapters::parse_stream(&c, wire.as_bytes(), &mut |_| {}).unwrap();

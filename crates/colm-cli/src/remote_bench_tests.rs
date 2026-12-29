@@ -236,6 +236,63 @@ fn bash_script(script: &str) -> (bool, String, String) {
     )
 }
 
+#[cfg(unix)]
+#[test]
+fn legacy_openbench_scripts_do_not_pin_unrelated_engine_snapshots() {
+    let dir = temp_dir("legacy-inventory").canonicalize().unwrap();
+    let base = dir.to_str().unwrap();
+    let root = format!("{base}/openbench");
+    let (archive, sha) = uv_archive("linux-x86_64").unwrap();
+    let id = unique_job("run").unwrap();
+    let run = fixture_body(base, &root, &request("project:\n  name: cmp\n"), &id, 0).unwrap();
+    let install = format!(
+        "test -x '{root}/env/bin/python' || {{ echo '先装专用 Python' >&2; exit 1; }}\n\
+         {}'{root}/tools/uv' pip install --python '{root}/env/bin/python' colm-openbench=={OPENBENCH_VERSION}\n\
+         {}echo '预取地图底图'\n{}",
+        exports(&root, &UV_ENV), program_env(&root),
+        python_here(&root, PREFETCH_SCRIPT, &[], "COLM_BENCH_PREFETCH")
+    );
+    for (name, body, scheduler) in [
+        (
+            unique_job("uv").unwrap(),
+            install_uv_body(&root, archive, sha),
+            Scheduler::Bare,
+        ),
+        (unique_job("openbench").unwrap(), install, Scheduler::Bare),
+        (id.clone(), run.clone(), Scheduler::Pbs),
+    ] {
+        let job = dir.join("jobs").join(&name);
+        std::fs::create_dir_all(&job).unwrap();
+        let spec = Spec {
+            scheduler,
+            ..Spec::bare()
+        };
+        std::fs::write(
+            job.join("script.sh"),
+            job::job_script(base, &name, &body, &spec).unwrap(),
+        )
+        .unwrap();
+    }
+    let inventory = || {
+        let (ok, stdout, err) =
+            bash_script(&colm_remote::engine_inventory::script(base, "list", "", ""));
+        assert!(ok, "{err}");
+        serde_json::from_str::<serde_json::Value>(&stdout).unwrap()["cleanup_blockers"].clone()
+    };
+    assert_eq!(inventory(), json!([]));
+    let mixed = run.replace(
+        "trap _colm_finish_run EXIT",
+        "trap _colm_finish_run EXIT\n../engine/0123456789abcdef/bin/colm-cli run",
+    );
+    std::fs::write(
+        dir.join("jobs").join(&id).join("script.sh"),
+        job::job_script(base, &id, &mixed, &Spec::bare()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inventory().as_array().unwrap().len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// 生成的作业脚本整份交给 `bash -n` 查语法：作业体是拼出来的 shell，引号或 here-document 出错要在这里暴露。
 #[cfg(unix)]
 fn assert_bash_parses(body: &str) {

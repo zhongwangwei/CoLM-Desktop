@@ -241,6 +241,7 @@ pub(crate) fn typed_value(
             .trim()
             .parse()
             .with_context(|| format!("{name} needs a number"))?;
+        anyhow::ensure!(value.is_finite(), "{name} needs a finite number");
         return Ok((
             colm_namelist::Value::Real {
                 text: format!("{value:.17e}"),
@@ -452,12 +453,22 @@ impl Tool for CreateStudy {
         let root = ctx.resolve(req_str(args, "root")?).display().to_string();
         let spec: Value = serde_json::from_str(req_str(args, "spec_json")?)
             .context("spec_json is not valid JSON")?;
-        let file =
-            std::env::temp_dir().join(format!("colm-agent-study-{}.json", std::process::id()));
-        std::fs::write(&file, serde_json::to_string_pretty(&spec)?)?;
+        let file = std::env::temp_dir().join(format!(
+            "colm-agent-study-{}.json",
+            crate::bridge::random_hex(16)
+        ));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let handle = options.open(&file)?;
         let file_s = file.display().to_string();
-        let result = ctx
-            .cli_cancellable(&["study-preflight", &root, "--spec", &file_s])
+        let result = serde_json::to_writer_pretty(handle, &spec)
+            .map_err(anyhow::Error::from)
+            .and_then(|_| ctx.cli_cancellable(&["study-preflight", &root, "--spec", &file_s]))
             .and_then(|preflight| {
                 Ok((
                     preflight,

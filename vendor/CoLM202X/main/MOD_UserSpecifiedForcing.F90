@@ -710,6 +710,7 @@ CONTAINS
  ! ------------------------------------------------------------
    SUBROUTINE metpreprocess(grid, forcn, has_missing_value, forcfirst, missing_value)
 
+   USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_nan
    USE MOD_Const_Physical
    USE MOD_Namelist
    USE MOD_SPMD_Task
@@ -750,7 +751,8 @@ CONTAINS
                DO i = 1, grid%xcnt(ib)
 
                   IF (has_missing_value) THEN
-                     IF (forcfirst%blk(ib,jb)%val(i,j) == missing_value) THEN
+                     IF (ieee_is_nan(forcfirst%blk(ib,jb)%val(i,j)) .OR. &
+                         forcfirst%blk(ib,jb)%val(i,j) == missing_value) THEN
                         CYCLE
                      ENDIF
                   ENDIF

@@ -62,6 +62,12 @@ pub fn member_case(
         "history.nml",
         false,
     )?;
+    let spinup = baseline.join("spinup.nml");
+    if spinup.try_exists()? {
+        colm_case::spinup_replay_enabled(&baseline)?;
+        std::fs::copy(&spinup, destination.join("spinup.nml"))
+            .with_context(|| format!("cannot copy {}", spinup.display()))?;
+    }
     copy_process_parameters(&mut document, &baseline, &destination)?;
     copy_hybrid_climate(&baseline, &destination)?;
     copy_cdr_config(&baseline, &destination)?;
@@ -344,6 +350,11 @@ mod tests {
         let member = root.join("study/members/m000001/AT-Neu");
         std::fs::create_dir_all(&baseline).unwrap();
         std::fs::write(baseline.join("site.nc"), b"site").unwrap();
+        std::fs::write(
+            baseline.join("spinup.nml"),
+            "&nl_colm_spinup\n replay_start=.true.\n/\n",
+        )
+        .unwrap();
         std::fs::write(baseline.join("forcing.nml"), "&nl_colm_forcing\n/\n").unwrap();
         std::fs::write(
             baseline.join("standard_methane_parameter.nml"),
@@ -371,6 +382,7 @@ mod tests {
             std::fs::read_to_string(baseline.join("case.nml")).unwrap(),
             original
         );
+        assert!(colm_case::spinup_replay_enabled(&member).unwrap());
         let text = std::fs::read_to_string(member.join("case.nml")).unwrap();
         let baseline = colm_kernel::manifest::absolute(&baseline).unwrap();
         assert!(text.contains("DEF_CASE_NAME = 'm000001-AT-Neu'"));

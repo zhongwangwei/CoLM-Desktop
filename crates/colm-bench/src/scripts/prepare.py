@@ -118,7 +118,7 @@ def main_files(folder, prefix):
                 f"<case>{HIST_MARK} prefix"
             )
         prefix = prefix + HIST_MARK
-    pattern = os.path.join(folder, prefix + "*.nc")
+    pattern = glob.escape(os.path.join(folder, prefix)) + "*.nc"
     files = []
     others = set()
     for path in sorted(glob.glob(pattern)):

@@ -243,6 +243,51 @@ fn changed_patches_mix_sources_by_transfer_fraction() {
 }
 
 #[test]
+fn a_snow_free_dominant_patch_combines_the_enthalpy_of_both_snow_layers() {
+    let _netcdf_guard = crate::netcdf_test_guard();
+    let dir = temp_dir("snow");
+    let (old, old_const, new_time, new_const) = case(&dir);
+    drop(old);
+    let path = dir.join("old.nc");
+    let mut file = netcdf::append(&path).unwrap();
+    for (name, values) in [
+        ("z_sno", [-0.15, -0.05]),
+        ("dz_sno", [0.1, 0.1]),
+        ("wice_soisno", [10., 10.]),
+        ("t_soisno", [250., 270.]),
+    ] {
+        file.variable_mut(name)
+            .unwrap()
+            .put_values(&values[..], (0, SNOW_LAYERS - 2..SNOW_LAYERS))
+            .unwrap();
+    }
+    file.close().unwrap();
+    let old_time = RestartFile::open(&path).unwrap();
+    let mut pct = vec![vec![0.0; 18]; 2];
+    pct[0][1] = 0.25;
+    pct[0][5] = 0.75;
+    pct[1][17] = 1.0;
+    let inputs = MecInputs {
+        new_time: &new_time,
+        new_const: &new_const,
+        new_element: &[7, 7],
+        old_time: &old_time,
+        old_const: &old_const,
+        old_element: &[7, 7],
+        lccpct: &pct,
+        pft: None,
+        urban: None,
+    };
+    let out = mass_energy_conserve(&inputs, Vec::new(), options())
+        .unwrap()
+        .patch;
+    let top = |name: &str| out.iter().find(|v| v.name == name).unwrap().values[SNOW_LAYERS - 1];
+    assert_eq!(top("wice_soisno"), 5.0);
+    assert!((top("t_soisno") - 260.).abs() < 1e-10);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_missing_source_class_is_refused() {
     let _netcdf_guard = crate::netcdf_test_guard();
     let dir = temp_dir("missing");

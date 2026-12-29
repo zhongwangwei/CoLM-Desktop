@@ -507,7 +507,7 @@ fn mesh_block(relative: &Path) -> bool {
 
 fn block_key(relative: &Path) -> Option<String> {
     let stem = relative.file_stem()?.to_str()?;
-    let start = stem.rfind("_w").or_else(|| stem.rfind("_e"))?;
+    let start = stem.rfind("_w").max(stem.rfind("_e"))?;
     let key = stem.get(start + 1..)?;
     key.contains('_').then(|| key.to_owned())
 }
@@ -657,18 +657,31 @@ fn clip_vector_file(
     target: &Path,
     masks: &BTreeMap<String, Vec<bool>>,
 ) -> Result<()> {
+    // A zero NetCDF dimension denotes an unlimited axis, not an empty subset.
+    if masks.values().all(|mask| !mask.iter().any(|&keep| keep)) {
+        return Ok(());
+    }
     let input =
         netcdf::open(source).with_context(|| format!("cannot open {}", source.display()))?;
     let parent = target.parent().context("NetCDF target has no parent")?;
     std::fs::create_dir_all(parent)?;
     let mut output =
         netcdf::create(target).with_context(|| format!("cannot create {}", target.display()))?;
+    let mut empty_axes = HashSet::new();
     for dimension in input.dimensions() {
         let name = dimension.name();
-        let length = masks
-            .get(&name)
-            .map(|mask| mask.iter().filter(|&&selected| selected).count())
-            .unwrap_or_else(|| dimension.len());
+        let mut length = dimension.len();
+        if let Some(mask) = masks.get(&name) {
+            ensure!(
+                mask.len() == length,
+                "vector mask length does not match its NetCDF dimension"
+            );
+            length = mask.iter().filter(|&&selected| selected).count();
+            if length == 0 {
+                empty_axes.insert(name);
+                continue;
+            }
+        }
         output.add_dimension(&name, length)?;
     }
     for variable in input.variables() {
@@ -678,6 +691,9 @@ fn clip_vector_file(
             .iter()
             .map(|dimension| dimension.name())
             .collect::<Vec<_>>();
+        if dimensions.iter().any(|name| empty_axes.contains(name)) {
+            continue;
+        }
         let shape = variable
             .dimensions()
             .iter()
@@ -720,7 +736,7 @@ fn write_variable(
     macro_rules! write {
         ($type:ty) => {{
             let values = variable.get_values::<$type, _>(..)?;
-            let values = clip_values(&values, shape, mask_axis)?;
+            let values = clip_values(&values, shape, mask_axis);
             output
                 .add_variable::<$type>(name, &dimensions)?
                 .put_values(&values, ..)?;
@@ -746,14 +762,10 @@ fn clip_values<T: Copy>(
     values: &[T],
     shape: &[usize],
     mask_axis: Option<(usize, &[bool])>,
-) -> Result<Vec<T>> {
+) -> Vec<T> {
     let Some((axis, mask)) = mask_axis else {
-        return Ok(values.to_vec());
+        return values.to_vec();
     };
-    ensure!(
-        mask.len() == shape[axis],
-        "vector mask length does not match its NetCDF dimension"
-    );
     let before = shape[..axis].iter().product::<usize>();
     let after = shape[axis + 1..].iter().product::<usize>();
     let selected = mask.iter().filter(|&&keep| keep).count();
@@ -766,7 +778,7 @@ fn clip_values<T: Copy>(
             }
         }
     }
-    Ok(result)
+    result
 }
 
 fn update_mesh_counts(

@@ -363,7 +363,8 @@ impl AreaWeightedMapping {
         for (parts, area) in self.parts.iter_mut().zip(&mut self.area) {
             *area = 0.0;
             for part in parts.iter_mut() {
-                if value(part.ilon, part.ilat) == missing {
+                let cell = value(part.ilon, part.ilat);
+                if cell.is_nan() || cell == missing {
                     part.area = 0.0;
                 } else {
                     *area += part.area;

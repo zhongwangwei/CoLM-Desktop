@@ -889,8 +889,9 @@ def main():
                     w(f"let mut {name}: {kind};")
                 else:
                     zero = {"f64": "0.0", "i32": "0", "bool": "false"}[kind]
-                    # 上界都不超过 nl_soil_full+1，统一开到 nl_soil_full+2（下标按下界平移）。
-                    w(f"let mut {name} = vec![{zero}; d.nl_soil_full + 2];")
+                    # PFT ranges are independent of the soil-layer count.
+                    length = "npft" if re.fullmatch(r"\s*\(\s*ps\s*:\s*pe\s*\)", nm.group(2), re.I) else "d.nl_soil_full + 2"
+                    w(f"let mut {name} = vec![{zero}; {length}];")
             continue
         if low.startswith(("use ", "implicit")):
             continue

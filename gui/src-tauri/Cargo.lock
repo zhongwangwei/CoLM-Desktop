@@ -581,6 +581,7 @@ version = "0.3.0-beta.21"
 dependencies = [
  "anyhow",
  "colm-case",
+ "colm-hist",
  "colm-namelist",
  "colm-remote",
  "serde",

@@ -514,7 +514,11 @@ export function setScopedOption(
     throw new Error(bilingual('过程资产不存在', 'Process asset missing'));
   const items = (shape === 'list' ? processListValues(value) : [value]).map((item) =>
     fieldLiteral(
-      { kind: descriptor.value_kind, values: descriptor.validation.allowed_values },
+      {
+        name: descriptor.raw_key,
+        kind: descriptor.value_kind,
+        values: descriptor.validation.allowed_values,
+      },
       item,
     ),
   );

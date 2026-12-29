@@ -504,10 +504,10 @@ pub fn mass_energy_conserve(
                 }
             } else {
                 let top = sl(0);
-                if nsl_max > nsl {
-                    for l in nsl + 1..=nsl_max {
-                        wgt[top] += wgt[sl(-l + 1)];
-                    }
+                // Layer 0 already contains the lowest source layer.
+                for l in 2..=nsl_max {
+                    wgt[top] += wgt[sl(-l + 1)];
+                    hc[top] += hc[sl(-l + 1)];
                 }
                 let mut l = 0;
                 while wgt[sl(l)] > 0.0 {

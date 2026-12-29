@@ -152,12 +152,39 @@ fn busy_configure_is_rejected_without_blocking_cancel() {
     writeln!(input, "{}", json!({"type":"user_message", "text":"test"})).unwrap();
     configure["startup_id"] = json!("busy");
     writeln!(input, "{configure}").unwrap();
+    for request in [
+        json!({"type":"new_session", "startup_id":"busy-new"}),
+        json!({"type":"resume_session", "id":"other", "startup_id":"busy-resume"}),
+        json!({"type":"user_message", "text":"duplicate"}),
+    ] {
+        writeln!(input, "{request}").unwrap();
+    }
     writeln!(input, "{}", json!({"type":"cancel"})).unwrap();
     drop(input);
     let output = child.wait_with_output().unwrap();
+    for session in std::fs::read_dir(root.join("sessions")).unwrap() {
+        let path = session.unwrap().path().join("audit.jsonl");
+        if path.exists() {
+            let audit = std::fs::read_to_string(path).unwrap();
+            assert!(!audit.contains("stop the current answer"), "{audit}");
+            assert!(
+                !audit.contains("still answering the previous message"),
+                "{audit}"
+            );
+        }
+    }
     std::fs::remove_dir_all(root).unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
+    for id in ["busy-new", "busy-resume"] {
+        assert!(
+            stdout
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .any(|event| event["startup_id"] == id && event["type"] == "error"),
+            "{stdout}"
+        );
+    }
     let reply = stdout
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())

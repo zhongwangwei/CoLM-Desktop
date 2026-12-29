@@ -210,3 +210,26 @@ fn cancelled_operation_never_prompts_or_spawns() {
         .unwrap_err();
     assert!(error.to_string().contains("cancelled"));
 }
+
+#[cfg(unix)]
+#[test]
+fn closed_stdin_keeps_the_redacted_cli_diagnostic() {
+    let bridge = TerminalRemote {
+        servers: vec![],
+        cli: "/bin/sh".into(),
+        root: None,
+    };
+    let error = bridge
+        .run(
+            vec![
+                "-c".into(),
+                "exec 0<&-; echo 'invalid operation fake_value' >&2; exit 1".into(),
+            ],
+            Some(json!({"password":"fake_value","padding":"x".repeat(1024*1024)})),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("invalid operation"), "{error}");
+    assert!(!error.contains("fake_value"));
+}

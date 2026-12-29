@@ -970,7 +970,7 @@ export default function PreparationPage({ onBack }: { onBack?: () => void } = {}
             overwrite,
             options: {
               time_column: form.time_column,
-              utc_offset_column: form.utc_offset_column || null,
+              utc_offset_column: form.utc_offset_column ?? null,
               utc_offset: optional('utc_offset'),
               site_column: form.site_column || null,
               site_name: form.site_name || null,

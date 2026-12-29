@@ -568,3 +568,24 @@ fn entity_decoding_looks_only_a_few_bytes_ahead() {
     assert_eq!(decode_entities("&#x10FFFF;"), "\u{10FFFF}");
     assert_eq!(decode_entities("&amp ; far away;"), "&amp ; far away;");
 }
+
+#[test]
+fn redirects_strip_query_and_fragment_and_local_names_are_denied_offline() {
+    assert_eq!(
+        redirect_target("https://example.org/a/b?next=/bad/#/w", "file"),
+        "https://example.org/a/file"
+    );
+    assert_eq!(
+        redirect_target("https://example.org?next=/bad/", "/file"),
+        "https://example.org/file"
+    );
+    for url in [
+        "http://abc.LOCAL/",
+        "http://abc.LocalHost./",
+        "https://LOCALHOST./",
+        "http://127.0.0.1./",
+        "http://[::1]/",
+    ] {
+        assert!(checked_fetch_url(url).is_err());
+    }
+}

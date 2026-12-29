@@ -10,7 +10,7 @@ from colm_hybrid.features import read_features
 class FeatureTests(unittest.TestCase):
     def test_layer_numbers_are_one_based(self):
         with tempfile.TemporaryDirectory() as tmp:
-            case = Path(tmp)
+            case = Path(tmp) / "run[2]"
             directory = case / "out" / "test" / "restart" / "const"
             directory.mkdir(parents=True)
             with netCDF4.Dataset(directory / "const.nc", "w") as dataset:

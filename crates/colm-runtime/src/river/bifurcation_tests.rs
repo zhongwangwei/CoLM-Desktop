@@ -22,6 +22,7 @@ fn network() -> RiverNetwork {
         rivelv: vec![0.0, 0.0],
         rivhgt: vec![rivhgt; 2],
         rivlen: vec![rivlen; 2],
+        topo_distance: None,
         rivman: vec![0.03; 2],
         rivwth: vec![rivwth; 2],
         rivare: vec![curve.rivare; 2],
@@ -163,6 +164,85 @@ fn a_bifurcation_path_joins_the_two_river_system_groups() {
 }
 
 #[test]
+fn ordinary_limiter_uses_cluster_dt_and_caches_only_limited_reservoir_releases() {
+    use crate::river::{
+        bifurcation_substep, material::material_tests, network::RiverSystem, BifurcationRun,
+        BifurcationState, Binding, Face, MomentumLimit, ReservoirView,
+    };
+    // 水库 0 和普通河道 1 同时流入水库 2；分汊 1 → 3 将两个河系连成同一簇。
+    let mut net = material_tests::network(&[2, 2, -9, -9]);
+    net.river_system[3] = 1;
+    net.river_systems = 2;
+    let system = RiverSystem {
+        cells: vec![0, 1, 2, 3],
+        next: net.next.clone(),
+        upstream_start: vec![0, 0, 0, 2, 2],
+        upstream: vec![0, 1],
+    };
+    let bif = Bifurcation {
+        upst: vec![1],
+        down: vec![Some(3)],
+        down_ucid: vec![4],
+        incoming: vec![vec![], vec![], vec![], vec![0]],
+        ..bifurcation()
+    };
+    let mut run = BifurcationRun {
+        bif: &bif,
+        state: BifurcationState {
+            levels: 2,
+            wdsrf_prev: vec![0.0; 4],
+            veloc: vec![0.0; 2],
+            momen: vec![0.0; 2],
+            signature: bif.signature(),
+        },
+        bifout: vec![0.0; 4],
+        bifflw_lev: vec![0.0; 2],
+        bifflw_acctime: vec![0.0],
+        layer_flux: vec![],
+        layer_active: vec![],
+    };
+    let mut faces = [Face::default(); 4];
+    faces[0].hflux = 10.0;
+    faces[1].hflux = 10.0;
+    let mut q = [(0.0, 0.0); 2];
+    let mut prev = [(0, 0.0), (1, 10.0)];
+    let mut binding = Binding::NONE;
+    let dt = bifurcation_substep(
+        &net,
+        &system,
+        &mut run,
+        &mut [60.0, 10.0],
+        &bif.river_system_groups(&net),
+        1,
+        &[60.0],
+        &[0.0; 4],
+        &[0.0, 300.0, 0.0, 0.0],
+        &mut faces,
+        &mut [(0.0, 0.0, 0.0); 4],
+        &mut [0.0; 4],
+        ReservoirView {
+            built: &[Some(0), None, Some(1), None],
+            reservoirs: &[(0, 50.0, [0.0; 4]), (1, 100.0, [0.0; 4])],
+            q: &mut q,
+            prev: &mut prev,
+        },
+        MomentumLimit {
+            on: false,
+            momen: &[0.0; 4],
+            veloc: &[0.0; 4],
+            binding: &mut binding,
+        },
+        None,
+        &mut Vec::new(),
+    );
+    assert_eq!(dt, [10.0]);
+    assert_eq!(faces[1].hflux, 10.0);
+    assert_eq!(q[0].1, 5.0);
+    assert_eq!(q[1].0, 15.0);
+    assert_eq!(prev, [(0, 0.0), (1, 5.0)]);
+}
+
+#[test]
 fn cluster_routing_dt_reduces_per_cluster_and_respects_remaining_time() {
     // systems 0/1 share cluster 0, system 2 is cluster 1
     let groups = super::connected_river_system_groups(3, [(0, 1)]);
@@ -175,6 +255,10 @@ fn cluster_routing_dt_reduces_per_cluster_and_respects_remaining_time() {
     // invalid per-system limits fall back to min(10, remaining)
     let dt = super::cluster_routing_dt(&[0.0, 60.0, -1.0], &groups, &[30.0, 30.0]);
     assert_eq!(dt, vec![10.0, 10.0]);
+    // Fall back before reducing, so a zero candidate cannot erase a tighter valid limit.
+    let dt = super::cluster_routing_dt(&[0.0, 3.0, 60.0], &groups, &[30.0, 0.0]);
+    assert_eq!(dt, vec![3.0, 0.0]);
+    assert_eq!(crate::river::active_routing_dt(&dt), 3.0);
 }
 
 #[test]

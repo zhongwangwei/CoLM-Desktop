@@ -9,6 +9,8 @@ import {
   scaleGroups,
   invalidColumns,
   fallbackUnits,
+  humidityChoices,
+  shortGapMinutes,
   inspectStation,
   mapSlot,
   observationPairing,
@@ -132,7 +134,6 @@ test('changing ERA5 only reuses completed stations unaffected by the auxiliary d
   const published: string[] = [];
   const rows: Result[] = [];
   backend((name, args) => {
-    if (name === 'station_staging_dir') return '/stage';
     if (name === 'convert_forcing_table')
       return ['A', 'B'].map((site) => ({
         site,
@@ -308,7 +309,6 @@ test('check never downloads or publishes, retry only processes the failed statio
     );
   backend((name, args) => {
     const opt = args.options as Record<string, unknown>;
-    if (name === 'station_staging_dir') return '/private/tmp';
     if (name === 'convert_forcing_table') {
       assert.equal(opt.utc_offset, 8);
       assert.equal(args.humidityFallback, null);
@@ -480,7 +480,6 @@ test('short rain gaps check a selected cache in either mode without downloading'
   let slot = 4;
   const requests: unknown[] = [];
   backend((name, args) => {
-    if (name === 'station_staging_dir') return '/stage';
     if (name === 'convert_forcing_table')
       return sites.map((site) => ({
         site,
@@ -637,7 +636,6 @@ test('optional RH fallback uses a separate channel for table and NetCDF, never a
     assert.equal(mapSlot(data, aux, 'RH').fallback, undefined);
     const calls: string[] = [];
     backend((name, args) => {
-      if (name === 'station_staging_dir') return '/private';
       if (name === (nc ? 'stage_station_forcing' : 'convert_forcing_table')) {
         assert.deepEqual(args.humidityFallback, ['RH', '%']);
         calls.push(name);
@@ -770,4 +768,58 @@ test('a VPD scale conflict blocks both a primary and a fallback humidity source'
   const q = mapSlot(data, probe.slots[1]);
   assert.ok(blocked(checkMapping(data, { ...q, fallback: { name: 'VPD', units: 'kPa' } })));
   assert.ok(!blocked(checkMapping(data, { ...q, fallback: { name: 'VPD', units: 'Pa' } })));
+});
+
+test('ambiguous clock headers retry through the adapter before manual mapping', async () => {
+  backend((name, args) => {
+    if (name === 'snapshot_station_source') return '/snapshot.csv';
+    if (name === 'probe_forcing_table') {
+      if (args.path === '/snapshot.csv') throw Error('duplicate column "time"');
+      return { ...probe, columns: [{ name: 'time_UTC' }, { name: 'time_BJT' }] };
+    }
+    if (name === 'prepare_station_table') {
+      assert.equal(args.path, '/snapshot.csv');
+      return { path: '/normalized.csv' };
+    }
+    if (name === 'probe_observation_table') return { variables: [] };
+    throw Error(name);
+  });
+  const data = await inspectStation(
+    {
+      ...f,
+      src: '/source.csv',
+      sheet: '',
+      header: '',
+      units: '',
+      sitePath: '',
+      delimiter: 'auto',
+      encoding: 'auto',
+    },
+    [],
+    () => {},
+    zh,
+  );
+  assert.equal(data.path, '/normalized.csv');
+  assert.deepEqual(data.names, ['time_UTC', 'time_BJT']);
+});
+
+test('a conflicting secondary column remains visible and can be cleared', () => {
+  const options = humidityChoices([], 'RH', zh);
+  assert.deepEqual(
+    options.map((c) => c.value),
+    ['', 'RH'],
+  );
+  assert.match(options[1].label, /不可用/);
+  assert.deepEqual(
+    humidityChoices([{ name: 'RH', units: '%' }], 'RH', zh).map((c) => c.label),
+    ['不使用辅助列', 'RH [%]'],
+  );
+});
+
+test('only valid gap settings generate a duration hint', () => {
+  for (const invalid of ['', ' ', 'abc', '-1', '2.5', 'Infinity', '1000001'])
+    assert.equal(shortGapMinutes(invalid, 1800), undefined);
+  for (const step of [-1, 0, NaN, Infinity]) assert.equal(shortGapMinutes('2', step), undefined);
+  assert.equal(shortGapMinutes('0', 1800), 0);
+  assert.equal(shortGapMinutes('2', 1800), 60);
 });

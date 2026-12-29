@@ -34,7 +34,10 @@ fn job_scripts_detach_record_and_report() {
     assert!(script.contains("echo hi > out.txt") && script.contains("COLM_JOB_EXIT_CODE=$?"));
     assert!(!script.contains("#SBATCH"));
     assert!(status_script("/data/colm", "j-1", 40).contains("tail -n 40 log"));
-    assert!(cancel_script("/data/colm", "j-1").contains("kill -TERM -- -\"$P\""));
+    let cancel = cancel_script("/data/colm", "j-1");
+    assert!(cancel.contains("kill \"$1\" -- -\"$P\"") && cancel.contains("signal_group -TERM 2"));
+    assert!(submit_script("/r", "job", "true\nCOLM_JOB_EOF\n", &Spec::bare()).is_err());
+    assert!(submit_script("/r", "job", "echo COLM_JOB_EOF", &Spec::bare()).is_ok());
     assert!(check_id("20261008-ca-qfo_1").is_ok());
     for bad in ["", "../x", "a/b", "x y"] {
         assert!(check_id(bad).is_err(), "{bad}");
@@ -743,6 +746,10 @@ fn a_job_slurm_accepted_despite_an_sbatch_error_is_found_by_its_directory() {
 #[test]
 fn pbs_job_states_and_cancel() {
     let sb = Sandbox::new("pbs");
+    sb.stub(
+        "qsub",
+        "echo \"$@\" > \"$STUBS/qsub_args\"; echo 777.pbsserver; echo warning >&2",
+    );
     let mut spec = slurm_spec();
     spec.scheduler = Scheduler::Pbs;
     let (out, err, ok) = sb.run(&submit_script(&sb.work(), "j-5", "true", &spec).unwrap());
@@ -784,6 +791,18 @@ fn a_pbs_job_the_scheduler_finished_is_terminal() {
     assert_eq!(report.status.state, State::Lost);
     assert!(report.terminal);
     assert_eq!(ended(&report.status), Some("failed"), "{:?}", report.status);
+    sb.stub("qstat", "case \"$1\" in -xf) echo 'invalid option -- x' >&2; exit 2;; *) echo 'Unknown Job Id' >&2; exit 1;; esac");
+    let absent = sb.report("j-pb");
+    assert_eq!(absent.status.state, State::Lost);
+    assert!(!absent.terminal);
+    sb.stub("qstat", "echo '    job_state = Q'");
+    assert!(sb.run(&cancel_script(&sb.work(), "j-pb")).2);
+    assert_eq!(sb.status("j-pb").state, State::Queued);
+    sb.stub("qstat", "echo 'Unknown Job Id' >&2; exit 1");
+    assert!(sb.run(&cancel_script(&sb.work(), "j-pb")).2);
+    let cancelled = sb.report("j-pb");
+    assert!(cancelled.terminal);
+    assert_eq!(ended(&cancelled.status), Some("cancelled"));
     // 两条查询命令都连不上：查询失败，不是 lost。
     sb.stub(
         "qstat",
@@ -888,6 +907,77 @@ fn a_bare_job_without_a_pid_is_unknown_not_gone() {
     assert_eq!(gone.status.state, State::Lost);
     assert!(gone.terminal);
     assert_eq!(ended(&gone.status), None, "进程没了不等于失败");
+}
+
+#[cfg(unix)]
+#[test]
+fn bare_query_tracks_surviving_group_members() {
+    let sb = Sandbox::new("bare-group");
+    let script = format!(
+        "kill() {{ [ \"$*\" = '-0 -- -98765' ]; }}\n{}",
+        crate::sched::QUERY.replace("$(cat pid 2>/dev/null)", "98765")
+    );
+    let (out, _, _) = sb.run(&script);
+    assert!(
+        out.contains("state=running") && !out.contains("terminal=confirmed"),
+        "{out}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bare_cancel_only_escalates_a_surviving_member_with_original_identity() {
+    for mode in ["survived", "replaced", "finished", "gone", "denied"] {
+        let sb = Sandbox::new(mode);
+        let setup = r#"
+cd "$STUBS"
+mkdir -p proc/123 proc/124
+echo 123 > pid
+echo ./script.sh > proc/123/cmdline
+start() { printf '1 (name) '; printf '0 %.0s' {1..19}; echo "$1"; }
+start 10 > proc/123/stat
+start 20 > proc/124/stat
+sleep() { :; }
+readlink() { pwd -P; }
+ps() {
+  case "$2" in
+    uid=) id -u ;;
+    sid=) echo 123 ;;
+    *) for n in 123 124; do if [ -e "proc/$n/stat" ]; then echo "$n 123 123 $(id -u) S"; fi; done ;;
+  esac
+}
+kill() {
+  case "$1" in
+    -TERM)
+      rm proc/123/stat
+      case "$MODE" in
+        replaced) start 21 > proc/124/stat ;;
+        finished) rm proc/124/stat; echo 0 > exit_code; return 1 ;;
+        denied) return 1 ;;
+      esac ;;
+    -KILL) rm proc/124/stat; [ "$MODE" != gone ] || return 1; touch escalated ;;
+  esac
+}
+"#;
+        let (_, err, ok) = sb.run(&format!(
+            "MODE={mode}\n{setup}\n{}",
+            sched::CANCEL.replace("/proc/", "proc/")
+        ));
+        assert_eq!(
+            ok,
+            matches!(mode, "survived" | "gone" | "finished"),
+            "{mode}: {err}"
+        );
+        assert_eq!(sb.bin.join("escalated").is_file(), mode == "survived");
+        assert_eq!(sb.bin.join("exit_code").is_file(), ok);
+        assert_eq!(
+            sb.bin.join("cancelled").is_file(),
+            matches!(mode, "survived" | "gone")
+        );
+        if mode == "finished" {
+            assert_eq!(sb.read("exit_code").trim(), "0");
+        }
+    }
 }
 
 #[test]
@@ -1135,6 +1225,44 @@ fn a_site_whose_node_job_cannot_be_submitted_leaves_the_queue() {
     assert!(!sb.job_dir("j-f").join("sched_id").exists());
     // 确定不会再跑：留下标记，之后核对这次提交时据此判失败、放开重新提交。
     assert!(sb.job_dir("j-f").join("submit_failed").is_file());
+    assert!(pool.join("carriers/c0/closing").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claimed_station_survives_an_extra_carrier_submission_failure() {
+    let sb = pack_sandbox("pack-claimed", "PartitionName=cpu OverSubscribe=EXCLUSIVE");
+    sb.stub(
+        "sbatch",
+        r#"test ! -e ../../../../jobs/j-f/sched_id || exit 4
+mkdir ../../claimed/j-f
+echo 100 > ../../claimed/j-f/carrier
+echo "invalid id""#,
+    );
+    // An invalid response skips Slurm's delayed recovery loop.
+    sb.stub("squeue", "echo COMPLETED");
+    let (spec, pack) = pack_spec();
+    let script = packed_submit_script(&sb.work(), "j-f", "true", &spec, &pack).unwrap();
+    let (_, err, ok) = sb.run(&script);
+    assert!(ok, "{err}");
+    assert!(!sb.job_dir("j-f").join("submit_failed").exists());
+    assert_eq!(
+        std::fs::read_to_string(sb.job_dir("j-f").join("sched_id"))
+            .unwrap()
+            .trim(),
+        "batch-1"
+    );
+    for (scheduler, mock, state) in [
+        ("slurm", "squeue", "COMPLETED"),
+        ("pbs", "qstat", "job_state = C"),
+    ] {
+        sb.stub(mock, &format!("echo '{state}'"));
+        let (out, _, _) = sb.run(&format!(
+            "{}\nCOLM_BASE={scheduler}; colm_alive 100",
+            crate::pack::ALIVE
+        ));
+        assert!(out.is_empty(), "{out}");
+    }
 }
 
 #[cfg(unix)]

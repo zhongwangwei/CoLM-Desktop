@@ -264,12 +264,16 @@ pub(crate) fn local_source(
     Ok((scope, info))
 }
 
-pub(crate) fn bound_paths(ctx: &super::super::ToolContext) -> Result<Vec<String>> {
-    let docs = match &ctx.model_context {
-        Some(model) => model.docs_dir.as_ref(),
-        None => ctx.docs_root.as_ref(),
+fn selected_docs(ctx: &super::super::ToolContext) -> Option<&Path> {
+    match &ctx.model_context {
+        Some(model) => model.docs_dir.as_deref(),
+        None => ctx.docs_root.as_deref(),
     }
-    .context("no documentation snapshot for the selected source is configured")?;
+}
+
+pub(crate) fn bound_paths(ctx: &super::super::ToolContext) -> Result<Vec<String>> {
+    let docs = selected_docs(ctx)
+        .context("no documentation snapshot for the selected source is configured")?;
     let manifest: Value =
         serde_json::from_slice(&read(&docs.join("knowledge-sources.json"), 1024 * 1024)?)?;
     ensure!(manifest["schema"] == 1, "unknown knowledge binding schema");
@@ -292,6 +296,17 @@ pub(crate) fn bound_paths(ctx: &super::super::ToolContext) -> Result<Vec<String>
         "knowledge snapshot needs 1–16 source files"
     );
     Ok(paths.into_iter().collect())
+}
+
+pub(crate) fn remote_source(source: &str) -> String {
+    format!(
+        "/{}",
+        source
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("/")
+    )
 }
 
 /// Resolve the source through trusted local CLI or the configured server bridge, never model paths.
@@ -321,14 +336,7 @@ pub(crate) fn snapshot(
             json!({"name":name.unwrap_or(""),"operation":"knowledge","host":host,
             "job":null,"request":{"source":source,"query":"","paths":paths}}),
         )?;
-        let expected_source = format!(
-            "/{}",
-            source
-                .split('/')
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("/")
-        );
+        let expected_source = remote_source(source);
         ensure!(
             result["scope"]["kind"] == "remote"
                 && result["scope"]["host"] == host
@@ -400,41 +408,39 @@ pub(crate) fn augment_remote(
     result: &mut Value,
     query: &str,
 ) -> Result<()> {
-    let docs = ctx
-        .docs_root
-        .as_ref()
-        .context("no documentation directory is configured")?;
-    let mut info = result["scope"].clone();
-    info["sources"] = result["sources"].clone();
-    let bindings = Bindings::load(docs, &info);
-    let manifest = bindings
-        .manifest
-        .as_ref()
-        .map_err(|error| anyhow::anyhow!(error.clone()))?;
     let mut checks = std::collections::BTreeMap::new();
-    for name in manifest["documents"]
-        .as_object()
-        .context("missing knowledge documents")?
-        .keys()
-    {
-        ensure!(
-            Path::new(name).file_name().and_then(|name| name.to_str()) == Some(name.as_str()),
-            "invalid knowledge document name"
-        );
-        let text = String::from_utf8(read(&docs.join(name), 1024 * 1024)?)?;
-        if query.is_empty() || text.to_lowercase().contains(&query.to_lowercase()) {
-            let mut check = bindings.check(name, &text, &query.to_lowercase());
-            for item in check["fresh_source_evidence"]
-                .as_array_mut()
-                .into_iter()
-                .flatten()
-            {
-                item.as_object_mut()
-                    .context("invalid source evidence")?
-                    .remove("lines");
-                item["excerpt_location"] = json!("sources array in this response");
+    if let Some(docs) = selected_docs(ctx) {
+        let mut info = result["scope"].clone();
+        info["sources"] = result["sources"].clone();
+        let bindings = Bindings::load(docs, &info);
+        let manifest = bindings
+            .manifest
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!(error.clone()))?;
+        for name in manifest["documents"]
+            .as_object()
+            .context("missing knowledge documents")?
+            .keys()
+        {
+            ensure!(
+                Path::new(name).file_name().and_then(|name| name.to_str()) == Some(name.as_str()),
+                "invalid knowledge document name"
+            );
+            let text = String::from_utf8(read(&docs.join(name), 1024 * 1024)?)?;
+            if query.is_empty() || text.to_lowercase().contains(&query.to_lowercase()) {
+                let mut check = bindings.check(name, &text, &query.to_lowercase());
+                for item in check["fresh_source_evidence"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                {
+                    item.as_object_mut()
+                        .context("invalid source evidence")?
+                        .remove("lines");
+                    item["excerpt_location"] = json!("sources array in this response");
+                }
+                checks.insert(name.clone(), check);
             }
-            checks.insert(name.clone(), check);
         }
     }
     result["knowledge_checks"] = json!(checks);

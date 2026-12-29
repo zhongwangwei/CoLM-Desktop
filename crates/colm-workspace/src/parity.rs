@@ -32,6 +32,49 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+// Relative references stay relative to the copy. Never replace a bare directory name or ".".
+fn case_prefixes(src: &Path) -> Result<Vec<String>> {
+    let mut prefixes = Vec::new();
+    for path in [std::path::absolute(src)?, src.canonicalize()?] {
+        let path = path.to_string_lossy();
+        let path = path.trim_end_matches(['/', '\\']);
+        if !path.is_empty() {
+            prefixes.push(path.to_owned());
+            #[cfg(windows)]
+            {
+                let plain = crate::layout::git_spelling(path);
+                prefixes.push(plain.replace('\\', "/"));
+                prefixes.push(plain);
+            }
+        }
+    }
+    prefixes.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    prefixes.dedup();
+    Ok(prefixes)
+}
+
+fn rebase_paths(text: &str, prefixes: &[String], new: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (index, _) in text.match_indices(['\'', '"']) {
+        let start = index + 1;
+        if start < copied {
+            continue;
+        }
+        if let Some(prefix) = prefixes.iter().find(|prefix| {
+            text[start..]
+                .strip_prefix(prefix.as_str())
+                .is_some_and(|rest| rest.starts_with(['/', '\\', '\'', '"']))
+        }) {
+            out.push_str(&text[copied..start]);
+            out.push_str(new);
+            copied = start + prefix.len();
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
 /// 复制算例（不带输出），并把 namelist 里的旧算例路径换成新路径，这样副本的输出写到副本里。
 pub fn copy_case(src: &Path, dst: &Path) -> Result<()> {
     ensure!(
@@ -47,23 +90,13 @@ pub fn copy_case(src: &Path, dst: &Path) -> Result<()> {
             copy_tree(&entry.path(), &dst.join(&name))?;
         }
     }
-    let new = dst.canonicalize()?;
-    let mut olds = vec![src.to_string_lossy().into_owned()];
-    if let Ok(canonical) = src.canonicalize() {
-        olds.push(canonical.to_string_lossy().into_owned());
-    }
-    olds.sort();
-    olds.dedup();
-    // 长的先换，免得 `/a/b` 先把 `/a/bc` 的前缀吃掉。
-    olds.sort_by_key(|o| std::cmp::Reverse(o.len()));
+    let new = crate::layout::git_spelling(&dst.canonicalize()?.to_string_lossy());
+    let olds = case_prefixes(src)?;
     for entry in std::fs::read_dir(dst)? {
         let path = entry?.path();
         if path.extension().is_some_and(|e| e == "nml") {
-            let mut text = std::fs::read_to_string(&path)?;
-            for old in &olds {
-                text = text.replace(old.trim_end_matches('/'), &new.to_string_lossy());
-            }
-            std::fs::write(&path, text)?;
+            let text = std::fs::read_to_string(&path)?;
+            std::fs::write(&path, rebase_paths(&text, &olds, &new))?;
         }
     }
     Ok(())

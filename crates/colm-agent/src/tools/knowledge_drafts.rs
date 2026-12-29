@@ -1,5 +1,5 @@
 //! Generated knowledge revisions never certify scientific conclusions.
-use super::read::knowledge::{digest, read, snapshot};
+use super::read::knowledge::{digest, read, remote_source, snapshot};
 use super::{object, req_str, Tier, Tool, ToolContext};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -154,12 +154,17 @@ pub(crate) fn verify_effect(root: &Path, args: &Value) -> Option<Value> {
             )
         }
     };
-    let rows = records(root, &args["scope"]).ok()?;
-    let row = rows.iter().rev().find(|row| {
+    let rows = matching_records(root, &args["scope"], true).ok()?;
+    let mut matches = rows.iter().rev().filter(|row| {
         row["title"].as_str() == args["title"].as_str().map(str::trim)
             && row["markdown"].as_str() == args["markdown"].as_str().map(str::trim)
             && evidence(&row["sources"]).is_ok_and(|stored| stored == sources)
-    })?;
+    });
+    let row = matches.next()?;
+    // With an implicit local source, identical evidence from two roots is ambiguous.
+    if matches.any(|other| other["scope"]["source"] != row["scope"]["source"]) {
+        return None;
+    }
     Some(
         json!({"effect":"completed", "save_state":"saved", "entry_id":row["id"],
         "scientifically_validated":false}),
@@ -198,6 +203,16 @@ fn source_rows(sources: &BTreeMap<String, String>) -> Value {
             .collect(),
     )
 }
+// Revision and dirty state describe a snapshot, not the identity of its source.
+fn source_identity(scope: &Value) -> Value {
+    let source = if scope["kind"] == "remote" {
+        json!(scope["source"].as_str().map(remote_source))
+    } else {
+        scope["source"].clone()
+    };
+    json!({"kind":scope["kind"], "name":scope["name"], "host":scope["host"], "source":source})
+}
+
 fn namespace(scope: &Value) -> Result<String> {
     Ok(digest(&serde_json::to_vec(scope)?))
 }
@@ -222,9 +237,20 @@ fn directory(root: &Path, create: bool) -> Result<bool> {
     Ok(true)
 }
 fn records(root: &Path, scope: &Value) -> Result<Vec<Value>> {
+    matching_records(root, scope, false)
+}
+
+fn matching_records(root: &Path, scope: &Value, recovery: bool) -> Result<Vec<Value>> {
     if !directory(root, false)? {
         return Ok(vec![]);
     }
+    let identity = source_identity(scope);
+    let implicit_local = recovery
+        && scope["source"].is_null()
+        && matches!(scope["kind"].as_str(), Some("app" | "model" | "workspace"));
+    // Legacy remote filenames include revision metadata. Verify each matching row
+    // against its original namespace, including when recovering an implicit source.
+    let scan = recovery || scope["kind"] == "remote";
     let prefix = format!("{}-", namespace(scope)?);
     let mut rows = vec![];
     let mut count = 0;
@@ -236,7 +262,7 @@ fn records(root: &Path, scope: &Value) -> Result<Vec<Value>> {
             "knowledge store exceeds its record limit"
         );
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with(&prefix) || !name.ends_with(".json") {
+        if (!scan && !name.starts_with(&prefix)) || !name.ends_with(".json") {
             continue;
         }
         ensure!(
@@ -244,6 +270,13 @@ fn records(root: &Path, scope: &Value) -> Result<Vec<Value>> {
             "knowledge revision is not a regular file"
         );
         let row: Value = serde_json::from_slice(&read(&entry.path(), MAX_BYTES)?)?;
+        let mut actual = source_identity(&row["scope"]);
+        if implicit_local {
+            actual["source"] = Value::Null;
+        }
+        if actual != identity {
+            continue;
+        }
         let mut payload = row.clone();
         let id = payload
             .as_object_mut()
@@ -252,8 +285,12 @@ fn records(root: &Path, scope: &Value) -> Result<Vec<Value>> {
             .context("missing revision ID")?;
         ensure!(
             id == digest(&serde_json::to_vec(&payload)?)
-                && name == format!("{prefix}{}.json", id.as_str().unwrap_or_default())
-                && row["scope"] == *scope,
+                && name
+                    == format!(
+                        "{}-{}.json",
+                        namespace(&row["scope"])?,
+                        id.as_str().unwrap_or_default()
+                    ),
             "invalid knowledge revision"
         );
         rows.push(row);
@@ -274,6 +311,8 @@ fn save(
     sources: &BTreeMap<String, String>,
 ) -> Result<Value> {
     directory(root, true)?;
+    let stable = (scope["kind"] == "remote").then(|| source_identity(scope));
+    let scope = stable.as_ref().unwrap_or(scope);
     let old = records(root, scope)?
         .into_iter()
         .rev()
@@ -333,7 +372,10 @@ fn metadata(row: &Value, status: &str) -> Value {
 fn checked(row: &Value, current: Result<Value>) -> Value {
     let matched = current
         .and_then(|value| {
-            ensure!(value["scope"] == row["scope"], "source scope changed");
+            ensure!(
+                source_identity(&value["scope"]) == source_identity(&row["scope"]),
+                "source scope changed"
+            );
             evidence(&value["sources"])
         })
         .map(|actual| evidence(&row["sources"]).is_ok_and(|bound| actual == bound))
@@ -488,6 +530,10 @@ mod tests {
         assert!(!save_error.is::<super::super::NoEffectError>());
         let first = KnowledgeUpdate.call(&args, &ctx).unwrap();
         assert_eq!(
+            verify_effect(ctx.knowledge_root.as_deref().unwrap(), &args).unwrap()["entry_id"],
+            first["id"]
+        );
+        assert_eq!(
             search(&ctx, &scope, "flux").unwrap()[0]["status"],
             "draft_needs_review"
         );
@@ -596,6 +642,52 @@ mod tests {
             std::os::unix::fs::symlink("missing", &path).unwrap();
             assert!(verify_effect(&temp.0, &args).is_none());
         }
+    }
+
+    #[test]
+    fn implicit_local_recovery_rejects_ambiguous_roots() {
+        let temp = Temp::new();
+        let sources = BTreeMap::from([("a.rs".to_owned(), digest(b"a"))]);
+        for root in ["/first", "/second"] {
+            save(
+                &temp.0,
+                &json!({"kind":"app","source":root,"name":null,"host":null}),
+                "flux",
+                "a.rs",
+                &sources,
+            )
+            .unwrap();
+        }
+        let mut args = json!({"scope":{"kind":"app","source":null},"title":"flux","markdown":"a.rs","sources":source_rows(&sources)});
+        assert!(verify_effect(&temp.0, &args).is_none());
+        args["scope"]["source"] = json!("/second");
+        assert_eq!(
+            verify_effect(&temp.0, &args).unwrap()["effect"],
+            "completed"
+        );
+    }
+
+    #[test]
+    fn remote_recovery_and_history_track_source_across_revisions() {
+        let temp = Temp::new();
+        let mut scope = json!({"kind":"remote","host":"fixture","name":null,"source":"/work","revision":"first"});
+        let sources = BTreeMap::from([("a.rs".to_owned(), digest(b"a"))]);
+        let first = save(&temp.0, &scope, "flux", "a.rs old", &sources).unwrap();
+        let mut args = json!({"scope":{"kind":"remote","host":"fixture","name":null,"source":"//work/"},"title":"flux","markdown":"a.rs old","sources":source_rows(&sources)});
+        assert_eq!(
+            verify_effect(&temp.0, &args).unwrap()["entry_id"],
+            first["id"]
+        );
+        args["scope"]["host"] = json!("unrelated");
+        assert!(verify_effect(&temp.0, &args).is_none());
+        scope["revision"] = json!("next");
+        let next = save(&temp.0, &scope, "flux", "a.rs new", &sources).unwrap();
+        assert_eq!(next["previous_id"], first["id"]);
+        assert!(checked(
+            &records(&temp.0, &scope).unwrap()[1],
+            Ok(json!({"scope":scope,"sources":source_rows(&sources)}))
+        )["markdown"]
+            .is_string());
     }
 
     #[test]

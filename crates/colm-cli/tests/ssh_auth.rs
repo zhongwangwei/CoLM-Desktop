@@ -99,3 +99,130 @@ fn invalid_utf8_arguments_and_askpass_prompts_fail_without_panicking() {
         }
     }
 }
+
+#[test]
+fn validating_a_project_does_not_consult_the_active_ssh_connection() {
+    use colm_remote::auth::{check_connection, Connection};
+    check_connection(Some(&Connection {
+        host: "server-a".into(),
+        username: String::new(),
+        port: 0,
+        auth: "config".into(),
+        identity_file: String::new(),
+    }))
+    .unwrap();
+    let mut cfg = colm_config::parse_config_str(
+        r#"
+api_version: colm/v1
+name: demo
+paths: {root: /tmp/demo}
+case: {kind: unstructured, unstructured: {mesh_file: mesh.nc}}
+forcing: {preset: CMFDv2, dir: met}
+time: {run: {start: 2019-01-01, end: 2019-12-31}}
+execution: {target: slurm, host: server-b}
+"#,
+    )
+    .unwrap();
+    assert!(colm_config::validate_config(&cfg, false).ok);
+    assert!(colm_remote::ssh::Ssh::new("server-b").is_err());
+    for invalid in ["", "-bad", "a b", "bad:host", "bad/path", "bad\\path"] {
+        cfg.config.execution.host = Some(invalid.into());
+        assert!(!colm_config::validate_config(&cfg, false).ok, "{invalid}");
+    }
+}
+
+#[test]
+fn remote_config_upload_preserves_paths_and_submits_only_after_both_commands_succeed() {
+    let dir = std::env::temp_dir().join(format!("colm-config-upload-{}", std::process::id()));
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let stub = |name: &str, text: &str| {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/bash\nset -eu\n{text}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    stub(
+        "ssh",
+        r#"
+[[ "$1" == -- && "$2" == server-b ]]
+if [[ "$3" == "bash -- "* ]]; then
+    test -s "$DEST/cases/demo/case.nml"
+    touch "$MARKER"
+    exit 0
+fi
+exec bash -c "$3""#,
+    );
+    stub("rsync", "exit 91");
+    let remote = dir.join("remote's project $HOME");
+    let marker = dir.join("submitted");
+    let yaml = dir.join("demo.yaml");
+    std::fs::write(
+        &yaml,
+        format!(
+            r#"
+api_version: colm/v1
+name: demo
+paths: {{root: "{}"}}
+case: {{kind: unstructured, unstructured: {{mesh_file: mesh.nc}}}}
+forcing: {{preset: CMFDv2, dir: met}}
+time: {{run: {{start: 2019-01-01, end: 2019-12-31}}}}
+execution: {{target: slurm, host: server-b}}
+"#,
+            remote.display()
+        ),
+    )
+    .unwrap();
+    let call = |program: &str| {
+        let mut cmd = Command::new(program);
+        cmd.env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("COLM_AUDIT_BY_PARENT", "1")
+            .env("MARKER", &marker)
+            .env("DEST", &remote);
+        cmd
+    };
+    let run = || {
+        call(env!("CARGO_BIN_EXE_colm-cli"))
+            .args(["config", "run"])
+            .arg(&yaml)
+            .arg("--out")
+            .arg(dir.join("local's project"))
+            .arg("--submit-remote")
+            .output()
+            .unwrap()
+    };
+    let output = run();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(marker.is_file());
+    std::fs::remove_file(&marker).unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let printed = stdout
+        .lines()
+        .skip_while(|s| !s.starts_with("  (set -o pipefail"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(call("bash")
+        .args(["-c", &printed])
+        .status()
+        .unwrap()
+        .success());
+    assert!(marker.is_file());
+    std::fs::remove_file(&marker).unwrap();
+    // Simulate a valid archive followed by a local read failure, then a remote failure.
+    stub(
+        "tar",
+        r#"/usr/bin/tar "$@"; if [[ "$1" == -czf ]]; then exit 1; fi"#,
+    );
+    assert!(!run().status.success());
+    assert!(!marker.exists());
+    stub(
+        "tar",
+        r#"/usr/bin/tar "$@"; if [[ "$1" == -xzf ]]; then exit 1; fi"#,
+    );
+    assert!(!run().status.success());
+    assert!(!marker.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

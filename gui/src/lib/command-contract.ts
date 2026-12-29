@@ -896,8 +896,8 @@ export const commandContract = {
       "rust_type": "String"
     },
     "dst": {
-      "required": true,
-      "rust_type": "String"
+      "required": false,
+      "rust_type": "Option<String>"
     },
     "slots": {
       "required": true,
@@ -3066,7 +3066,6 @@ export const commandContract = {
       "rust_type": "Option<String>"
     }
   },
-  "station_staging_dir": {},
   "snapshot_station_source": {
     "path": {
       "required": true,
@@ -3202,6 +3201,7 @@ export const commandContract = {
       "rust_type": "Option<String>"
     }
   },
+  "clear_workspace_editor": {},
   "workspace_diff": {
     "name": {
       "required": true,

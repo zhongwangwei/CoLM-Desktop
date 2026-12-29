@@ -212,3 +212,24 @@ fn cli_history_paths_are_isolated_and_unset_overrides_are_removed() {
     assert_eq!(env(&second)[desktop], None);
     assert_eq!(env(&second)[upstream], None);
 }
+
+#[test]
+fn remote_only_bridge_does_not_request_window_selection() {
+    struct Remote;
+    impl ui::UiBridge for Remote {
+        fn has_window(&self) -> bool {
+            false
+        }
+        fn request(&self, action: &str, _: Value) -> Result<Value> {
+            panic!("unexpected request {action}")
+        }
+    }
+    let ctx = ToolContext {
+        ui: Some(ui::UiHandle(Arc::new(Remote))),
+        kernel_dir: Some("/fixture".into()),
+        ..Default::default()
+    };
+    let selected = ctx.selected_context().unwrap();
+    assert_eq!(selected.kernel_dir, ctx.kernel_dir);
+    assert!(selected.ui.is_some());
+}

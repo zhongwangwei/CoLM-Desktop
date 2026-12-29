@@ -230,6 +230,12 @@ pub struct DocSnapshot {
     pub documents: Vec<SnapshotDocument>,
 }
 
+impl DocSnapshot {
+    fn build_identity(&self) -> (String, String) {
+        (self.scope_key.clone(), self.snapshot_identity.clone())
+    }
+}
+
 /// 快照里的一个顶层 Markdown 文档。`relative_path` 只是文件名本身（根目录下没有相对路径）。
 #[derive(Debug, Clone)]
 pub struct SnapshotDocument {
@@ -816,6 +822,12 @@ struct Manifest {
     entries: HashMap<String, ChunkEntry>,
 }
 
+impl Manifest {
+    fn matches(&self, snapshot: &DocSnapshot) -> bool {
+        self.snapshot_identity == snapshot.snapshot_identity && self.scope_key == snapshot.scope_key
+    }
+}
+
 #[derive(Debug, Default)]
 struct RuntimeState {
     phase: Option<Phase>,
@@ -827,11 +839,11 @@ struct RuntimeState {
     /// worker 还活着但 phase 已经 ready。
     worker_active: bool,
     /// 正在构建的快照身份；worker 在两次构建之间的清理阶段为空。
-    building_identity: Option<String>,
+    building_identity: Option<(String, String)>,
     /// 构建中又收到的新快照，等当前这一代结束后再建，保证同一 scope 只有一个构建。
     pending: Option<DocSnapshot>,
     /// 上次失败的快照身份：同一快照不自动反复重试（等用户 refresh 或资料变化）。
-    failed_identity: Option<String>,
+    failed_identity: Option<(String, String)>,
     last_detail: Option<String>,
     /// 上次通过回调发出去的状态，用于只在真正变化时 emit。
     last_emitted: Option<Value>,
@@ -1195,9 +1207,9 @@ impl Handle {
         if self.inner.settings_error.is_some() || !self.inner.settings.enabled {
             return None;
         }
-        let identity = snapshot.snapshot_identity.clone();
+        let identity = snapshot.build_identity();
         if state.worker_active {
-            if state.building_identity.as_deref() == Some(identity.as_str()) && !force {
+            if state.building_identity.as_ref() == Some(&identity) && !force {
                 return None;
             }
             if !force
@@ -1205,7 +1217,7 @@ impl Handle {
                 && state
                     .manifest
                     .as_ref()
-                    .is_some_and(|manifest| manifest.snapshot_identity == identity)
+                    .is_some_and(|manifest| manifest.matches(&snapshot))
             {
                 return None;
             }
@@ -1214,14 +1226,16 @@ impl Handle {
             return None;
         }
         if !force {
-            if state.manifest.as_ref().is_some_and(|manifest| {
-                manifest.snapshot_identity == identity && manifest.scope_key == snapshot.scope_key
-            }) {
+            if state
+                .manifest
+                .as_ref()
+                .is_some_and(|manifest| manifest.matches(&snapshot))
+            {
                 state.phase = Some(Phase::Ready);
                 state.failed_identity = None;
                 return None;
             }
-            if state.failed_identity.as_deref() == Some(identity.as_str()) {
+            if state.failed_identity.as_ref() == Some(&identity) {
                 return None;
             }
         }
@@ -1270,9 +1284,7 @@ impl Handle {
                 }
             }
         };
-        if manifest.snapshot_identity != snapshot.snapshot_identity
-            || manifest.scope_key != snapshot.scope_key
-        {
+        if !manifest.matches(snapshot) {
             return Err(RetrievalError::Stale(format!(
                 "the published index covers generation {} of another snapshot",
                 manifest.generation
@@ -1316,6 +1328,22 @@ impl Handle {
         )?;
         if !(200..300).contains(&response.status) {
             if response.status == 404 && is_index_not_found(&response.body) {
+                // A delayed 404 must never invalidate a newly published generation.
+                let mut state = self.inner.lock_state();
+                if state
+                    .manifest
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &manifest))
+                {
+                    state.manifest = None;
+                    state.failed_identity = None;
+                    if state.building_identity.is_none() {
+                        state.phase = Some(Phase::Pending);
+                        state.last_detail = None;
+                    }
+                }
+                drop(state);
+                self.inner.emit_if_changed();
                 return Err(RetrievalError::NotReady(
                     "the Xerj index no longer exists; it will be rebuilt".to_owned(),
                 ));
@@ -1473,7 +1501,7 @@ struct BuiltIndex {
 impl Inner {
     fn run_builds(inner: Arc<Inner>, mut snapshot: DocSnapshot) {
         loop {
-            let identity = snapshot.snapshot_identity.clone();
+            let identity = snapshot.build_identity();
             // 后台线程绝不能把 panic 传播出去：catch 后置 error，助手继续走关键词路径。
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 inner.build_once(&snapshot)
@@ -1515,7 +1543,7 @@ impl Inner {
                 match &next {
                     Some(snapshot) => {
                         state.phase = Some(Phase::Building);
-                        state.building_identity = Some(snapshot.snapshot_identity.clone());
+                        state.building_identity = Some(snapshot.build_identity());
                     }
                     None => {
                         state.worker_active = false;

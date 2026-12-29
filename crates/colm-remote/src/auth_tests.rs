@@ -258,6 +258,16 @@ fn password_redaction_preserves_protocol_stdout() {
     let failure = ssh.run("printf 'password=1\\n' >&2; exit 1\n").unwrap();
     assert!(!failure.success);
     assert_eq!(failure.stderr, "password=[redacted]\n");
+    let large = "#".repeat(1024 * 1024);
+    let failure = ssh
+        .run(&format!("echo disconnected >&2; exit 42\n{large}"))
+        .unwrap();
+    assert_eq!(failure.code, Some(42));
+    assert!(failure.stderr.contains("disconnected"));
+    let reply = ssh
+        .run(&format!("printf '%150000s' x >&2\n{large}\necho done\n"))
+        .unwrap();
+    assert_eq!(reply.stdout, "done\n");
     let status = crate::job::parse_status("state=finished 1\nphase=run\n---log---\npassword=1\n");
     assert_eq!(status.state, crate::job::State::Finished { exit_code: 1 });
     assert_eq!(status.log_tail, "password=[redacted]\n");

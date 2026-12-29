@@ -159,16 +159,17 @@ pub fn compare_within(
             let xa = a.get_raw_values(netcdf::Extents::All)?;
             let xb = b.get_raw_values(netcdf::Extents::All)?;
             if xa != xb {
+                let width = a.vartype().size();
                 report.failures.push(Failure {
                     variable: name.clone(),
                     tier: "integers".to_string(),
                     rule: "bitwise".to_string(),
                     differing: xa
-                        .iter()
-                        .zip(xb.iter())
+                        .chunks_exact(width)
+                        .zip(xb.chunks_exact(width))
                         .filter(|(left, right)| left != right)
                         .count(),
-                    total: xa.len(),
+                    total: a.len(),
                     worst: None,
                 });
             }
@@ -209,6 +210,13 @@ pub fn compare_within(
                 }
                 if golden_value != produced_value {
                     differing += 1;
+                    if worst
+                        .as_ref()
+                        .is_none_or(|&(_, a, b, _)| a.is_finite() && b.is_finite())
+                    {
+                        worst = Some((index, *golden_value, *produced_value, 0.0));
+                        worst_ratio = f64::INFINITY;
+                    }
                 }
                 continue;
             }

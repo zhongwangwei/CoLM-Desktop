@@ -37,13 +37,16 @@ def pep_version(version):
 def binary_platform(data, target):
     kind, machine, arch = TARGETS[target]
     if kind == "elf":
-        if data[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", data, 18)[0] != machine:
+        if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", data, 18)[0] != machine:
             raise ValueError(f"ELF binary does not match {target}")
         return f"linux_{arch}"
     if kind == "pe":
-        if data[:2] != b"MZ":
+        if len(data) < 64 or data[:2] != b"MZ":
             raise ValueError("expected a Windows executable")
         offset = struct.unpack_from("<I", data, 60)[0]
+        # The DOS header is followed by the PE signature and a 20-byte COFF header.
+        if offset < 64 or offset + 24 > len(data):
+            raise ValueError("invalid or truncated PE header")
         if data[offset:offset + 4] != b"PE\0\0" or struct.unpack_from("<H", data, offset + 4)[0] != machine:
             raise ValueError(f"PE binary does not match {target}")
         return "win_amd64"

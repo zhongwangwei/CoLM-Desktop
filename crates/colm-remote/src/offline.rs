@@ -454,6 +454,7 @@ struct State {
     arch: String,
     present: Present,
     online: bool,
+    repair_rust: bool,
 }
 
 /// With `engine` (an engine directory) the script stops at `built=1` when that engine is already
@@ -461,13 +462,13 @@ struct State {
 fn state_script(root: &str, key: &str, engine: Option<&str>) -> String {
     let built = engine.map_or(String::new(), |dir| {
         format!(
-            "[ -x {} ] && {{ echo built=1; exit 0; }}\n",
-            quote(&format!("{dir}/bin/colm-rs"))
+            "{} && {{ echo built=1; exit 0; }}\n",
+            crate::engine::programs_ready(&quote(dir))
         )
     });
     format!(
         "set +e\n{built}{prelude}{build_path}{requirements}echo \"home=$HOME\"\necho \"arch=$(uname -m)\"\n\
-         echo \"rust=$(cargo --version >/dev/null 2>&1 && rustc --version >/dev/null 2>&1 && echo 1)\"\n\
+         if colm_rust_ok; then echo rust=1; elif [ -d \"$HOME/.local/share/colm/toolchain/rust\" ]; then echo repair_rust=1; fi\n\
          echo \"cmake=$(colm_cmake_ok && echo 1)\"\n\
          echo \"vendor=$([ -f {vendor}/.complete ] && echo 1)\"\n\
          [ -f {vendor}/.complete ] || echo \"online=$({online})\"\n",
@@ -500,17 +501,18 @@ fn parse_state(text: &str) -> Result<State> {
             cmake: flag("cmake"),
             vendor: flag("vendor"),
         },
+        repair_rust: flag("repair_rust"),
         online: values.get("online").is_some_and(|v| *v == "yes"),
     })
 }
 
 /// Remote step that installs the uploaded archives. Runs under a lock so two builds cannot race.
-fn install_script(base: &str, need_rust: bool, need_cmake: bool) -> String {
+fn install_script(base: &str, stage: &str, need_rust: bool, need_cmake: bool) -> String {
     format!(
         "set -e\n{prelude}{build_path}{requirements}\
-         base={base}\nstage=\"$base/.offline-stage\"\nexec 8>\"$base/install.lock\"\nflock 8\n\
-         if [ {need_rust} = 1 ] && ! {{ cargo --version >/dev/null 2>&1 && rustc --version >/dev/null 2>&1; }}; then\n\
-           for d in \"$stage\"/rustc-* \"$stage\"/cargo-* \"$stage\"/rust-std-*; do\n\
+         base={base}\nstage={stage}\nexec 8>\"$base/install.lock\"\nflock 8\n\
+         if [ {need_rust} = 1 ] && ! colm_rust_ok; then\n\
+           for d in \"$stage\"/rustc-* \"$stage\"/rust-std-* \"$stage\"/cargo-*; do\n\
              sh \"$d/install.sh\" --prefix=\"$base/rust\" --disable-ldconfig >/dev/null\n\
            done\n\
          fi\n\
@@ -522,12 +524,13 @@ fn install_script(base: &str, need_rust: bool, need_cmake: bool) -> String {
            mv -T -n -- \"$stage\"/cmake-* \"$base/cmake\"\n\
          fi\n\
          rm -rf -- \"$stage\"\n\
-         cargo --version >/dev/null 2>&1 && rustc --version >/dev/null 2>&1 || {{ echo 'The uploaded Rust toolchain does not run on this server (system libraries?)' >&2; exit 1; }}\n\
+         colm_rust_ok || {{ echo 'The uploaded Rust toolchain does not run on this server (system libraries?)' >&2; exit 1; }}\n\
          colm_cmake_ok || {{ echo 'The uploaded CMake does not run on this server' >&2; exit 1; }}\n",
         prelude = crate::sched::PATH_PRELUDE,
         build_path = crate::probe::BUILD_PATH_PRELUDE,
         requirements = crate::toolchain::requirements_script(),
         base = quote(base),
+        stage = quote(stage),
         need_rust = u8::from(need_rust),
         need_cmake = u8::from(need_cmake),
     )
@@ -565,11 +568,18 @@ pub fn prepare(
     }
     let state = parse_state(&text)?;
     let present = state.present;
-    if (present.vendor && present.rust && present.cmake) || (!present.vendor && state.online) {
+    // A broken private toolchain shadows rustup on PATH even if downloads work.
+    if (present.vendor && present.rust && present.cmake)
+        || (!present.vendor && state.online && !state.repair_rust)
+    {
         return Ok(false);
     }
-    say("the server cannot download build dependencies; sending them from this computer");
-    stage_state(ssh, root, lock, &key, &state, say)?;
+    say(if state.repair_rust {
+        "repairing the incomplete remote Rust installation from this computer"
+    } else {
+        "the server cannot download build dependencies; sending them from this computer"
+    });
+    stage_state(ssh, root, lock, &key, &state, !state.online, say)?;
     Ok(true)
 }
 
@@ -580,7 +590,7 @@ pub fn prepare(
 pub fn stage(ssh: &Ssh, root: &str, lock: &str, say: &(dyn Fn(&str) + Sync)) -> Result<()> {
     let key = lock_key(lock);
     let state = parse_state(&ssh.run_ok(&state_script(root, &key, None))?)?;
-    stage_state(ssh, root, lock, &key, &state, say)
+    stage_state(ssh, root, lock, &key, &state, true, say)
 }
 
 fn stage_state(
@@ -589,6 +599,7 @@ fn stage_state(
     lock: &str,
     key: &str,
     state: &State,
+    stage_vendor: bool,
     say: &(dyn Fn(&str) + Sync),
 ) -> Result<()> {
     let present = state.present;
@@ -601,31 +612,35 @@ fn stage_state(
         if !present.cmake {
             downloads.push(cmake_download(&state.arch)?);
         }
-        let stage_dir = format!("{base}/.offline-stage");
-        ssh.run_ok(&format!(
-            "rm -rf -- {stage} && mkdir -p {stage}",
-            stage = quote(&stage_dir)
-        ))?;
-        let cache = cache_dir();
-        for download in &downloads {
-            say(&format!("downloading {}", download.file));
-            let local = cache.join(&download.file);
-            fetch(&download.url, download.sha256, &local)?;
-            say(&format!("uploading {}", download.file));
-            ssh.upload_tarball(&local, &stage_dir)?;
+        let stage_dir = crate::engine::upload_stage(ssh, &format!("{base}/.offline-stage"))?;
+        let result: Result<()> = (|| {
+            let cache = cache_dir();
+            for download in &downloads {
+                say(&format!("downloading {}", download.file));
+                let local = cache.join(&download.file);
+                fetch(&download.url, download.sha256, &local)?;
+                say(&format!("uploading {}", download.file));
+                ssh.upload_tarball(&local, &stage_dir)?;
+            }
+            say("installing Rust and CMake on the server");
+            ssh.run_ok(&install_script(
+                &base,
+                &stage_dir,
+                !present.rust,
+                !present.cmake,
+            ))?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = ssh.run_ok(&format!("rm -rf -- {}", quote(&stage_dir)));
         }
-        say("installing Rust and CMake on the server");
-        ssh.run_ok(&install_script(&base, !present.rust, !present.cmake))?;
+        result?;
     }
-    if !present.vendor {
+    if stage_vendor && !present.vendor {
         let tarball = vendor_tarball(lock, say)?;
         say("uploading the Rust packages");
         let dest = vendor_dir(root, key);
-        let stage_dir = format!("{dest}.upload.{}", std::process::id());
-        ssh.run_ok(&format!(
-            "rm -rf -- {stage} && mkdir -p {stage}",
-            stage = quote(&stage_dir)
-        ))?;
+        let stage_dir = crate::engine::upload_stage(ssh, &dest)?;
         let result = ssh.upload_tarball(&tarball, &stage_dir).and_then(|()| {
             ssh.run_ok(&publish_vendor_script(&stage_dir, &dest))
                 .map(|_| ())

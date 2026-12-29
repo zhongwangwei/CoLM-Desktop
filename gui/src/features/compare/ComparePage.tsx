@@ -538,14 +538,22 @@ export default function ComparePage() {
     yaml,
   ]);
   useEffect(() => {
+    let active = true;
     void invokeJson<{ servers: { host: string }[] }>('remote_config')
-      .then((config) => setServers(config.servers.map((s) => s.host)))
-      .catch(() => setServers([]));
-    let stop: (() => void) | undefined;
-    void listen<{ stage?: string; line?: string }>('bench://log', (payload) =>
-      setLog((old) => [...old.slice(-299), `[${payload.stage ?? ''}] ${payload.line ?? ''}`]),
-    ).then((unlisten) => (stop = unlisten));
-    return () => stop?.();
+      .then((config) => {
+        if (active) setServers(config.servers.map((s) => s.host));
+      })
+      .catch(() => {
+        if (active) setServers([]);
+      });
+    const subscription = listen<{ stage?: string; line?: string }>('bench://log', (payload) => {
+      if (active)
+        setLog((old) => [...old.slice(-299), `[${payload.stage ?? ''}] ${payload.line ?? ''}`]);
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      void subscription.then((unlisten) => unlisten?.());
+    };
     // 只在打开页面时订阅一次日志、读一次服务器列表；状态随所选机器读（下面的 effect）。
   }, []);
 

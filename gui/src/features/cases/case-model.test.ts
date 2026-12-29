@@ -208,7 +208,7 @@ it('CROP cases only offer site modes the crop audit accepts', () => {
     'urban-pft',
     'urban-pc',
   ]);
-  assert.deepEqual(preparationSiteModes(true), ['pft', 'pc', 'urban-pft', 'urban-pc']);
+  assert.deepEqual(preparationSiteModes(true), ['pft', 'pc']);
 });
 
 it('forcing path and forcing-field edits in one save are reported together', () => {

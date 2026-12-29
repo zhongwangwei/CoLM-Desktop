@@ -41,6 +41,7 @@ pub(in crate::river) fn network(next: &[i32]) -> RiverNetwork {
         rivelv: vec![0.0; n],
         rivhgt: vec![RIVHGT; n],
         rivlen: vec![RIVLEN; n],
+        topo_distance: None,
         rivman: vec![0.03; n],
         rivwth: vec![RIVWTH; n],
         rivare: vec![curve.rivare; n],
@@ -706,4 +707,32 @@ fn replay_systems_parallel_splits_large_basins_across_tracers_bit_for_bit() {
     parallel.limiter_calls = serial.limiter_calls;
     parallel.limiter_iter_sum = serial.limiter_iter_sum;
     assert_eq!(parallel, serial);
+}
+
+#[test]
+fn material_restart_preserves_large_global_grid_ids() {
+    use crate::river::restart::{read_river_materials, write_river_materials};
+    let mut net = network(&[-9]);
+    net.nlon = 86400;
+    net.nlat = 43200;
+    net.x[0] = 86400;
+    net.y[0] = 43200;
+    let path = std::env::temp_dir().join(format!("colm-grid-id-{}.nc", std::process::id()));
+    let mut file = netcdf::create(&path).unwrap();
+    file.add_dimension("ucatch", 1).unwrap();
+    file.close().unwrap();
+    write_river_materials(&path, &net, &mut new_materials(1), 0).unwrap();
+    let file = netcdf::open(&path).unwrap();
+    assert_eq!(
+        file.variable("mt_ucat_gdid_meta")
+            .unwrap()
+            .get_values::<f64, _>(..)
+            .unwrap(),
+        [3_732_480_000.0]
+    );
+    file.close().unwrap();
+    assert!(read_river_materials(&path, &net, None, &mut new_materials(1), None).unwrap());
+    net.x[0] -= 1;
+    assert!(read_river_materials(&path, &net, None, &mut new_materials(1), None).is_err());
+    std::fs::remove_file(path).unwrap();
 }

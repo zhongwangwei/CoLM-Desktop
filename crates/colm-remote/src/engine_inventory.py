@@ -97,6 +97,43 @@ if action not in ('list', 'clean'):
 if action == 'clean' and not re.fullmatch('[0-9a-f]{16}', snapshot):
     raise ValueError('invalid engine snapshot')
 
+
+def legacy_openbench(name, text):
+    # Before submit_plain wrote "none", only these four remote_bench jobs lacked a snapshot.
+    job = re.fullmatch(r'bench-(uv|python|openbench|run)-[0-9]+-[0-9]+', name)
+    if not job or re.search(r'# colm-|\bengine/|\b(?:colm-cli|colm-rs|mksrfdata-rs|mkinidata-rs)\b', text):
+        return False
+    base = given.replace("'", r"'\''")
+    header, _, body = text.partition("\n(\nset -e\n")
+    body, _, receipt = body.rpartition("\n\n)\n")
+    # Only generated scheduler directives/log redirection may precede the job directory.
+    directory = re.escape(base + '/jobs/' + name)
+    if not re.fullmatch(r"#!/bin/bash\n(?:#(?:SBATCH|PBS|BSUB) [^\n]*\n)*(?:exec >> '%s/log' 2>&1\n)?cd '%s'"
+                        % (directory, directory), header):
+        return False
+    if receipt not in ('echo $? > exit_code\n',
+                       'COLM_JOB_EXIT_CODE=$?\necho "$COLM_JOB_EXIT_CODE" > exit_code || exit 1\nexit "$COLM_JOB_EXIT_CODE"\n'):
+        return False
+    ob = base + '/openbench'
+    if job[1] == 'uv':
+        return (body.startswith("mkdir -p '%s/tools'\ncd '%s/tools'\n" % (ob, ob))
+                and '\necho "下载 https://github.com/astral-sh/uv/releases/download/' in body
+                and '\nchmod 755 uv\n' in body and body.endswith(' 装好了"'))
+    if job[1] == 'python':
+        return re.fullmatch(r"(?:export UV_[A-Z_]+='[^'\n]+'\n){6}'%s/tools/uv' venv --python 3\.[0-9]+ "
+                            r"--python-preference only-managed --allow-existing '%s/env'"
+                            % (re.escape(ob), re.escape(ob)), body)
+    if job[1] == 'openbench':
+        return (body.startswith("test -x '%s/env/bin/python' || " % ob)
+                and "\n'%s/tools/uv' pip install --python '%s/env/bin/python' " % (ob, ob) in body
+                and (body.endswith('\nCOLM_BENCH_PREFETCH') or ' pip install --python ' in body.splitlines()[-1]))
+    exe = re.escape("'%s/env/bin/openbench'" % ob)
+    return (body.startswith("export OPENBENCH_HOME='%s/home'\n" % ob)
+            and re.search(r"^cd '%s/projects/[A-Za-z0-9_-]+(?:/runs/%s)?'(?: \|\| .*)?$" % (re.escape(ob), name), body, re.M)
+            and re.search(r"\n%s check openbench\.yaml\necho 'openbench run openbench\.yaml( --cores [0-9]+|)'\n%s run openbench\.yaml\1\Z"
+                          % (exe, exe), body))
+
+
 blockers = []
 active_leases = leases()
 if active_leases:
@@ -112,10 +149,16 @@ if os.path.exists(jobs):
             script = safe(jobs + '/' + name + '/script.sh')
             with open(script) as source:
                 text = source.read(2 * 1024 * 1024 + 1)
-            matches = re.findall(r'^# colm-engine-snapshot: ((?:pre-)?[0-9a-f]{16})$', text, re.M)
-            if len(text) > 2 * 1024 * 1024 or len(matches) != 1:
+            if len(text) > 2 * 1024 * 1024:
+                raise ValueError('job script is too large to verify')
+            matches = re.findall(r'^# colm-engine-snapshot:(.*)$', text, re.M)
+            if not matches and legacy_openbench(name, text):
+                continue
+            if len(matches) != 1 or not re.fullmatch(r' (?:none|(?:pre-)?[0-9a-f]{16})', matches[0]):
                 raise ValueError('missing or ambiguous engine reference')
-            references.setdefault(matches[0], []).append('Referenced by job ' + name)
+            snapshot_id = matches[0].strip()
+            if snapshot_id != 'none':
+                references.setdefault(snapshot_id, []).append('Referenced by job ' + name)
             study_markers = re.findall(r'^# colm-study-root: (.+)$', text, re.M)
             if len(study_markers) > 1:
                 raise ValueError('ambiguous study reference')
@@ -144,6 +187,7 @@ if os.path.exists(directory):
         if name.startswith('pre-'):
             reasons.append('Prebuilt engine cache is preserved')
         binaries = []
+        complete = False
         try:
             target = safe(directory + '/' + name)
             if not os.path.isdir(target):
@@ -151,9 +195,11 @@ if os.path.exists(directory):
             for binary in ('colm-cli', 'mksrfdata-rs', 'mkinidata-rs', 'colm-rs'):
                 path = safe(target + '/bin/' + binary)
                 binaries.append({'name': binary, 'ready': os.path.isfile(path) and os.access(path, os.X_OK)})
+            complete = (os.path.isfile(safe(target + '/.upload-complete')) if name.startswith('pre-')
+                        else not os.path.exists(safe(target + '/.publishing')))
         except (OSError, ValueError) as error:
             reasons.append(str(error))
-        engines.append({'id': name, 'ready': len(binaries) == 4 and all(b['ready'] for b in binaries),
+        engines.append({'id': name, 'ready': complete and len(binaries) == 4 and all(b['ready'] for b in binaries),
                         'binaries': binaries, 'protected_reasons': reasons, 'can_clean': not reasons})
 if action == 'clean':
     item = next((item for item in engines if item['id'] == snapshot), None)
@@ -161,10 +207,17 @@ if action == 'clean':
         print(json.dumps({'refused': item['protected_reasons'] if item else ['snapshot not found']}))
         sys.exit(0)
     target = safe(directory + '/' + snapshot)
-    # Refuse any descendant symlink rather than relying on recursive-delete behavior.
-    for current, dirs, files in os.walk(target, followlinks=False):
+    # Source archives may carry direct relative links to regular files in the same snapshot.
+    def walk_error(error):
+        raise error
+    for current, dirs, files in os.walk(target, onerror=walk_error, followlinks=False):
         for name in dirs + files:
-            safe(current + '/' + name)
+            path = current + '/' + name
+            if path.startswith(target + '/src/') and os.path.islink(path):
+                link = os.readlink(path)
+                if not os.path.isabs(link) and os.path.isfile(safe(current + '/' + link)):
+                    continue
+            safe(path)
     import shutil
     shutil.rmtree(target)
     print(json.dumps({'removed': snapshot}))

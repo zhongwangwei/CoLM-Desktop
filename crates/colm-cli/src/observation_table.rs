@@ -395,11 +395,7 @@ pub fn convert_checked(
                     "source clock labels preserved; must match paired forcing",
                 )?;
             }
-            let position = if norm(&options.time_column) == "timestampend" {
-                "end"
-            } else {
-                "start"
-            };
+            let position = colm_forcing::tabular::interval_label(&options.time_column);
             file.add_attribute("obs_time_label_position", position)?;
             file.add_dimension("time", rows.len())?;
             let mut time = file.add_variable::<f64>("time", &["time"])?;

@@ -83,6 +83,10 @@ pub fn job_script(root: &str, id: &str, body: &str, spec: &Spec) -> Result<Strin
     script.push_str(&format!(
         "(\nset -e\n{body}\n)\nCOLM_JOB_EXIT_CODE=$?\necho \"$COLM_JOB_EXIT_CODE\" > exit_code || exit 1\nexit \"$COLM_JOB_EXIT_CODE\"\n"
     ));
+    anyhow::ensure!(
+        !script.contains('\0') && !script.lines().any(|line| line == "COLM_JOB_EOF"),
+        "the job script contains a reserved script delimiter"
+    );
     Ok(script)
 }
 
@@ -466,7 +470,7 @@ pub fn submit_with(
 }
 
 /// 不带引擎快照的作业（比较页在服务器上装 OpenBench、跑评估）：作业目录、日志、阶段、退出码与取消都和
-/// 模拟作业一样，只是作业体不用服务器上的 CoLM 引擎，所以不写快照标记。不支持打包。
+/// 模拟作业一样。明确标注不使用 CoLM 引擎，让清理程序区分这类作业与缺失标记的旧作业。不支持打包。
 pub fn submit_plain(ssh: &Ssh, root: &str, id: &str, body: &str, spec: &Spec) -> Result<Submitted> {
     submit_plain_fenced(ssh, root, id, body, spec, "", "")
 }
@@ -485,7 +489,7 @@ pub fn submit_plain_fenced(
     let out = ssh.run_ok(&fenced_submit_script(
         root,
         id,
-        body,
+        &format!("# colm-engine-snapshot: none\n{body}"),
         spec,
         before_create,
         after_create,

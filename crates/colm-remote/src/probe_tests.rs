@@ -137,7 +137,8 @@ mod shell {
                 std::os::unix::fs::symlink(path, sandbox.bin.join(tool)).unwrap();
             }
             sandbox.stub("cargo", "exit 0");
-            sandbox.stub("rustc", "exit 0");
+            sandbox.stub("rustc", "echo \"$HOME\"");
+            std::fs::write(sandbox.root.join("libstd-test.rlib"), "").unwrap();
             sandbox.stub("nproc", "echo 4");
             sandbox.stub("qsub", "echo qsub >> \"$STUBS/submitted\"; exit 99");
             // Emulate the bounded timeout command on macOS as well as Linux.

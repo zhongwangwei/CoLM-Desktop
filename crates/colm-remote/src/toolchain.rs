@@ -2,7 +2,14 @@
 
 /// Read-only eligibility check, shared with the connection probe.
 pub fn requirements_script() -> &'static str {
-    r#"colm_cmake_ok() {
+    r#"# A partial Rust installation can run both version commands but cannot build.
+colm_rust_ok() (
+  cargo --version >/dev/null 2>&1 || exit 1
+  dir=$(rustc --print target-libdir 2>/dev/null) && [ -n "$dir" ] || exit 1
+  for lib in "$dir"/libstd-*.rlib; do [ -f "$lib" ] && exit 0; done
+  exit 1
+)
+colm_cmake_ok() {
   colm_cmake_line=$(cmake --version 2>/dev/null | { read -r colm_first; echo "$colm_first"; })
   colm_cmake_version=${colm_cmake_line##* }
   colm_cmake_major=${colm_cmake_version%%.*}
@@ -23,7 +30,7 @@ colm_toolchain_installable() {
   case "$colm_major" in ''|*[!0-9]*) return 1;; esac
   case "$colm_minor" in ''|*[!0-9]*) return 1;; esac
   { [ "$colm_major" -gt 2 ] || { [ "$colm_major" -eq 2 ] && [ "$colm_minor" -ge "$colm_glibc_minor" ]; }; } 2>/dev/null || return 1
-  if ! cargo --version >/dev/null 2>&1 || ! rustc --version >/dev/null 2>&1; then
+  if ! colm_rust_ok; then
     [ "${CARGO_HOME:-$HOME/.cargo}" = "$HOME/.cargo" ] && [ "${RUSTUP_HOME:-$HOME/.rustup}" = "$HOME/.rustup" ] || return 1
   fi
   cc --version >/dev/null 2>&1 || gcc --version >/dev/null 2>&1 || return 1
@@ -45,9 +52,15 @@ set -e
 # The HDF5 sources need CMake 3.26 or newer; an older system CMake (CentOS 8 ships 3.11) is not enough.
 colm_own_cmake="$HOME/.local/share/colm/toolchain/cmake/bin"
 [ -x "$colm_own_cmake/cmake" ] && PATH="$colm_own_cmake:$PATH"
-colm_tools_ready() { cargo --version >/dev/null 2>&1 && rustc --version >/dev/null 2>&1 && colm_cmake_ok; }
+colm_tools_ready() { colm_rust_ok && colm_cmake_ok; }
+colm_base="$HOME/.local/share/colm/toolchain"
+# An offline repair can have installed libstd while still replacing other files.
+if colm_tools_ready && [ ! -f "$colm_base/install.lock" ]; then exit 0; fi
+mkdir -p "$colm_base"
+exec 8>"$colm_base/install.lock"
+flock 8
 colm_tools_ready && exit 0
-if ! cargo --version >/dev/null 2>&1 || ! rustc --version >/dev/null 2>&1; then
+if ! colm_rust_ok; then
   if [ "${CARGO_HOME:-$HOME/.cargo}" != "$HOME/.cargo" ] || [ "${RUSTUP_HOME:-$HOME/.rustup}" != "$HOME/.rustup" ]; then
     echo 'Automatic Rust installation requires the standard ~/.cargo and ~/.rustup directories. Install the custom CARGO_HOME/RUSTUP_HOME toolchain manually.' >&2
     exit 1
@@ -59,11 +72,6 @@ if ! colm_toolchain_installable; then
 fi
 # The wording is what offline::looks_like_network_failure looks for: the desktop then sends the tools.
 command -v curl >/dev/null 2>&1 || { echo 'Toolchain download failed: the server has no curl.' >&2; exit 1; }
-colm_base="$HOME/.local/share/colm/toolchain"
-mkdir -p "$colm_base"
-exec 8>"$colm_base/install.lock"
-flock 8
-colm_tools_ready && exit 0
 colm_stage=$(mktemp -d "$colm_base/.install.XXXXXXXX")
 trap 'rm -rf -- "$colm_stage"' EXIT
 colm_download() {
@@ -88,7 +96,7 @@ case "$(uname -m)" in
     colm_rust_sha=9732d6c5e2a098d3521fca8145d826ae0aaa067ef2385ead08e6feac88fa5792
     colm_cmake_sha=a1b6cc63636a0e55c63257cf3315a8a5f129e42fade25db1afea4ff8ab06f25e;;
 esac
-if ! cargo --version >/dev/null 2>&1 || ! rustc --version >/dev/null 2>&1; then
+if ! colm_rust_ok; then
   echo 'installing Rust/Cargo' >> phase
   echo 'installing Rust/Cargo'
   colm_download "https://static.rust-lang.org/rustup/archive/1.29.0/$colm_arch-unknown-linux-gnu/rustup-init" rustup-init "$colm_rust_sha" || exit 1

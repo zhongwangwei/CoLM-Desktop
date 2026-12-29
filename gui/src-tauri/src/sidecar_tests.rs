@@ -1777,6 +1777,40 @@ fn config_writes_into_a_running_case_are_refused() {
     assert!(refuse_writes_into_running_cases(&[&running.join("case.nml")]).is_err());
     migration_processes().forget(&key).unwrap();
     refuse_writes_into_running_cases(&[&running.join("case.nml")]).unwrap();
+
+    // A late experiment in the YAML is running. Nothing in the project may be published.
+    let loaded = colm_config::parse_config_str(
+        "api_version: colm/v1
+name: station
+paths: { root: ./standalone }
+case:
+  kind: single_point
+  single_point: { lon: 11.0, lat: 47.0, landtype: 1 }
+time:
+  run: { start: 2010-01-01, end: 2011-12-31 }
+experiments: [{ id: ctrl, overrides: {} }, { id: trial, overrides: {} }]",
+    )
+    .unwrap();
+    let trial = root.join("cases/station_trial");
+    let control = root.join("cases/station_ctrl");
+    std::fs::create_dir_all(&trial).unwrap();
+    let original = trial.join("case.nml");
+    std::fs::write(&original, "original").unwrap();
+    let key = trial.display().to_string();
+    processes.prepare(std::slice::from_ref(&key)).unwrap();
+    let render = || {
+        tauri::async_runtime::block_on(crate::yaml_config::render_import(
+            loaded.clone(),
+            Some(root.clone()),
+        ))
+    };
+    let error = render().unwrap_err();
+    assert!(error.contains("算例正在运行"), "{error}");
+    assert!(!control.exists());
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), "original");
+    processes.forget(&key).unwrap();
+    assert_eq!(render().unwrap().cases.len(), 2);
+    assert!(control.join("case.nml").is_file());
     let _ = std::fs::remove_dir_all(&root);
 }
 

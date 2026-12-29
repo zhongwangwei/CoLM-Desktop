@@ -54,6 +54,27 @@ fn urban_plumber_fills_both_wind_slots() {
 }
 
 #[test]
+fn only_northward_wind_gets_an_implicit_eastward_component() {
+    let mut vars = urban_plumber();
+    vars.extend(v(&["Wind", "spd_10m", "V10", "custom_v"]));
+    for (name, vector) in [
+        ("Wind_N", true),
+        ("V10", true),
+        ("Wind", false),
+        ("spd_10m", false),
+    ] {
+        let (slots, missing) = resolve_with(&vars, &[(6, name.into())]);
+        assert!(missing.is_empty());
+        assert_eq!(slots.wind_is_vector(), vector, "{name}");
+    }
+    let (pair, missing) = resolve_with(&vars, &[(5, "Wind_E".into()), (6, "custom_v".into())]);
+    assert!(missing.is_empty());
+    assert!(pair.wind_is_vector());
+    vars.retain(|v| v != "Wind_N");
+    assert!(!ok(&vars).wind_is_vector());
+}
+
+#[test]
 fn fluxnet_ch4_gap_filled_names_are_recognized_for_forcing() {
     let r = ok(&v(&[
         "TA", "TA_F", "RH_F", "VPD", "VPD_F", "PA_F", "P", "P_F", "WS", "WS_F", "SW_IN", "SW_IN_F",

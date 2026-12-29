@@ -860,6 +860,44 @@ fn opening_an_initialized_ledger_does_not_wait_for_an_active_writer() {
 }
 
 #[test]
+fn a_busy_append_retries_only_after_a_competing_commit() {
+    // Release the writer at the busy callback, but report BUSY to the waiting
+    // connection. This exercises the timeout path without a real five-second wait.
+    thread_local! {
+        static WRITER: std::cell::RefCell<Option<(Connection, &'static str)>> = const { std::cell::RefCell::new(None) };
+    }
+    let temp = Temp::new();
+    let path = temp.0.join("history.sqlite3");
+    let history = History::open(&path).unwrap();
+    history
+        .connection
+        .busy_handler(Some(|_| {
+            let (writer, action) = WRITER.take().unwrap();
+            writer.execute_batch(action).unwrap();
+            false
+        }))
+        .unwrap();
+    for action in ["ROLLBACK", "COMMIT"] {
+        let writer = History::open(&path).unwrap().connection;
+        writer
+            .execute_batch("BEGIN IMMEDIATE; CREATE TABLE competing(value);")
+            .unwrap();
+        WRITER.set(Some((writer, action)));
+        let result = history.append(&Event::start("parallel-audit"));
+        if action == "COMMIT" {
+            assert!(result.unwrap());
+        } else {
+            let error = result.unwrap_err().downcast::<rusqlite::Error>().unwrap();
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy)
+            );
+        }
+    }
+    assert_eq!(history.query(&Query::default()).unwrap().total, 1);
+}
+
+#[test]
 fn concurrent_first_open_preserves_every_audit_event() {
     let temp = Temp::new();
     for round in 0..8 {

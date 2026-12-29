@@ -1103,11 +1103,17 @@ fn scalar_wind_cannot_be_mistaken_for_a_component() {
     {
         let mut file = netcdf::append(&src).unwrap();
         file.add_variable::<f64>("Wind_E", &["time"]).unwrap();
+        file.add_variable::<u8>("Wind_E_gapfill_qc", &["time"])
+            .unwrap();
+        file.add_variable::<i32>("Wind_E_gapfill_method", &["time"])
+            .unwrap();
+        file.add_variable::<u8>("Wind_N_gapfill_qc", &["time"])
+            .unwrap();
     }
-    assert!(super::convert(&src, &dst, &plan)
-        .unwrap_err()
-        .to_string()
-        .contains("unselected Wind_E"));
+    super::convert(&src, &dst, &plan).unwrap();
+    let output = netcdf::open(&dst).unwrap();
+    assert!(!output.variables().any(|v| v.name().starts_with("Wind_E")));
+    assert!(output.variable("Wind_N_gapfill_qc").is_none());
 }
 
 #[test]
@@ -1591,4 +1597,36 @@ fn station_stage_limits_fullset_flags_to_known_codes_and_cadences() {
         .variable("Precip_gapfill_qc")
         .is_none());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unsupported_calendar_is_rejected_in_probe_and_publish() {
+    let dir = std::env::temp_dir().join("colm-convert-calendar");
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = tiny_met(&dir, "Tair", &[280., 281.]);
+    let plan = super::Plan {
+        slots: vec![super::SlotPlan {
+            index: 1,
+            source_name: "Tair".into(),
+            source_units: "K".into(),
+            also_add: vec![],
+        }],
+        heights: None,
+    };
+    for calendar in ["noleap", "365_day", "360_day"] {
+        netcdf::append(&src)
+            .unwrap()
+            .variable_mut("time")
+            .unwrap()
+            .put_attribute("calendar", calendar)
+            .unwrap();
+        assert!(crate::met::summarize(&src)
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported CF calendar"));
+        assert!(super::convert(&src, &dir.join("out.nc"), &plan)
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported CF calendar"));
+    }
 }

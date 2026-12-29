@@ -125,7 +125,7 @@ impl Tool for RemoteWorkspace {
         }
         if matches!(self.0, Operation::Knowledge) {
             let source = req_str(args, "source")?;
-            let query = req_str(args, "query")?;
+            let query = args["query"].as_str().context("query must be a string")?;
             ensure!(
                 source.starts_with('/')
                     && source != "/"

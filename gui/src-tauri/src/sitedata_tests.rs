@@ -366,6 +366,11 @@ fn installing_a_prepared_file_copies_into_place_and_refuses_unconfirmed_overwrit
         "parent folders are created"
     );
 
+    let alias = root.join("Sitedata/../Sitedata/CN-Cng_site.nc");
+    assert!(super::authorized_destination(&destination, true, &alias)
+        .unwrap_err()
+        .contains("Cannot replace the source file"));
+
     // 未确认覆盖：拒绝且保留旧文件。
     std::fs::write(&source, b"new-data").unwrap();
     assert!(install(&destination).is_err(), "changed source");
@@ -480,6 +485,29 @@ fn station_publication_rejects_unsafe_names_and_never_overwrites_source() {
 }
 
 #[test]
+fn station_stop_between_children_keeps_old_outputs_and_allows_the_next_publication() {
+    let _serial = crate::sidecar::CHILD_PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let root = std::env::temp_dir().join(format!("colm-station-stop-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let staged = root.join(".new.nc");
+    let target = root.join("old.nc");
+    std::fs::write(&staged, b"new").unwrap();
+    std::fs::write(&target, b"old").unwrap();
+    let task = PreparationToken::new();
+    crate::sidecar::cancel_preparation().unwrap();
+    assert!(task.check().is_err());
+    let error = install_staged([&staged], [&target], true, task).unwrap_err();
+    assert!(error.contains("已停止"), "{error}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert_eq!(std::fs::read(&staged).unwrap(), b"new");
+    install_staged([&staged], [&target], true, PreparationToken::new()).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn station_pair_does_not_clobber_a_writer_between_preflight_and_install() {
     let root = std::env::temp_dir().join(format!("colm-station-race-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -491,7 +519,13 @@ fn station_pair_does_not_clobber_a_writer_between_preflight_and_install() {
     std::fs::write(&staged_site, b"new site").unwrap();
     std::fs::write(&staged_met, b"new met").unwrap();
     std::fs::write(&met, b"competing writer").unwrap();
-    let result = install_staged([&staged_site, &staged_met], [&site, &met], false).unwrap_err();
+    let result = install_staged(
+        [&staged_site, &staged_met],
+        [&site, &met],
+        false,
+        PreparationToken::new(),
+    )
+    .unwrap_err();
     assert!(
         result.starts_with(crate::forcing::EXISTING_PRODUCT),
         "{result}"
@@ -499,7 +533,13 @@ fn station_pair_does_not_clobber_a_writer_between_preflight_and_install() {
     assert!(!site.exists());
     assert_eq!(std::fs::read(&met).unwrap(), b"competing writer");
     std::fs::remove_file(&met).unwrap();
-    install_staged([&staged_site, &staged_met], [&site, &met], false).unwrap();
+    install_staged(
+        [&staged_site, &staged_met],
+        [&site, &met],
+        false,
+        PreparationToken::new(),
+    )
+    .unwrap();
     assert_eq!(std::fs::read(&site).unwrap(), b"new site");
     assert_eq!(std::fs::read(&met).unwrap(), b"new met");
     std::fs::remove_dir_all(root).unwrap();
@@ -532,6 +572,9 @@ fn station_publication_requires_verified_cadence_heights_and_slots() {
 
 #[test]
 fn real_cli_publishes_a_station_from_a_table_with_a_short_gap() {
+    let _serial = crate::sidecar::CHILD_PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     use crate::forcing::{convert_forcing_table, probe_forcing_gaps, GapOptions, SlotChoice};
 
     let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/colm-cli");
@@ -568,7 +611,7 @@ fn real_cli_publishes_a_station_from_a_table_with_a_short_gap() {
         .collect();
         let imported = convert_forcing_table(
             table.display().to_string(),
-            dir.join("scratch").display().to_string(),
+            Some(dir.join("scratch").display().to_string()),
             slots,
             serde_json::from_value(serde_json::json!({
                 "time_column": "time", "site_column": "site", "step_seconds": 3600,

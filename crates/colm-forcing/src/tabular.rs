@@ -455,13 +455,6 @@ pub fn import_table_with_fallback(
     } else {
         None
     };
-    let swdown_index = plan
-        .slots
-        .iter()
-        .find(|slot| slot.index == 7)
-        .map(|slot| column_index(&table, &slot.column))
-        .transpose()?;
-
     let fallback_site = fallback_site_name(path)?;
     let mut groups = BTreeMap::<String, Vec<&Row>>::new();
     for row in &table.rows {
@@ -577,50 +570,9 @@ pub fn import_table_with_fallback(
         if has_explicit && !all_explicit {
             bail!("site {site:?} mixes rows with and without UTC offsets; make every row explicit");
         }
-        let (fallback_offset, timezone_source, timezone_confidence, timezone_conflict) =
-            if all_explicit {
-                let source = if saw_timestamp_offset {
-                    "timestamp_offset"
-                } else if saw_column_offset {
-                    "table_offset_column"
-                } else {
-                    unreachable!()
-                };
-                (0_i64, source.to_string(), "high", false)
-            } else {
-                let local_times = records
-                    .iter()
-                    .map(|(_, parsed, _)| parsed.local_seconds)
-                    .collect::<Vec<_>>();
-                let swdown = match swdown_index {
-                    Some(index) => records
-                        .iter()
-                        .map(|(row, _, _)| parse_value(row, index, "shortwave radiation"))
-                        .collect::<Result<Vec<_>>>()?,
-                    None => Vec::new(),
-                };
-                let decision = decide_timezone_with_solar(
-                    plan.manual_utc_offset,
-                    None,
-                    Some(longitude),
-                    &local_times,
-                    &swdown,
-                )?;
-                let source = if plan.manual_utc_offset.is_some() {
-                    "manual_override"
-                } else {
-                    decision.source.as_str()
-                };
-                (
-                    (decision.offset_hours * 3600.0).round() as i64,
-                    source.to_string(),
-                    decision.confidence.as_str(),
-                    decision.conflict,
-                )
-            };
         let mut by_time = BTreeMap::<i64, &Row>::new();
         for (row, parsed, row_offset) in records {
-            let offset = row_offset.unwrap_or(fallback_offset);
+            let offset = row_offset.unwrap_or(0);
             let utc = parsed.local_seconds - offset;
             if let Some(previous) = by_time.insert(utc, row) {
                 bail!(
@@ -652,6 +604,56 @@ pub fn import_table_with_fallback(
         let start = observed_times[0];
         let end = *observed_times.last().unwrap();
         let steps = checked_step_count(start, end, step, by_time.len())?;
+        let (fallback_offset, timezone_source, timezone_confidence, timezone_conflict) =
+            if all_explicit {
+                let source = if saw_timestamp_offset {
+                    "timestamp_offset"
+                } else if saw_column_offset {
+                    "table_offset_column"
+                } else {
+                    unreachable!()
+                };
+                (0_i64, source.to_string(), "high", false)
+            } else {
+                let swdown = tabular_support_values(
+                    &table, &by_time, start, step, steps, plan, 7, &mut None,
+                )?;
+                let shift = if interval_label(&plan.time_column) == "start" {
+                    step / 2
+                } else {
+                    -step / 2
+                };
+                let local_times = (0..steps)
+                    .map(|i| start + i as i64 * step + shift)
+                    .collect::<Vec<_>>();
+                let decision = decide_timezone_with_solar(
+                    plan.manual_utc_offset,
+                    None,
+                    Some(longitude),
+                    &local_times,
+                    &swdown,
+                )?;
+                let source = if plan.manual_utc_offset.is_some() {
+                    "manual_override"
+                } else {
+                    decision.source.as_str()
+                };
+                (
+                    (decision.offset_hours * 3600.0).round() as i64,
+                    source.to_string(),
+                    decision.confidence.as_str(),
+                    decision.conflict,
+                )
+            };
+        // A common offset leaves the cadence and missing intervals unchanged.
+        let start = start - fallback_offset;
+        let end = end - fallback_offset;
+        if fallback_offset != 0 {
+            by_time = by_time
+                .into_iter()
+                .map(|(time, row)| (time - fallback_offset, row))
+                .collect();
+        }
         let inserted_steps = steps - by_time.len();
         let staged_path = staging.join(format!("{safe_site}_Met.nc"));
         let final_path = destination.join(format!("{safe_site}_Met.nc"));
@@ -872,6 +874,15 @@ fn normalize(value: &str) -> String {
         .collect()
 }
 
+/// Observation and forcing imports use the interval start for an unqualified time column.
+pub fn interval_label(time_column: &str) -> &'static str {
+    if normalize(time_column) == "timestampend" {
+        "end"
+    } else {
+        "start"
+    }
+}
+
 fn guess_column(columns: &[String], aliases: &[&str]) -> Option<String> {
     aliases.iter().find_map(|alias| {
         let wanted = normalize(alias);
@@ -926,6 +937,39 @@ const SCALAR_WIND: &[&str] = &[
     "风速",
     "平均风速",
 ];
+
+pub(crate) fn northward_wind_name(name: &str) -> bool {
+    let name = normalize(name);
+    NORTH_WIND.iter().any(|alias| normalize(alias) == name)
+}
+
+pub(crate) fn validate_wind_slots<'a>(slots: impl Iterator<Item = (usize, &'a str)>) -> Result<()> {
+    let mut east = None;
+    let mut north = None;
+    for (index, name) in slots {
+        match index {
+            5 => east = Some(normalize(name)),
+            6 => north = Some(normalize(name)),
+            _ => {}
+        }
+    }
+    let known = |name: &str, aliases: &[&str]| aliases.iter().any(|alias| normalize(alias) == name);
+    if let Some(east) = east {
+        if known(&east, SCALAR_WIND) || known(&east, NORTH_WIND) {
+            bail!("slot 5 requires an eastward wind component, not scalar speed or northward wind");
+        }
+        if let Some(north) = north {
+            if north == east || known(&north, SCALAR_WIND) || known(&north, EAST_WIND) {
+                bail!("slot 6 must be a distinct northward component when slot 5 is mapped; do not combine scalar speed with eastward wind");
+            }
+        }
+    } else if let Some(name) = north {
+        if name != "windn" && (known(&name, NORTH_WIND) || known(&name, EAST_WIND)) {
+            bail!("wind component {name} needs a paired component; use scalar wind speed when slot 5 is empty");
+        }
+    }
+    Ok(())
+}
 
 fn slot_aliases(index: usize) -> &'static [&'static str] {
     match index {
@@ -1211,27 +1255,7 @@ fn validate_plan(table: &Table, plan: &TabularPlan, external_slots: &[usize]) ->
             bail!("slot {} has no source units", slot.index);
         }
     }
-    let wind = |index| {
-        plan.slots
-            .iter()
-            .find(|s| s.index == index)
-            .map(|s| normalize(&s.column))
-    };
-    let known = |name: &str, aliases: &[&str]| aliases.iter().any(|alias| normalize(alias) == name);
-    if let Some(east) = wind(5) {
-        if known(&east, SCALAR_WIND) || known(&east, NORTH_WIND) {
-            bail!("slot 5 requires an eastward wind component, not scalar speed or northward wind");
-        }
-        if let Some(north) = wind(6) {
-            if north == east || known(&north, SCALAR_WIND) || known(&north, EAST_WIND) {
-                bail!("slot 6 must be a distinct northward component when slot 5 is mapped; do not combine scalar speed with eastward wind");
-            }
-        }
-    } else if let Some(name) = wind(6) {
-        if name != "windn" && (known(&name, NORTH_WIND) || known(&name, EAST_WIND)) {
-            bail!("wind component {name} needs a paired component; use scalar wind speed when slot 5 is empty");
-        }
-    }
+    validate_wind_slots(plan.slots.iter().map(|s| (s.index, s.column.as_str())))?;
     const REQUIRED: [usize; 7] = [1, 2, 3, 4, 6, 7, 8];
     for &index in external_slots {
         if !REQUIRED.contains(&index) {
@@ -1668,15 +1692,7 @@ fn write_site_file(
         file.add_attribute("source_path", source.display().to_string().as_str())?;
         file.add_attribute("site_id", site)?;
         file.add_attribute("time_shown_in", "UTC")?;
-        match normalize(&plan.time_column).as_str() {
-            "timestampstart" => {
-                file.add_attribute("tabular_interval_label", "start")?;
-            }
-            "timestampend" => {
-                file.add_attribute("tabular_interval_label", "end")?;
-            }
-            _ => (),
-        }
+        file.add_attribute("tabular_interval_label", interval_label(&plan.time_column))?;
         file.add_attribute("tabular_timezone_source", timezone_source)?;
         file.add_attribute("tabular_timezone_confidence", timezone_confidence)?;
         file.add_attribute("tabular_timezone_conflict", i32::from(timezone_conflict))?;

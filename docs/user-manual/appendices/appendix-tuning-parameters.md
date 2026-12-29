@@ -201,11 +201,11 @@
 | 28 | `case:DEF_MT_N2O_EF5_NO3` | `DEF_MT_N2O_EF5_NO3` | DEF MT N2O EF5 NO3 | `-1.` |  | case-scalar | editable-expert | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:118 |
 | 29 | `case:DEF_MT_RESID_ABORT_NBAD` | `DEF_MT_RESID_ABORT_NBAD` | DEF MT RESID ABORT NBAD | `0` |  | case-scalar | editable-expert | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:63 |
 | 30 | `case:DEF_MT_SOIL_INIT_FILE` | `DEF_MT_SOIL_INIT_FILE` | DEF MT SOIL INIT FILE | `null` |  | case-scalar | editable-common | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:120 |
-| 31 | `case:DEF_MT_SOIL_INIT_VARS` | `DEF_MT_SOIL_INIT_VARS` | DEF MT SOIL INIT VARS | `` |  | case-scalar | editable-common | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:121 |
+| 31 | `case:DEF_MT_SOIL_INIT_VARS` | `DEF_MT_SOIL_INIT_VARS` | DEF MT SOIL INIT VARS |  |  | case-scalar | editable-common | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:121 |
 | 32 | `case:DEF_MT_USE_SOIL_INIT` | `DEF_MT_USE_SOIL_INIT` | DEF MT USE SOIL INIT | `.false.` |  | case-scalar | editable-common | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:119 |
 | 33 | `case:DEF_NH4_LEACHING` | `DEF_NH4_LEACHING` | DEF NH4 LEACHING | `auto` |  | case-scalar | editable-common | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:51 |
 | 34 | `case:DEF_SEDIMENT_PARAM_FILE` | `DEF_SEDIMENT_PARAM_FILE` | DEF SEDIMENT PARAM FILE | `null` |  | case-scalar | editable-common | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:56 |
-| 35 | `case:DEF_SOLUTE_NAMES` | `DEF_SOLUTE_NAMES` | DEF SOLUTE NAMES | `` |  | case-scalar | editable-common | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:46 |
+| 35 | `case:DEF_SOLUTE_NAMES` | `DEF_SOLUTE_NAMES` | DEF SOLUTE NAMES |  |  | case-scalar | editable-common | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:46 |
 | 36 | `case:DEF_SOLUTE_PARAM_FILES` | `DEF_SOLUTE_PARAM_FILES` | DEF SOLUTE PARAM FILES | `null` |  | case-scalar | editable-common | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:55 |
 | 37 | `case:DEF_USE_ISOTOPE` | `DEF_USE_ISOTOPE` | DEF USE ISOTOPE | `.false.` |  | case-scalar | editable-common | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:42 |
 | 38 | `case:DEF_USE_METHANE` | `DEF_USE_METHANE` | DEF USE METHANE | `.false.` |  | case-scalar | editable-common | case.nml | MOD_MT_Namelist.F90 declaration | MOD_MT_Namelist.F90:58 |
@@ -614,180 +614,180 @@
 | 142 | `lct:USGS:DEF_LC_TROP` | `DEF_LC_TROP` | 最适温度 | `-1.e36` | K | land-cover-class | editable-expert | case.nml | MOD_Const_LC.F90 contextual IGBP/USGS table | MOD_Namelist.F90:602 |
 | 143 | `lct:USGS:DEF_LC_VMAX25` | `DEF_LC_VMAX25` | 25°C 最大羧化速率 | `-1.e36` | umol m-2 s-1 | land-cover-class | editable-expert | case.nml | MOD_Const_LC.F90 contextual IGBP/USGS table | MOD_Namelist.F90:595 |
 | 144 | `lct:USGS:DEF_LC_Z0MR` | `DEF_LC_Z0MR` | 粗糙度长度比例 | `-1.e36` | - | land-cover-class | editable-expert | case.nml | MOD_Const_LC.F90 contextual IGBP/USGS table | MOD_Namelist.F90:583 |
-| 145 | `pc-pft:DEF_PFT_ALLCONSS` | `DEF_PFT_ALLCONSS` | 茎分配衰减指数 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 146 | `pc-pft:DEF_PFT_AROOTF` | `DEF_PFT_AROOTF` | 最终根分配比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 147 | `pc-pft:DEF_PFT_AROOTI` | `DEF_PFT_AROOTI` | 初始根分配比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 148 | `pc-pft:DEF_PFT_ASTEMF` | `DEF_PFT_ASTEMF` | 成熟期最低茎分配比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 149 | `pc-pft:DEF_PFT_BASET` | `DEF_PFT_BASET` | 积温基准温度 | `` | °C | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 150 | `pc-pft:DEF_PFT_BETA` | `DEF_PFT_BETA` | 根系分布形状参数 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 151 | `pc-pft:DEF_PFT_BFACT` | `DEF_PFT_BFACT` | 叶片分配曲线形状系数 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 152 | `pc-pft:DEF_PFT_BINTER` | `DEF_PFT_BINTER` | Ball–Berry 截距 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 153 | `pc-pft:DEF_PFT_C3C4` | `DEF_PFT_C3C4` | C3/C4 标志 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 154 | `pc-pft:DEF_PFT_CC_DSTEM` | `DEF_PFT_CC_DSTEM` | 死茎燃烧完全度 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 155 | `pc-pft:DEF_PFT_CC_LEAF` | `DEF_PFT_CC_LEAF` | 叶片燃烧完全度 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 156 | `pc-pft:DEF_PFT_CC_LSTEM` | `DEF_PFT_CC_LSTEM` | 活茎燃烧完全度 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 157 | `pc-pft:DEF_PFT_CC_OTHER` | `DEF_PFT_CC_OTHER` | 其他组织燃烧完全度 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 158 | `pc-pft:DEF_PFT_CHIL` | `DEF_PFT_CHIL` | 叶倾角分布参数 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 159 | `pc-pft:DEF_PFT_CK` | `DEF_PFT_CK` | 脆弱性曲线形状参数 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 160 | `pc-pft:DEF_PFT_CROOT_STEM` | `DEF_PFT_CROOT_STEM` | 粗根与茎分配比 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 161 | `pc-pft:DEF_PFT_D50` | `DEF_PFT_D50` | 50%根系深度 | `` | cm | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 162 | `pc-pft:DEF_PFT_DEADWDCN` | `DEF_PFT_DEADWDCN` | 死木质部碳氮比 | `` | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 163 | `pc-pft:DEF_PFT_EFFCON` | `DEF_PFT_EFFCON` | 量子效率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 164 | `pc-pft:DEF_PFT_EXTKN` | `DEF_PFT_EXTKN` | 叶氮分配系数 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 165 | `pc-pft:DEF_PFT_FCUR2` | `DEF_PFT_FCUR2` | 当前光合产物直接生长比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 166 | `pc-pft:DEF_PFT_FD_PFT` | `DEF_PFT_FD_PFT` | 火灾持续时间 | `` | h | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 167 | `pc-pft:DEF_PFT_FFROOTCN` | `DEF_PFT_FFROOTCN` | 灌浆期细根碳氮比 | `` | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 168 | `pc-pft:DEF_PFT_FLEAFCN` | `DEF_PFT_FLEAFCN` | 灌浆期叶片碳氮比 | `` | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 169 | `pc-pft:DEF_PFT_FLEAFI` | `DEF_PFT_FLEAFI` | 初始叶片分配比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 170 | `pc-pft:DEF_PFT_FLIVEWD` | `DEF_PFT_FLIVEWD` | 活木质部比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 171 | `pc-pft:DEF_PFT_FM_DROOT` | `DEF_PFT_FM_DROOT` | 死粗根火致死亡比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 172 | `pc-pft:DEF_PFT_FM_LEAF` | `DEF_PFT_FM_LEAF` | 叶片火致死亡比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 173 | `pc-pft:DEF_PFT_FM_LROOT` | `DEF_PFT_FM_LROOT` | 活粗根火致死亡比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 174 | `pc-pft:DEF_PFT_FM_LSTEM` | `DEF_PFT_FM_LSTEM` | 活茎火致死亡比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 175 | `pc-pft:DEF_PFT_FM_OTHER` | `DEF_PFT_FM_OTHER` | 其他组织火致死亡比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 176 | `pc-pft:DEF_PFT_FM_ROOT` | `DEF_PFT_FM_ROOT` | 细根火致死亡比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 177 | `pc-pft:DEF_PFT_FROOTCN` | `DEF_PFT_FROOTCN` | 细根碳氮比 | `` | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 178 | `pc-pft:DEF_PFT_FROOT_LEAF` | `DEF_PFT_FROOT_LEAF` | 细根与叶片分配比 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 179 | `pc-pft:DEF_PFT_FR_FCEL` | `DEF_PFT_FR_FCEL` | 细根凋落物纤维素组分比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 180 | `pc-pft:DEF_PFT_FR_FLAB` | `DEF_PFT_FR_FLAB` | 细根凋落物易分解组分比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 181 | `pc-pft:DEF_PFT_FR_FLIG` | `DEF_PFT_FR_FLIG` | 细根凋落物木质素组分比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 182 | `pc-pft:DEF_PFT_FSR_PFT` | `DEF_PFT_FSR_PFT` | 火灾存活率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 183 | `pc-pft:DEF_PFT_FSTEMCN` | `DEF_PFT_FSTEMCN` | 灌浆期茎碳氮比 | `` | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 184 | `pc-pft:DEF_PFT_G0` | `DEF_PFT_G0` | Medlyn 截距 g0 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 185 | `pc-pft:DEF_PFT_G1` | `DEF_PFT_G1` | Medlyn 斜率 g1 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 186 | `pc-pft:DEF_PFT_GRADM` | `DEF_PFT_GRADM` | Ball–Berry 斜率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 187 | `pc-pft:DEF_PFT_GRAINCN` | `DEF_PFT_GRAINCN` | 籽粒碳氮比 | `` | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 188 | `pc-pft:DEF_PFT_GRNFILL` | `DEF_PFT_GRNFILL` | 灌浆热量指数阈值 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 189 | `pc-pft:DEF_PFT_GRPERC` | `DEF_PFT_GRPERC` | 生长呼吸比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 190 | `pc-pft:DEF_PFT_GRPNOW` | `DEF_PFT_GRPNOW` | 生长呼吸即时支付比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 191 | `pc-pft:DEF_PFT_HBOT0` | `DEF_PFT_HBOT0` | 冠层底部高度 | `` | m | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 192 | `pc-pft:DEF_PFT_HHTI` | `DEF_PFT_HHTI` | 高温抑制半响应温度 | `` | K | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 193 | `pc-pft:DEF_PFT_HLTI` | `DEF_PFT_HLTI` | 低温抑制半响应温度 | `` | K | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 194 | `pc-pft:DEF_PFT_HTOP0` | `DEF_PFT_HTOP0` | 冠层顶部高度 | `` | m | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 195 | `pc-pft:DEF_PFT_KMAX_ROOT` | `DEF_PFT_KMAX_ROOT` | 根最大导水率 | `` |  | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 196 | `pc-pft:DEF_PFT_KMAX_SHA` | `DEF_PFT_KMAX_SHA` | 阴叶最大导水率 | `` |  | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 197 | `pc-pft:DEF_PFT_KMAX_SUN` | `DEF_PFT_KMAX_SUN` | 阳叶最大导水率 | `` |  | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 198 | `pc-pft:DEF_PFT_KMAX_XYL` | `DEF_PFT_KMAX_XYL` | 木质部最大导水率 | `` |  | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 199 | `pc-pft:DEF_PFT_LAIMX` | `DEF_PFT_LAIMX` | 最大叶面积指数 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 200 | `pc-pft:DEF_PFT_LAMBDA` | `DEF_PFT_LAMBDA` | WUE 边际水分成本 | `` | mol mol-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 201 | `pc-pft:DEF_PFT_LEAFCN` | `DEF_PFT_LEAFCN` | 叶片碳氮比 | `` | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 202 | `pc-pft:DEF_PFT_LEAF_LONG` | `DEF_PFT_LEAF_LONG` | 叶片寿命 | `` | yr | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 203 | `pc-pft:DEF_PFT_LFEMERG` | `DEF_PFT_LFEMERG` | 出苗热量指数阈值 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 204 | `pc-pft:DEF_PFT_LFLITCN` | `DEF_PFT_LFLITCN` | 叶凋落物碳氮比 | `` | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 205 | `pc-pft:DEF_PFT_LF_FCEL` | `DEF_PFT_LF_FCEL` | 叶凋落物纤维素组分比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 206 | `pc-pft:DEF_PFT_LF_FLAB` | `DEF_PFT_LF_FLAB` | 叶凋落物易分解组分比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 207 | `pc-pft:DEF_PFT_LF_FLIG` | `DEF_PFT_LF_FLIG` | 叶凋落物木质素组分比例 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 208 | `pc-pft:DEF_PFT_LIVEWDCN` | `DEF_PFT_LIVEWDCN` | 活木质部碳氮比 | `` | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 209 | `pc-pft:DEF_PFT_MANURE` | `DEF_PFT_MANURE` | 最大有机肥氮施用量 | `` | kg N m-2 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 210 | `pc-pft:DEF_PFT_MXMAT` | `DEF_PFT_MXMAT` | 最大成熟天数 | `` | d | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 211 | `pc-pft:DEF_PFT_PSI50_ROOT` | `DEF_PFT_PSI50_ROOT` | 根50%失导水势 | `` | mmH2O | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 212 | `pc-pft:DEF_PFT_PSI50_SHA` | `DEF_PFT_PSI50_SHA` | 阴叶50%失导水势 | `` | mmH2O | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 213 | `pc-pft:DEF_PFT_PSI50_SUN` | `DEF_PFT_PSI50_SUN` | 阳叶50%失导水势 | `` | mmH2O | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 214 | `pc-pft:DEF_PFT_PSI50_XYL` | `DEF_PFT_PSI50_XYL` | 木质部50%失导水势 | `` | mmH2O | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 215 | `pc-pft:DEF_PFT_RHOL_NIR` | `DEF_PFT_RHOL_NIR` | 绿叶近红外反射率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 216 | `pc-pft:DEF_PFT_RHOL_VIS` | `DEF_PFT_RHOL_VIS` | 绿叶可见光反射率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 217 | `pc-pft:DEF_PFT_RHOS_NIR` | `DEF_PFT_RHOS_NIR` | 枯叶近红外反射率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 218 | `pc-pft:DEF_PFT_RHOS_VIS` | `DEF_PFT_RHOS_VIS` | 枯叶可见光反射率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 219 | `pc-pft:DEF_PFT_SHTI` | `DEF_PFT_SHTI` | 高温抑制斜率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 220 | `pc-pft:DEF_PFT_SLATOP` | `DEF_PFT_SLATOP` | 冠层顶部比叶面积 | `` | m2 gC-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 221 | `pc-pft:DEF_PFT_SLTI` | `DEF_PFT_SLTI` | 低温抑制斜率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 222 | `pc-pft:DEF_PFT_SQRTDI` | `DEF_PFT_SQRTDI` | 叶片特征尺寸倒平方根 | `` | m-0.5 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 223 | `pc-pft:DEF_PFT_STEM_LEAF` | `DEF_PFT_STEM_LEAF` | 茎与叶片分配比 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 224 | `pc-pft:DEF_PFT_TAUL_NIR` | `DEF_PFT_TAUL_NIR` | 绿叶近红外透射率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 225 | `pc-pft:DEF_PFT_TAUL_VIS` | `DEF_PFT_TAUL_VIS` | 绿叶可见光透射率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 226 | `pc-pft:DEF_PFT_TAUS_NIR` | `DEF_PFT_TAUS_NIR` | 枯叶近红外透射率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 227 | `pc-pft:DEF_PFT_TAUS_VIS` | `DEF_PFT_TAUS_VIS` | 枯叶可见光透射率 | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 228 | `pc-pft:DEF_PFT_TRDA` | `DEF_PFT_TRDA` | 气孔温度系数 A | `` | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 229 | `pc-pft:DEF_PFT_TRDM` | `DEF_PFT_TRDM` | 气孔温度系数 M | `` | K | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 230 | `pc-pft:DEF_PFT_TROP` | `DEF_PFT_TROP` | 最适温度 | `` | K | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 231 | `pc-pft:DEF_PFT_VMAX25` | `DEF_PFT_VMAX25` | 25°C最大羧化速率 | `` | umol m-2 s-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 232 | `pft:DEF_PFT_ALLCONSS` | `DEF_PFT_ALLCONSS` | 茎分配衰减指数 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 233 | `pft:DEF_PFT_AROOTF` | `DEF_PFT_AROOTF` | 最终根分配比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 234 | `pft:DEF_PFT_AROOTI` | `DEF_PFT_AROOTI` | 初始根分配比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 235 | `pft:DEF_PFT_ASTEMF` | `DEF_PFT_ASTEMF` | 成熟期最低茎分配比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 236 | `pft:DEF_PFT_BASET` | `DEF_PFT_BASET` | 积温基准温度 | `` | °C | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 237 | `pft:DEF_PFT_BETA` | `DEF_PFT_BETA` | 根系分布形状参数 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 238 | `pft:DEF_PFT_BFACT` | `DEF_PFT_BFACT` | 叶片分配曲线形状系数 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 239 | `pft:DEF_PFT_BINTER` | `DEF_PFT_BINTER` | Ball–Berry 截距 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 240 | `pft:DEF_PFT_C3C4` | `DEF_PFT_C3C4` | C3/C4 标志 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 241 | `pft:DEF_PFT_CC_DSTEM` | `DEF_PFT_CC_DSTEM` | 死茎燃烧完全度 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 242 | `pft:DEF_PFT_CC_LEAF` | `DEF_PFT_CC_LEAF` | 叶片燃烧完全度 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 243 | `pft:DEF_PFT_CC_LSTEM` | `DEF_PFT_CC_LSTEM` | 活茎燃烧完全度 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 244 | `pft:DEF_PFT_CC_OTHER` | `DEF_PFT_CC_OTHER` | 其他组织燃烧完全度 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 245 | `pft:DEF_PFT_CHIL` | `DEF_PFT_CHIL` | 叶倾角分布参数 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 246 | `pft:DEF_PFT_CK` | `DEF_PFT_CK` | 脆弱性曲线形状参数 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 247 | `pft:DEF_PFT_CROOT_STEM` | `DEF_PFT_CROOT_STEM` | 粗根与茎分配比 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 248 | `pft:DEF_PFT_D50` | `DEF_PFT_D50` | 50%根系深度 | `` | cm | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 249 | `pft:DEF_PFT_DEADWDCN` | `DEF_PFT_DEADWDCN` | 死木质部碳氮比 | `` | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 250 | `pft:DEF_PFT_EFFCON` | `DEF_PFT_EFFCON` | 量子效率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 251 | `pft:DEF_PFT_EXTKN` | `DEF_PFT_EXTKN` | 叶氮分配系数 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 252 | `pft:DEF_PFT_FCUR2` | `DEF_PFT_FCUR2` | 当前光合产物直接生长比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 253 | `pft:DEF_PFT_FD_PFT` | `DEF_PFT_FD_PFT` | 火灾持续时间 | `` | h | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 254 | `pft:DEF_PFT_FFROOTCN` | `DEF_PFT_FFROOTCN` | 灌浆期细根碳氮比 | `` | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 255 | `pft:DEF_PFT_FLEAFCN` | `DEF_PFT_FLEAFCN` | 灌浆期叶片碳氮比 | `` | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 256 | `pft:DEF_PFT_FLEAFI` | `DEF_PFT_FLEAFI` | 初始叶片分配比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 257 | `pft:DEF_PFT_FLIVEWD` | `DEF_PFT_FLIVEWD` | 活木质部比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 258 | `pft:DEF_PFT_FM_DROOT` | `DEF_PFT_FM_DROOT` | 死粗根火致死亡比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 259 | `pft:DEF_PFT_FM_LEAF` | `DEF_PFT_FM_LEAF` | 叶片火致死亡比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 260 | `pft:DEF_PFT_FM_LROOT` | `DEF_PFT_FM_LROOT` | 活粗根火致死亡比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 261 | `pft:DEF_PFT_FM_LSTEM` | `DEF_PFT_FM_LSTEM` | 活茎火致死亡比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 262 | `pft:DEF_PFT_FM_OTHER` | `DEF_PFT_FM_OTHER` | 其他组织火致死亡比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 263 | `pft:DEF_PFT_FM_ROOT` | `DEF_PFT_FM_ROOT` | 细根火致死亡比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 264 | `pft:DEF_PFT_FROOTCN` | `DEF_PFT_FROOTCN` | 细根碳氮比 | `` | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 265 | `pft:DEF_PFT_FROOT_LEAF` | `DEF_PFT_FROOT_LEAF` | 细根与叶片分配比 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 266 | `pft:DEF_PFT_FR_FCEL` | `DEF_PFT_FR_FCEL` | 细根凋落物纤维素组分比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 267 | `pft:DEF_PFT_FR_FLAB` | `DEF_PFT_FR_FLAB` | 细根凋落物易分解组分比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 268 | `pft:DEF_PFT_FR_FLIG` | `DEF_PFT_FR_FLIG` | 细根凋落物木质素组分比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 269 | `pft:DEF_PFT_FSR_PFT` | `DEF_PFT_FSR_PFT` | 火灾存活率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 270 | `pft:DEF_PFT_FSTEMCN` | `DEF_PFT_FSTEMCN` | 灌浆期茎碳氮比 | `` | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 271 | `pft:DEF_PFT_G0` | `DEF_PFT_G0` | Medlyn 截距 g0 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 272 | `pft:DEF_PFT_G1` | `DEF_PFT_G1` | Medlyn 斜率 g1 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 273 | `pft:DEF_PFT_GRADM` | `DEF_PFT_GRADM` | Ball–Berry 斜率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 274 | `pft:DEF_PFT_GRAINCN` | `DEF_PFT_GRAINCN` | 籽粒碳氮比 | `` | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 275 | `pft:DEF_PFT_GRNFILL` | `DEF_PFT_GRNFILL` | 灌浆热量指数阈值 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 276 | `pft:DEF_PFT_GRPERC` | `DEF_PFT_GRPERC` | 生长呼吸比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 277 | `pft:DEF_PFT_GRPNOW` | `DEF_PFT_GRPNOW` | 生长呼吸即时支付比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 278 | `pft:DEF_PFT_HBOT0` | `DEF_PFT_HBOT0` | 冠层底部高度 | `` | m | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 279 | `pft:DEF_PFT_HHTI` | `DEF_PFT_HHTI` | 高温抑制半响应温度 | `` | K | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 280 | `pft:DEF_PFT_HLTI` | `DEF_PFT_HLTI` | 低温抑制半响应温度 | `` | K | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 281 | `pft:DEF_PFT_HTOP0` | `DEF_PFT_HTOP0` | 冠层顶部高度 | `` | m | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 282 | `pft:DEF_PFT_KMAX_ROOT` | `DEF_PFT_KMAX_ROOT` | 根最大导水率 | `` |  | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 283 | `pft:DEF_PFT_KMAX_SHA` | `DEF_PFT_KMAX_SHA` | 阴叶最大导水率 | `` |  | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 284 | `pft:DEF_PFT_KMAX_SUN` | `DEF_PFT_KMAX_SUN` | 阳叶最大导水率 | `` |  | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 285 | `pft:DEF_PFT_KMAX_XYL` | `DEF_PFT_KMAX_XYL` | 木质部最大导水率 | `` |  | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 286 | `pft:DEF_PFT_LAIMX` | `DEF_PFT_LAIMX` | 最大叶面积指数 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 287 | `pft:DEF_PFT_LAMBDA` | `DEF_PFT_LAMBDA` | WUE 边际水分成本 | `` | mol mol-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 288 | `pft:DEF_PFT_LEAFCN` | `DEF_PFT_LEAFCN` | 叶片碳氮比 | `` | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 289 | `pft:DEF_PFT_LEAF_LONG` | `DEF_PFT_LEAF_LONG` | 叶片寿命 | `` | yr | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 290 | `pft:DEF_PFT_LFEMERG` | `DEF_PFT_LFEMERG` | 出苗热量指数阈值 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 291 | `pft:DEF_PFT_LFLITCN` | `DEF_PFT_LFLITCN` | 叶凋落物碳氮比 | `` | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 292 | `pft:DEF_PFT_LF_FCEL` | `DEF_PFT_LF_FCEL` | 叶凋落物纤维素组分比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 293 | `pft:DEF_PFT_LF_FLAB` | `DEF_PFT_LF_FLAB` | 叶凋落物易分解组分比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 294 | `pft:DEF_PFT_LF_FLIG` | `DEF_PFT_LF_FLIG` | 叶凋落物木质素组分比例 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 295 | `pft:DEF_PFT_LIVEWDCN` | `DEF_PFT_LIVEWDCN` | 活木质部碳氮比 | `` | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 296 | `pft:DEF_PFT_MANURE` | `DEF_PFT_MANURE` | 最大有机肥氮施用量 | `` | kg N m-2 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 297 | `pft:DEF_PFT_MXMAT` | `DEF_PFT_MXMAT` | 最大成熟天数 | `` | d | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 298 | `pft:DEF_PFT_PSI50_ROOT` | `DEF_PFT_PSI50_ROOT` | 根50%失导水势 | `` | mmH2O | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 299 | `pft:DEF_PFT_PSI50_SHA` | `DEF_PFT_PSI50_SHA` | 阴叶50%失导水势 | `` | mmH2O | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 300 | `pft:DEF_PFT_PSI50_SUN` | `DEF_PFT_PSI50_SUN` | 阳叶50%失导水势 | `` | mmH2O | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 301 | `pft:DEF_PFT_PSI50_XYL` | `DEF_PFT_PSI50_XYL` | 木质部50%失导水势 | `` | mmH2O | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 302 | `pft:DEF_PFT_RHOL_NIR` | `DEF_PFT_RHOL_NIR` | 绿叶近红外反射率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 303 | `pft:DEF_PFT_RHOL_VIS` | `DEF_PFT_RHOL_VIS` | 绿叶可见光反射率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 304 | `pft:DEF_PFT_RHOS_NIR` | `DEF_PFT_RHOS_NIR` | 枯叶近红外反射率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 305 | `pft:DEF_PFT_RHOS_VIS` | `DEF_PFT_RHOS_VIS` | 枯叶可见光反射率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 306 | `pft:DEF_PFT_SHTI` | `DEF_PFT_SHTI` | 高温抑制斜率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 307 | `pft:DEF_PFT_SLATOP` | `DEF_PFT_SLATOP` | 冠层顶部比叶面积 | `` | m2 gC-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 308 | `pft:DEF_PFT_SLTI` | `DEF_PFT_SLTI` | 低温抑制斜率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 309 | `pft:DEF_PFT_SQRTDI` | `DEF_PFT_SQRTDI` | 叶片特征尺寸倒平方根 | `` | m-0.5 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 310 | `pft:DEF_PFT_STEM_LEAF` | `DEF_PFT_STEM_LEAF` | 茎与叶片分配比 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 311 | `pft:DEF_PFT_TAUL_NIR` | `DEF_PFT_TAUL_NIR` | 绿叶近红外透射率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 312 | `pft:DEF_PFT_TAUL_VIS` | `DEF_PFT_TAUL_VIS` | 绿叶可见光透射率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 313 | `pft:DEF_PFT_TAUS_NIR` | `DEF_PFT_TAUS_NIR` | 枯叶近红外透射率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 314 | `pft:DEF_PFT_TAUS_VIS` | `DEF_PFT_TAUS_VIS` | 枯叶可见光透射率 | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 315 | `pft:DEF_PFT_TRDA` | `DEF_PFT_TRDA` | 气孔温度系数 A | `` | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 316 | `pft:DEF_PFT_TRDM` | `DEF_PFT_TRDM` | 气孔温度系数 M | `` | K | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 317 | `pft:DEF_PFT_TROP` | `DEF_PFT_TROP` | 最适温度 | `` | K | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
-| 318 | `pft:DEF_PFT_VMAX25` | `DEF_PFT_VMAX25` | 25°C最大羧化速率 | `` | umol m-2 s-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 145 | `pc-pft:DEF_PFT_ALLCONSS` | `DEF_PFT_ALLCONSS` | 茎分配衰减指数 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 146 | `pc-pft:DEF_PFT_AROOTF` | `DEF_PFT_AROOTF` | 最终根分配比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 147 | `pc-pft:DEF_PFT_AROOTI` | `DEF_PFT_AROOTI` | 初始根分配比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 148 | `pc-pft:DEF_PFT_ASTEMF` | `DEF_PFT_ASTEMF` | 成熟期最低茎分配比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 149 | `pc-pft:DEF_PFT_BASET` | `DEF_PFT_BASET` | 积温基准温度 |  | °C | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 150 | `pc-pft:DEF_PFT_BETA` | `DEF_PFT_BETA` | 根系分布形状参数 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 151 | `pc-pft:DEF_PFT_BFACT` | `DEF_PFT_BFACT` | 叶片分配曲线形状系数 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 152 | `pc-pft:DEF_PFT_BINTER` | `DEF_PFT_BINTER` | Ball–Berry 截距 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 153 | `pc-pft:DEF_PFT_C3C4` | `DEF_PFT_C3C4` | C3/C4 标志 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 154 | `pc-pft:DEF_PFT_CC_DSTEM` | `DEF_PFT_CC_DSTEM` | 死茎燃烧完全度 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 155 | `pc-pft:DEF_PFT_CC_LEAF` | `DEF_PFT_CC_LEAF` | 叶片燃烧完全度 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 156 | `pc-pft:DEF_PFT_CC_LSTEM` | `DEF_PFT_CC_LSTEM` | 活茎燃烧完全度 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 157 | `pc-pft:DEF_PFT_CC_OTHER` | `DEF_PFT_CC_OTHER` | 其他组织燃烧完全度 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 158 | `pc-pft:DEF_PFT_CHIL` | `DEF_PFT_CHIL` | 叶倾角分布参数 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 159 | `pc-pft:DEF_PFT_CK` | `DEF_PFT_CK` | 脆弱性曲线形状参数 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 160 | `pc-pft:DEF_PFT_CROOT_STEM` | `DEF_PFT_CROOT_STEM` | 粗根与茎分配比 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 161 | `pc-pft:DEF_PFT_D50` | `DEF_PFT_D50` | 50%根系深度 |  | cm | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 162 | `pc-pft:DEF_PFT_DEADWDCN` | `DEF_PFT_DEADWDCN` | 死木质部碳氮比 |  | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 163 | `pc-pft:DEF_PFT_EFFCON` | `DEF_PFT_EFFCON` | 量子效率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 164 | `pc-pft:DEF_PFT_EXTKN` | `DEF_PFT_EXTKN` | 叶氮分配系数 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 165 | `pc-pft:DEF_PFT_FCUR2` | `DEF_PFT_FCUR2` | 当前光合产物直接生长比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 166 | `pc-pft:DEF_PFT_FD_PFT` | `DEF_PFT_FD_PFT` | 火灾持续时间 |  | h | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 167 | `pc-pft:DEF_PFT_FFROOTCN` | `DEF_PFT_FFROOTCN` | 灌浆期细根碳氮比 |  | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 168 | `pc-pft:DEF_PFT_FLEAFCN` | `DEF_PFT_FLEAFCN` | 灌浆期叶片碳氮比 |  | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 169 | `pc-pft:DEF_PFT_FLEAFI` | `DEF_PFT_FLEAFI` | 初始叶片分配比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 170 | `pc-pft:DEF_PFT_FLIVEWD` | `DEF_PFT_FLIVEWD` | 活木质部比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 171 | `pc-pft:DEF_PFT_FM_DROOT` | `DEF_PFT_FM_DROOT` | 死粗根火致死亡比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 172 | `pc-pft:DEF_PFT_FM_LEAF` | `DEF_PFT_FM_LEAF` | 叶片火致死亡比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 173 | `pc-pft:DEF_PFT_FM_LROOT` | `DEF_PFT_FM_LROOT` | 活粗根火致死亡比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 174 | `pc-pft:DEF_PFT_FM_LSTEM` | `DEF_PFT_FM_LSTEM` | 活茎火致死亡比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 175 | `pc-pft:DEF_PFT_FM_OTHER` | `DEF_PFT_FM_OTHER` | 其他组织火致死亡比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 176 | `pc-pft:DEF_PFT_FM_ROOT` | `DEF_PFT_FM_ROOT` | 细根火致死亡比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 177 | `pc-pft:DEF_PFT_FROOTCN` | `DEF_PFT_FROOTCN` | 细根碳氮比 |  | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 178 | `pc-pft:DEF_PFT_FROOT_LEAF` | `DEF_PFT_FROOT_LEAF` | 细根与叶片分配比 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 179 | `pc-pft:DEF_PFT_FR_FCEL` | `DEF_PFT_FR_FCEL` | 细根凋落物纤维素组分比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 180 | `pc-pft:DEF_PFT_FR_FLAB` | `DEF_PFT_FR_FLAB` | 细根凋落物易分解组分比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 181 | `pc-pft:DEF_PFT_FR_FLIG` | `DEF_PFT_FR_FLIG` | 细根凋落物木质素组分比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 182 | `pc-pft:DEF_PFT_FSR_PFT` | `DEF_PFT_FSR_PFT` | 火灾存活率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 183 | `pc-pft:DEF_PFT_FSTEMCN` | `DEF_PFT_FSTEMCN` | 灌浆期茎碳氮比 |  | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 184 | `pc-pft:DEF_PFT_G0` | `DEF_PFT_G0` | Medlyn 截距 g0 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 185 | `pc-pft:DEF_PFT_G1` | `DEF_PFT_G1` | Medlyn 斜率 g1 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 186 | `pc-pft:DEF_PFT_GRADM` | `DEF_PFT_GRADM` | Ball–Berry 斜率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 187 | `pc-pft:DEF_PFT_GRAINCN` | `DEF_PFT_GRAINCN` | 籽粒碳氮比 |  | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 188 | `pc-pft:DEF_PFT_GRNFILL` | `DEF_PFT_GRNFILL` | 灌浆热量指数阈值 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 189 | `pc-pft:DEF_PFT_GRPERC` | `DEF_PFT_GRPERC` | 生长呼吸比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 190 | `pc-pft:DEF_PFT_GRPNOW` | `DEF_PFT_GRPNOW` | 生长呼吸即时支付比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 191 | `pc-pft:DEF_PFT_HBOT0` | `DEF_PFT_HBOT0` | 冠层底部高度 |  | m | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 192 | `pc-pft:DEF_PFT_HHTI` | `DEF_PFT_HHTI` | 高温抑制半响应温度 |  | K | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 193 | `pc-pft:DEF_PFT_HLTI` | `DEF_PFT_HLTI` | 低温抑制半响应温度 |  | K | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 194 | `pc-pft:DEF_PFT_HTOP0` | `DEF_PFT_HTOP0` | 冠层顶部高度 |  | m | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 195 | `pc-pft:DEF_PFT_KMAX_ROOT` | `DEF_PFT_KMAX_ROOT` | 根最大导水率 |  |  | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 196 | `pc-pft:DEF_PFT_KMAX_SHA` | `DEF_PFT_KMAX_SHA` | 阴叶最大导水率 |  |  | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 197 | `pc-pft:DEF_PFT_KMAX_SUN` | `DEF_PFT_KMAX_SUN` | 阳叶最大导水率 |  |  | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 198 | `pc-pft:DEF_PFT_KMAX_XYL` | `DEF_PFT_KMAX_XYL` | 木质部最大导水率 |  |  | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 199 | `pc-pft:DEF_PFT_LAIMX` | `DEF_PFT_LAIMX` | 最大叶面积指数 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 200 | `pc-pft:DEF_PFT_LAMBDA` | `DEF_PFT_LAMBDA` | WUE 边际水分成本 |  | mol mol-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 201 | `pc-pft:DEF_PFT_LEAFCN` | `DEF_PFT_LEAFCN` | 叶片碳氮比 |  | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 202 | `pc-pft:DEF_PFT_LEAF_LONG` | `DEF_PFT_LEAF_LONG` | 叶片寿命 |  | yr | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 203 | `pc-pft:DEF_PFT_LFEMERG` | `DEF_PFT_LFEMERG` | 出苗热量指数阈值 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 204 | `pc-pft:DEF_PFT_LFLITCN` | `DEF_PFT_LFLITCN` | 叶凋落物碳氮比 |  | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 205 | `pc-pft:DEF_PFT_LF_FCEL` | `DEF_PFT_LF_FCEL` | 叶凋落物纤维素组分比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 206 | `pc-pft:DEF_PFT_LF_FLAB` | `DEF_PFT_LF_FLAB` | 叶凋落物易分解组分比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 207 | `pc-pft:DEF_PFT_LF_FLIG` | `DEF_PFT_LF_FLIG` | 叶凋落物木质素组分比例 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 208 | `pc-pft:DEF_PFT_LIVEWDCN` | `DEF_PFT_LIVEWDCN` | 活木质部碳氮比 |  | gC gN-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 209 | `pc-pft:DEF_PFT_MANURE` | `DEF_PFT_MANURE` | 最大有机肥氮施用量 |  | kg N m-2 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 210 | `pc-pft:DEF_PFT_MXMAT` | `DEF_PFT_MXMAT` | 最大成熟天数 |  | d | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 211 | `pc-pft:DEF_PFT_PSI50_ROOT` | `DEF_PFT_PSI50_ROOT` | 根50%失导水势 |  | mmH2O | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 212 | `pc-pft:DEF_PFT_PSI50_SHA` | `DEF_PFT_PSI50_SHA` | 阴叶50%失导水势 |  | mmH2O | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 213 | `pc-pft:DEF_PFT_PSI50_SUN` | `DEF_PFT_PSI50_SUN` | 阳叶50%失导水势 |  | mmH2O | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 214 | `pc-pft:DEF_PFT_PSI50_XYL` | `DEF_PFT_PSI50_XYL` | 木质部50%失导水势 |  | mmH2O | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 215 | `pc-pft:DEF_PFT_RHOL_NIR` | `DEF_PFT_RHOL_NIR` | 绿叶近红外反射率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 216 | `pc-pft:DEF_PFT_RHOL_VIS` | `DEF_PFT_RHOL_VIS` | 绿叶可见光反射率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 217 | `pc-pft:DEF_PFT_RHOS_NIR` | `DEF_PFT_RHOS_NIR` | 枯叶近红外反射率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 218 | `pc-pft:DEF_PFT_RHOS_VIS` | `DEF_PFT_RHOS_VIS` | 枯叶可见光反射率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 219 | `pc-pft:DEF_PFT_SHTI` | `DEF_PFT_SHTI` | 高温抑制斜率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 220 | `pc-pft:DEF_PFT_SLATOP` | `DEF_PFT_SLATOP` | 冠层顶部比叶面积 |  | m2 gC-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 221 | `pc-pft:DEF_PFT_SLTI` | `DEF_PFT_SLTI` | 低温抑制斜率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 222 | `pc-pft:DEF_PFT_SQRTDI` | `DEF_PFT_SQRTDI` | 叶片特征尺寸倒平方根 |  | m-0.5 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 223 | `pc-pft:DEF_PFT_STEM_LEAF` | `DEF_PFT_STEM_LEAF` | 茎与叶片分配比 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 224 | `pc-pft:DEF_PFT_TAUL_NIR` | `DEF_PFT_TAUL_NIR` | 绿叶近红外透射率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 225 | `pc-pft:DEF_PFT_TAUL_VIS` | `DEF_PFT_TAUL_VIS` | 绿叶可见光透射率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 226 | `pc-pft:DEF_PFT_TAUS_NIR` | `DEF_PFT_TAUS_NIR` | 枯叶近红外透射率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 227 | `pc-pft:DEF_PFT_TAUS_VIS` | `DEF_PFT_TAUS_VIS` | 枯叶可见光透射率 |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 228 | `pc-pft:DEF_PFT_TRDA` | `DEF_PFT_TRDA` | 气孔温度系数 A |  | - | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 229 | `pc-pft:DEF_PFT_TRDM` | `DEF_PFT_TRDM` | 气孔温度系数 M |  | K | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 230 | `pc-pft:DEF_PFT_TROP` | `DEF_PFT_TROP` | 最适温度 |  | K | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 231 | `pc-pft:DEF_PFT_VMAX25` | `DEF_PFT_VMAX25` | 25°C最大羧化速率 |  | umol m-2 s-1 | pc-pft-component | editable-expert |  | MOD_Const_PFT.F90 current PC branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 232 | `pft:DEF_PFT_ALLCONSS` | `DEF_PFT_ALLCONSS` | 茎分配衰减指数 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 233 | `pft:DEF_PFT_AROOTF` | `DEF_PFT_AROOTF` | 最终根分配比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 234 | `pft:DEF_PFT_AROOTI` | `DEF_PFT_AROOTI` | 初始根分配比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 235 | `pft:DEF_PFT_ASTEMF` | `DEF_PFT_ASTEMF` | 成熟期最低茎分配比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 236 | `pft:DEF_PFT_BASET` | `DEF_PFT_BASET` | 积温基准温度 |  | °C | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 237 | `pft:DEF_PFT_BETA` | `DEF_PFT_BETA` | 根系分布形状参数 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 238 | `pft:DEF_PFT_BFACT` | `DEF_PFT_BFACT` | 叶片分配曲线形状系数 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 239 | `pft:DEF_PFT_BINTER` | `DEF_PFT_BINTER` | Ball–Berry 截距 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 240 | `pft:DEF_PFT_C3C4` | `DEF_PFT_C3C4` | C3/C4 标志 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 241 | `pft:DEF_PFT_CC_DSTEM` | `DEF_PFT_CC_DSTEM` | 死茎燃烧完全度 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 242 | `pft:DEF_PFT_CC_LEAF` | `DEF_PFT_CC_LEAF` | 叶片燃烧完全度 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 243 | `pft:DEF_PFT_CC_LSTEM` | `DEF_PFT_CC_LSTEM` | 活茎燃烧完全度 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 244 | `pft:DEF_PFT_CC_OTHER` | `DEF_PFT_CC_OTHER` | 其他组织燃烧完全度 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 245 | `pft:DEF_PFT_CHIL` | `DEF_PFT_CHIL` | 叶倾角分布参数 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 246 | `pft:DEF_PFT_CK` | `DEF_PFT_CK` | 脆弱性曲线形状参数 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 247 | `pft:DEF_PFT_CROOT_STEM` | `DEF_PFT_CROOT_STEM` | 粗根与茎分配比 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 248 | `pft:DEF_PFT_D50` | `DEF_PFT_D50` | 50%根系深度 |  | cm | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 249 | `pft:DEF_PFT_DEADWDCN` | `DEF_PFT_DEADWDCN` | 死木质部碳氮比 |  | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 250 | `pft:DEF_PFT_EFFCON` | `DEF_PFT_EFFCON` | 量子效率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 251 | `pft:DEF_PFT_EXTKN` | `DEF_PFT_EXTKN` | 叶氮分配系数 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 252 | `pft:DEF_PFT_FCUR2` | `DEF_PFT_FCUR2` | 当前光合产物直接生长比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 253 | `pft:DEF_PFT_FD_PFT` | `DEF_PFT_FD_PFT` | 火灾持续时间 |  | h | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 254 | `pft:DEF_PFT_FFROOTCN` | `DEF_PFT_FFROOTCN` | 灌浆期细根碳氮比 |  | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 255 | `pft:DEF_PFT_FLEAFCN` | `DEF_PFT_FLEAFCN` | 灌浆期叶片碳氮比 |  | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 256 | `pft:DEF_PFT_FLEAFI` | `DEF_PFT_FLEAFI` | 初始叶片分配比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 257 | `pft:DEF_PFT_FLIVEWD` | `DEF_PFT_FLIVEWD` | 活木质部比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 258 | `pft:DEF_PFT_FM_DROOT` | `DEF_PFT_FM_DROOT` | 死粗根火致死亡比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 259 | `pft:DEF_PFT_FM_LEAF` | `DEF_PFT_FM_LEAF` | 叶片火致死亡比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 260 | `pft:DEF_PFT_FM_LROOT` | `DEF_PFT_FM_LROOT` | 活粗根火致死亡比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 261 | `pft:DEF_PFT_FM_LSTEM` | `DEF_PFT_FM_LSTEM` | 活茎火致死亡比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 262 | `pft:DEF_PFT_FM_OTHER` | `DEF_PFT_FM_OTHER` | 其他组织火致死亡比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 263 | `pft:DEF_PFT_FM_ROOT` | `DEF_PFT_FM_ROOT` | 细根火致死亡比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 264 | `pft:DEF_PFT_FROOTCN` | `DEF_PFT_FROOTCN` | 细根碳氮比 |  | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 265 | `pft:DEF_PFT_FROOT_LEAF` | `DEF_PFT_FROOT_LEAF` | 细根与叶片分配比 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 266 | `pft:DEF_PFT_FR_FCEL` | `DEF_PFT_FR_FCEL` | 细根凋落物纤维素组分比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 267 | `pft:DEF_PFT_FR_FLAB` | `DEF_PFT_FR_FLAB` | 细根凋落物易分解组分比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 268 | `pft:DEF_PFT_FR_FLIG` | `DEF_PFT_FR_FLIG` | 细根凋落物木质素组分比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 269 | `pft:DEF_PFT_FSR_PFT` | `DEF_PFT_FSR_PFT` | 火灾存活率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 270 | `pft:DEF_PFT_FSTEMCN` | `DEF_PFT_FSTEMCN` | 灌浆期茎碳氮比 |  | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 271 | `pft:DEF_PFT_G0` | `DEF_PFT_G0` | Medlyn 截距 g0 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 272 | `pft:DEF_PFT_G1` | `DEF_PFT_G1` | Medlyn 斜率 g1 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 273 | `pft:DEF_PFT_GRADM` | `DEF_PFT_GRADM` | Ball–Berry 斜率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 274 | `pft:DEF_PFT_GRAINCN` | `DEF_PFT_GRAINCN` | 籽粒碳氮比 |  | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 275 | `pft:DEF_PFT_GRNFILL` | `DEF_PFT_GRNFILL` | 灌浆热量指数阈值 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 276 | `pft:DEF_PFT_GRPERC` | `DEF_PFT_GRPERC` | 生长呼吸比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 277 | `pft:DEF_PFT_GRPNOW` | `DEF_PFT_GRPNOW` | 生长呼吸即时支付比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 278 | `pft:DEF_PFT_HBOT0` | `DEF_PFT_HBOT0` | 冠层底部高度 |  | m | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 279 | `pft:DEF_PFT_HHTI` | `DEF_PFT_HHTI` | 高温抑制半响应温度 |  | K | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 280 | `pft:DEF_PFT_HLTI` | `DEF_PFT_HLTI` | 低温抑制半响应温度 |  | K | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 281 | `pft:DEF_PFT_HTOP0` | `DEF_PFT_HTOP0` | 冠层顶部高度 |  | m | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 282 | `pft:DEF_PFT_KMAX_ROOT` | `DEF_PFT_KMAX_ROOT` | 根最大导水率 |  |  | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 283 | `pft:DEF_PFT_KMAX_SHA` | `DEF_PFT_KMAX_SHA` | 阴叶最大导水率 |  |  | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 284 | `pft:DEF_PFT_KMAX_SUN` | `DEF_PFT_KMAX_SUN` | 阳叶最大导水率 |  |  | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 285 | `pft:DEF_PFT_KMAX_XYL` | `DEF_PFT_KMAX_XYL` | 木质部最大导水率 |  |  | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 286 | `pft:DEF_PFT_LAIMX` | `DEF_PFT_LAIMX` | 最大叶面积指数 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 287 | `pft:DEF_PFT_LAMBDA` | `DEF_PFT_LAMBDA` | WUE 边际水分成本 |  | mol mol-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 288 | `pft:DEF_PFT_LEAFCN` | `DEF_PFT_LEAFCN` | 叶片碳氮比 |  | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 289 | `pft:DEF_PFT_LEAF_LONG` | `DEF_PFT_LEAF_LONG` | 叶片寿命 |  | yr | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 290 | `pft:DEF_PFT_LFEMERG` | `DEF_PFT_LFEMERG` | 出苗热量指数阈值 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 291 | `pft:DEF_PFT_LFLITCN` | `DEF_PFT_LFLITCN` | 叶凋落物碳氮比 |  | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 292 | `pft:DEF_PFT_LF_FCEL` | `DEF_PFT_LF_FCEL` | 叶凋落物纤维素组分比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 293 | `pft:DEF_PFT_LF_FLAB` | `DEF_PFT_LF_FLAB` | 叶凋落物易分解组分比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 294 | `pft:DEF_PFT_LF_FLIG` | `DEF_PFT_LF_FLIG` | 叶凋落物木质素组分比例 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 295 | `pft:DEF_PFT_LIVEWDCN` | `DEF_PFT_LIVEWDCN` | 活木质部碳氮比 |  | gC gN-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 296 | `pft:DEF_PFT_MANURE` | `DEF_PFT_MANURE` | 最大有机肥氮施用量 |  | kg N m-2 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 297 | `pft:DEF_PFT_MXMAT` | `DEF_PFT_MXMAT` | 最大成熟天数 |  | d | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 298 | `pft:DEF_PFT_PSI50_ROOT` | `DEF_PFT_PSI50_ROOT` | 根50%失导水势 |  | mmH2O | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 299 | `pft:DEF_PFT_PSI50_SHA` | `DEF_PFT_PSI50_SHA` | 阴叶50%失导水势 |  | mmH2O | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 300 | `pft:DEF_PFT_PSI50_SUN` | `DEF_PFT_PSI50_SUN` | 阳叶50%失导水势 |  | mmH2O | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 301 | `pft:DEF_PFT_PSI50_XYL` | `DEF_PFT_PSI50_XYL` | 木质部50%失导水势 |  | mmH2O | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 302 | `pft:DEF_PFT_RHOL_NIR` | `DEF_PFT_RHOL_NIR` | 绿叶近红外反射率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 303 | `pft:DEF_PFT_RHOL_VIS` | `DEF_PFT_RHOL_VIS` | 绿叶可见光反射率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 304 | `pft:DEF_PFT_RHOS_NIR` | `DEF_PFT_RHOS_NIR` | 枯叶近红外反射率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 305 | `pft:DEF_PFT_RHOS_VIS` | `DEF_PFT_RHOS_VIS` | 枯叶可见光反射率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 306 | `pft:DEF_PFT_SHTI` | `DEF_PFT_SHTI` | 高温抑制斜率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 307 | `pft:DEF_PFT_SLATOP` | `DEF_PFT_SLATOP` | 冠层顶部比叶面积 |  | m2 gC-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 308 | `pft:DEF_PFT_SLTI` | `DEF_PFT_SLTI` | 低温抑制斜率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 309 | `pft:DEF_PFT_SQRTDI` | `DEF_PFT_SQRTDI` | 叶片特征尺寸倒平方根 |  | m-0.5 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 310 | `pft:DEF_PFT_STEM_LEAF` | `DEF_PFT_STEM_LEAF` | 茎与叶片分配比 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 311 | `pft:DEF_PFT_TAUL_NIR` | `DEF_PFT_TAUL_NIR` | 绿叶近红外透射率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 312 | `pft:DEF_PFT_TAUL_VIS` | `DEF_PFT_TAUL_VIS` | 绿叶可见光透射率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 313 | `pft:DEF_PFT_TAUS_NIR` | `DEF_PFT_TAUS_NIR` | 枯叶近红外透射率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 314 | `pft:DEF_PFT_TAUS_VIS` | `DEF_PFT_TAUS_VIS` | 枯叶可见光透射率 |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 315 | `pft:DEF_PFT_TRDA` | `DEF_PFT_TRDA` | 气孔温度系数 A |  | - | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 316 | `pft:DEF_PFT_TRDM` | `DEF_PFT_TRDM` | 气孔温度系数 M |  | K | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 317 | `pft:DEF_PFT_TROP` | `DEF_PFT_TROP` | 最适温度 |  | K | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
+| 318 | `pft:DEF_PFT_VMAX25` | `DEF_PFT_VMAX25` | 25°C最大羧化速率 |  | umol m-2 s-1 | pft-type | editable-expert |  | MOD_Const_PFT.F90 current PFT branch | MOD_Const_PFT.F90 + include/pft_override_fields.inc |
 
 ## 站点（15 项）
 

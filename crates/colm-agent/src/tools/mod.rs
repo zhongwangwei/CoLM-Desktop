@@ -105,7 +105,7 @@ pub struct ToolContext {
     pub cancel: Option<Arc<AtomicBool>>,
     /// 联网（搜索与读网页）；设置里关掉联网时为空，联网工具也不注册。
     pub web: Option<web::WebAccess>,
-    /// 引导模式的界面桥；GUI 没声明能被驱动时为空，`ui_*` 工具也不注册。
+    /// 前端桥；终端远程模式只提供服务器操作，没有可供查询的窗口。
     pub ui: Option<ui::UiHandle>,
     /// 开发工作区的根目录；空表示用 `colm-cli` 的默认（`COLM_WORKSPACES` 或 `~/CoLM-Workspaces`）。
     pub workspace_root: Option<PathBuf>,
@@ -237,7 +237,7 @@ impl ToolContext {
     /// UI actions may change selection within this turn; only the trusted bridge can refresh it.
     pub(crate) fn selected_context(&self) -> Result<Self> {
         let mut context = self.clone();
-        let Some(window) = &self.ui else {
+        let Some(window) = self.ui.as_ref().filter(|window| window.0.has_window()) else {
             return Ok(context);
         };
         let state = window.0.request("state", json!({}))?;
@@ -434,18 +434,15 @@ impl ToolContext {
         let mut child = command
             .spawn()
             .with_context(|| format!("cannot start {}", self.cli.display()))?;
-        let mut stdout = child.stdout.take().context("no stdout")?;
-        let mut stderr = child.stderr.take().context("no stderr")?;
-        let out = std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stdout.read_to_string(&mut text);
-            text
-        });
-        let err = std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stderr.read_to_string(&mut text);
-            text
-        });
+        fn read_output(mut stream: impl Read) -> std::io::Result<String> {
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes)?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        }
+        let stdout = child.stdout.take().context("no stdout")?;
+        let stderr = child.stderr.take().context("no stderr")?;
+        let out = std::thread::spawn(move || read_output(stdout));
+        let err = std::thread::spawn(move || read_output(stderr));
         let status = loop {
             if self
                 .cancel
@@ -466,8 +463,10 @@ impl ToolContext {
         };
         Ok((
             status.success(),
-            out.join().unwrap_or_default(),
-            err.join().unwrap_or_default(),
+            out.join()
+                .map_err(|_| anyhow::anyhow!("stdout reader panicked"))??,
+            err.join()
+                .map_err(|_| anyhow::anyhow!("stderr reader panicked"))??,
         ))
     }
 
@@ -483,7 +482,8 @@ impl ToolContext {
     }
 }
 
-/// 结束子进程（Unix 下连同整个进程组）。
+/// 结束尚未回收的子进程（Unix 下连同整个进程组）。
+/// 调用方须持有 PID，直到最后一个信号发完才 wait；否则 PID 可能已经被复用。
 pub(crate) fn terminate(child: &mut std::process::Child) {
     #[cfg(unix)]
     {

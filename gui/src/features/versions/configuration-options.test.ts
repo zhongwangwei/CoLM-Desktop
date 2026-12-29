@@ -617,6 +617,26 @@ test('fractionation visibility requires current explicit activation without gues
 });
 
 test('path placeholders accept actual filenames while scientific enums remain closed', () => {
+  const overlay = empty();
+  overlay.process_files = [{ relative_path: 'data.nml', sha256: 'a' }];
+  const d = descriptor(
+    'process:path',
+    'DEF_UnitCatchment_file',
+    'process-parameter-file',
+    'character',
+  );
+  d.validation.allowed_values = ['', 'NONE', 'NULL'];
+  const saved = setScopedOption(overlay, d, '/data/input.nc', 0, 'data.nml');
+  assert.equal(saved.parameters[0].value, "'/data/input.nc'");
+  assert.throws(() =>
+    setScopedOption(
+      overlay,
+      { ...d, raw_key: 'DEF_PROCESS_MODE' },
+      '/data/input.nc',
+      0,
+      'data.nml',
+    ),
+  );
   for (const name of [
     'DEF_UnitCatchment_file',
     'DEF_file_cn_init',

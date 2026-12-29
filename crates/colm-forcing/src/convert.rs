@@ -239,24 +239,10 @@ fn convert_into(
         .variable("time")
         .context("station forcing needs a time(time) coordinate")?;
     validate_point_series(&time)?;
+    crate::gapfill::validate_cf_calendar(&time)?;
     let vector_wind = plan.slots.iter().any(|slot| slot.index == 5);
+    let scalar_wind = !vector_wind && plan.slots.iter().any(|slot| slot.index == 6);
     for slot in &plan.slots {
-        if slot.index == 6 {
-            if !vector_wind && fin.variable("Wind_E").is_some() {
-                bail!("scalar wind would be paired with an unselected Wind_E; map both wind components or remove Wind_E");
-            }
-            if vector_wind
-                && matches!(
-                    slot.source_name.to_ascii_lowercase().as_str(),
-                    "wind" | "ws" | "ws_f" | "ws_f_mds" | "wind_speed"
-                )
-            {
-                bail!(
-                    "{} is scalar wind speed; do not pair it with an eastward component",
-                    slot.source_name
-                );
-            }
-        }
         for name in std::iter::once(&slot.source_name).chain(&slot.also_add) {
             let variable = fin
                 .variable(name)
@@ -305,7 +291,6 @@ fn convert_into(
             .add_variable::<f64>("time", &["time"])
             .with_context(|| "cannot add variable time".to_string())?;
         if staging {
-            crate::gapfill::validate_cf_calendar(&time)?;
             let units = string_attribute(&time, "units")?.context("time has no units")?;
             crate::met::unix_seconds(&units, &mut vals)?;
             out.put_attribute("units", "seconds since 1970-01-01 00:00:00")?;
@@ -518,7 +503,8 @@ fn convert_into(
 
         // QC belongs to the selected series, even when another alias already uses the target name.
         let target_qc = format!("{canonical}_gapfill_qc");
-        if canonical != sp.source_name && fin.variable(&target_qc).is_some() {
+        let replacing_wind = scalar_wind && sp.index == 6;
+        if !replacing_wind && canonical != sp.source_name && fin.variable(&target_qc).is_some() {
             bail!("cannot attach unrelated {target_qc} to {}; remove the conflicting QC or select {canonical}", sp.source_name);
         }
         if let Some(mut codes) = quality {
@@ -537,7 +523,8 @@ fn convert_into(
         // A phase's method and sample count cannot describe a sum of phases.
         for suffix in TRACE_SUFFIXES {
             let target = format!("{canonical}{suffix}");
-            if (canonical != sp.source_name || !sp.also_add.is_empty())
+            if !replacing_wind
+                && (canonical != sp.source_name || !sp.also_add.is_empty())
                 && fin.variable(&target).is_some()
             {
                 bail!("cannot attach unrelated {target} to {}", sp.source_name);
@@ -574,12 +561,16 @@ fn convert_into(
     // **单源槽位的源变量不搬** —— 它已经以规范名落地了（`TA_F` → `Tair`），
     // 再留一份原名只会让人分不清哪个是准的。合成的那些不在此列：它们的
     // 源变量带的是槽位表达不了的信息。
-    let consumed: Vec<&str> = plan
+    let mut consumed: Vec<&str> = plan
         .slots
         .iter()
         .filter(|sp| sp.also_add.is_empty())
         .map(|sp| sp.source_name.as_str())
         .collect();
+    if scalar_wind {
+        // Wind_N now holds speed. Copying the old vector or its QC would change its meaning.
+        consumed.extend(["Wind_E", "Wind_N"]);
+    }
     let names: Vec<String> = fin.variables().map(|v| v.name()).collect();
     for name in names {
         if name == "time" || fout.variable(&name).is_some() || consumed.contains(&name.as_str()) {
@@ -793,7 +784,9 @@ fn validate_plan_additions(plan: &Plan) -> Result<()> {
     for slot in &plan.slots {
         validate_slot_additions(slot.index, &slot.source_name, &slot.also_add)?;
     }
-    Ok(())
+    crate::tabular::validate_wind_slots(
+        plan.slots.iter().map(|s| (s.index, s.source_name.as_str())),
+    )
 }
 
 fn validate_slot_additions(index: usize, source_name: &str, also_add: &[String]) -> Result<()> {

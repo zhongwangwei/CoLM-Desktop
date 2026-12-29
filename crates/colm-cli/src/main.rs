@@ -135,8 +135,8 @@ usage:
                    # 建一份站点文件：经纬度必给，其余从 rawdata 抽或用
                    # 标称假设。--landtype 不给就不写，让 CoLM 回落
   colm-cli site-pfts <site.nc> [--crop 1] [--landtype N]
-  colm-cli case-land-classes <case-dir>     # land classes present in a gridded case's landdata (JSON)
                    # 输出 PFT/PC 站点的非零 PFT 类型与归一化比例
+  colm-cli case-land-classes <case-dir>     # land classes present in a gridded case's landdata (JSON)
   colm-cli new     --site <site.nc> --out <dir> [--name N] [--start Y-M-D] [--end Y-M-D]
                    [--met <Met.nc>]   # 前处理转出来的强迫场；不给就按命名约定
                                       # 在 ../Forcing/ 下找，那两套约定只覆盖
@@ -245,11 +245,11 @@ usage:
                    # 独占创建一个文件夹，不覆盖已有路径、不创建父目录
   colm-cli remote-history-cleanup --host <服务器> --root <工作目录> --job <作业> --operation <运行> --expected-path <目录> [--whole-case 1] [--delete 1]
   colm-cli remote-history-cleanup --host <服务器> --root <工作目录> --project 1 --expected-path <项目目录> [--delete 1]
+                   # 默认预检；只清理身份已核实且已完成的独占服务器运行目录
   colm-cli remote-read <运行目录> --command history-catalog|series|energy-summary [--vars …] [--from …] [--to …] [--max-points N]
   colm-cli remote-engine-progress --host <服务器> --root <工作目录>
   colm-cli remote-load --host <服务器>
                    # 只读：登录节点负载与内存、各分区占用、排队与自己的作业
-                   # 默认预检；只清理身份已核实且已完成的独占服务器运行目录
   colm-cli remote-confirm-stopped <case-dir> --job ID --confirmed-stopped 1
                    # 人工核实本站点进程已全部停止后，关闭载体已丢失且有唯一回执的打包站点；保留审计并允许重试
   colm-cli study-preflight <case-root> --spec study.json
@@ -276,12 +276,12 @@ usage:
   colm-cli study-apply <study-dir> --member <id|best> --out <dir> [--name N]
                    # 将指定成员参数写入新的独立算例
   colm-cli study-result <study-dir> --path <result.json>
+                   # 读取并校验单个成员结果
   colm-cli study-verified-side <study-dir>
                    # 只读返回单侧研究的版本、成绩与已核对的完整输入证据（schema 1 JSON）
   colm-cli study-verify-comparison <study-dir> [--member <id>[,<id>...]]
                    # 只读核验本地研究证据，供远程比较检查使用（schema 1 JSON）；
                    # --member 让指定成员也按 best/baseline 的标准核验原始输出
-                   # 读取并校验单个成员结果
   colm-cli all     --site <site.nc> --out <dir> --kernel <dir> [--obs <Flux.nc>] [--name N]
                    [--start Y-M-D] [--end Y-M-D] [--spinup N]
                    [--preprocessors rust|fortran] [--engine rust|fortran]
@@ -335,8 +335,8 @@ usage:
                            [--adaptive 1] [--rain-reference nearby_Met.nc]
                            [--short-gap N] [--utc-offset HOURS] [--lat LAT --lon LON]
                            [--era5 FILE_OR_DIR] [--min-overlap N] [--external-slot N ...] [--json 1]
-  colm-cli station-gap-preview <met.nc> --variable NAME [--focus ZERO_BASED_STEP] --json 1
                            # 写一份带逐时 QC 的修复中间文件，原文件不动
+  colm-cli station-gap-preview <met.nc> --variable NAME [--focus ZERO_BASED_STEP] --json 1
   colm-cli era5land-download <dst-dir> --lat LAT --lon LON --start YYYY-MM-DD --end YYYY-MM-DD
                            # 用本机 Python cdsapi 和 ~/.cdsapirc 下载对应 0.1° 格点
 ";
@@ -6302,29 +6302,7 @@ fn metric_pair_gaps(
     missing_ranges_in_window(&time, &values)
 }
 
-fn validate_pair_vars(pair_vars: &[String]) -> Result<()> {
-    let unknown = pair_vars
-        .iter()
-        .filter(|wanted| {
-            !colm_hist::obs::EVALUATION_VARIABLES
-                .iter()
-                .any(|variable| variable.observation.eq_ignore_ascii_case(wanted))
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    if !unknown.is_empty() {
-        let known = colm_hist::obs::EVALUATION_VARIABLES
-            .iter()
-            .map(|variable| variable.observation)
-            .collect::<Vec<_>>()
-            .join(", ");
-        bail!(
-            "unknown --pairs-var value(s): {}; choose from {known}",
-            unknown.join(", ")
-        );
-    }
-    Ok(())
-}
+use colm_hist::obs::validate_pair_vars;
 
 /// 观测在闭窗口 `[from, to]` 里能用（实测、非缺测）的时刻，Unix 秒。
 pub(crate) fn observation_usable_times(
@@ -8142,31 +8120,13 @@ fn cmd_forcing_probe(file: &Path, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// 强迫场转换：必需槽位自动补齐；只要用户给过
-/// `--slot`，未选择的可选槽位就保持未使用。带缺测的变量拦在入口，再转换。
-/// **`--slot`/`--height` 的解析
-/// 调 `colm_forcing::parse_slot_spec`/`parse_heights`**——那份解析曾经在
-/// 独立的 `forcing-convert` 二进制里另有一份，抄第二遍意味着两处要同步改
-/// （`convert.rs` 的 `copy_attributes` 就是同一段代码抄三遍、错也有三份
-/// 的前车之鉴）。
-fn cmd_forcing_convert(
-    src: &Path,
-    dst: &Path,
-    opts: &Opts,
-    staging: bool,
-    humidity_fallback: Option<(&str, &str)>,
-) -> Result<()> {
+/// Conversion and repair must agree on vector wind and split precipitation.
+fn forcing_slots(src: &Path, opts: &Opts) -> Result<Vec<colm_forcing::convert::SlotPlan>> {
     let mut given: Vec<colm_forcing::convert::SlotPlan> = opts
         .get_all("--slot")
         .iter()
         .map(|s| colm_forcing::parse_slot_spec(s))
         .collect::<Result<_>>()?;
-    let heights = opts
-        .get("--height")
-        .as_deref()
-        .map(colm_forcing::parse_heights)
-        .transpose()?;
-
     let summary = colm_forcing::summarize(src)?;
     let overrides: Vec<(usize, String)> = given
         .iter()
@@ -8183,12 +8143,8 @@ fn cmd_forcing_convert(
     }
 
     let f = netcdf::open(src).with_context(|| format!("cannot open {}", src.display()))?;
-    let has_explicit_slots = !given.is_empty();
     for (i, slot) in colm_forcing::SLOTS.iter().enumerate() {
         if given.iter().any(|s| s.index == slot.index) {
-            continue;
-        }
-        if slot.optional && has_explicit_slots {
             continue;
         }
         let Some(name) = resolved.vname[i] else {
@@ -8198,13 +8154,35 @@ fn cmd_forcing_convert(
             index: slot.index,
             source_name: name.to_string(),
             source_units: variable_units(&f, name).unwrap_or_default(),
-            also_add: Vec::new(),
+            also_add: if slot.index == 4 && name == "Rainf" && f.variable("Snowf").is_some() {
+                vec!["Snowf".into()]
+            } else {
+                Vec::new()
+            },
         });
     }
+
+    Ok(given)
+}
+
+fn cmd_forcing_convert(
+    src: &Path,
+    dst: &Path,
+    opts: &Opts,
+    staging: bool,
+    humidity_fallback: Option<(&str, &str)>,
+) -> Result<()> {
+    let given = forcing_slots(src, opts)?;
+    let heights = opts
+        .get("--height")
+        .as_deref()
+        .map(colm_forcing::parse_heights)
+        .transpose()?;
 
     // 缺测拦在入口，不在转换里悄悄处理——道理与独立 bin 一致：fill value
     // 换算完还是个数，模型不会因此报错，只会跑出一份看着正常的错误结果。
     if !staging {
+        let f = netcdf::open(src).with_context(|| format!("cannot open {}", src.display()))?;
         for sp in &given {
             for name in std::iter::once(&sp.source_name).chain(sp.also_add.iter()) {
                 let Some(v) = f.variable(name) else { continue };
@@ -8242,42 +8220,7 @@ fn cmd_forcing_convert(
 }
 
 fn forcing_repair_plan(src: &Path, opts: &Opts) -> Result<colm_forcing::RepairPlan> {
-    let mut given = opts
-        .get_all("--slot")
-        .iter()
-        .map(|spec| colm_forcing::parse_slot_spec(spec))
-        .collect::<Result<Vec<_>>>()?;
-    let summary = colm_forcing::summarize(src)?;
-    let overrides = given
-        .iter()
-        .map(|slot| (slot.index, slot.source_name.clone()))
-        .collect::<Vec<_>>();
-    let (resolved, missing) = colm_forcing::resolve_with(&summary.variables, &overrides);
-    if !missing.is_empty() {
-        for problem in &missing {
-            eprintln!("  {problem}");
-        }
-        bail!("{} forcing slot(s) unresolved", missing.len());
-    }
-    let file = netcdf::open(src).with_context(|| format!("cannot open {}", src.display()))?;
-    let has_explicit_slots = !given.is_empty();
-    for (position, slot) in colm_forcing::SLOTS.iter().enumerate() {
-        if given.iter().any(|given| given.index == slot.index) {
-            continue;
-        }
-        if slot.optional && has_explicit_slots {
-            continue;
-        }
-        let Some(name) = resolved.vname[position] else {
-            continue;
-        };
-        given.push(colm_forcing::convert::SlotPlan {
-            index: slot.index,
-            source_name: name.to_string(),
-            source_units: variable_units(&file, name).unwrap_or_default(),
-            also_add: Vec::new(),
-        });
-    }
+    let given = forcing_slots(src, opts)?;
     let parse_optional = |name: &str| -> Result<Option<f64>> {
         opts.get(name)
             .map(|value| {

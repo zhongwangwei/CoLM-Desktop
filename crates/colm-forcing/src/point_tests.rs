@@ -254,6 +254,8 @@ fn boundary_layer_file(dir: &Path, times: &[f64], heights: &[f64]) -> PathBuf {
     file.add_dimension("y", 1).unwrap();
     file.add_dimension("x", 1).unwrap();
     let mut time = file.add_variable::<f64>("time", &["time"]).unwrap();
+    time.put_attribute("units", "seconds since 2008-01-01 00:00:00")
+        .unwrap();
     time.put_values(times, netcdf::Extents::All).unwrap();
     put(&mut file, "blh", "m", heights);
     path
@@ -311,9 +313,6 @@ fn boundary_layer_height_comes_from_its_own_file() {
     assert!(format!("{error:#}").contains("time axis"), "{error:#}");
 }
 
-/// Urban-PLUMBER 把降水拆成 `Rainf` 与 `Snowf`。上游城市单点把两者相加进降水槽位
-/// （`MOD_Forcing.F90` 的 POINT 分支），非城市运行只读 `Rainf`。漏掉这一条时 AU-Preston
-/// 完整窗口在 1994-06-27 的一次微量降雪处与 Fortran 分叉（第 692 轮）。
 fn urban_point_file(dir: &Path, snowfall: bool) -> PathBuf {
     let path = dir.join("point.nc");
     let mut file = netcdf::create(&path).unwrap();
@@ -345,23 +344,107 @@ fn urban_point_file(dir: &Path, snowfall: bool) -> PathBuf {
 }
 
 #[test]
-fn urban_point_runs_add_snowfall_to_rainfall_like_upstream() {
+fn point_combines_split_precipitation_only_when_needed() {
     let path = urban_point_file(&temp_dir("urban-snow"), true);
-    let rain_only = load_point_forcing_with_options(&path, None, false).unwrap();
-    let urban = load_point_forcing_with_options(&path, None, true).unwrap();
-    assert_eq!(rain_only.frame(0).unwrap().precipitation_kg_m2_s, 0.0);
-    assert_eq!(
-        urban.frame(0).unwrap().precipitation_kg_m2_s,
-        0.0 + 3.286784533429454e-08
-    );
-    assert_eq!(
-        urban.frame(1).unwrap().precipitation_kg_m2_s,
-        1.0e-5 + 2.0e-6
-    );
-
-    // 城市运行但文件没有 `Snowf`：上游读失败停机，这里同样报错，不悄悄只用 `Rainf`。
     let missing = urban_point_file(&temp_dir("urban-snow-missing"), false);
-    assert!(load_point_forcing_with_options(&missing, None, false).is_ok());
-    let error = load_point_forcing_with_options(&missing, None, true).unwrap_err();
-    assert!(format!("{error:#}").contains("adds Snowf to Rainf"));
+    for urban in [false, true] {
+        let series = load_point_forcing_with_options(&path, None, urban).unwrap();
+        assert_eq!(
+            series.frame(0).unwrap().precipitation_kg_m2_s,
+            3.286784533429454e-08
+        );
+        assert_eq!(
+            series.frame(1).unwrap().precipitation_kg_m2_s,
+            1.0e-5 + 2.0e-6
+        );
+        let rain = load_point_forcing_with_options(&missing, None, urban).unwrap();
+        assert_eq!(rain.frame(1).unwrap().precipitation_kg_m2_s, 1.0e-5);
+    }
+    {
+        let mut file = netcdf::append(&path).unwrap();
+        put(&mut file, "Precip", "kg/m2/s", &[1.0e-5, 2.0e-5]);
+    }
+    assert_eq!(
+        load_point_forcing(&path)
+            .unwrap()
+            .frame(0)
+            .unwrap()
+            .precipitation_kg_m2_s,
+        1.0e-5
+    );
+}
+
+#[test]
+fn point_decodes_packed_values_after_masking_and_before_unit_conversion() {
+    let path = point_file(&temp_dir("packed"), false);
+    {
+        let mut file = netcdf::append(&path).unwrap();
+        let mut temp = file.variable_mut("Tair").unwrap();
+        temp.put_attribute("scale_factor", 0.1_f64).unwrap();
+        temp.put_attribute("add_offset", 16.85_f64).unwrap();
+        temp.put_attribute("missing_value", 16.85_f64).unwrap();
+        let mut time = file.variable_mut("time").unwrap();
+        time.put_attribute("scale_factor", 2_f32).unwrap();
+        let mut height = file.variable_mut("reference_height_v").unwrap();
+        height.put_attribute("add_offset", 1_i16).unwrap();
+        let mut blh = file.add_variable::<i16>("blh", &["time"]).unwrap();
+        blh.put_attribute("scale_factor", 0.1_f64).unwrap();
+        blh.put_attribute("add_offset", 260_f64).unwrap();
+        blh.put_values(&[300_i16, 310], ..).unwrap();
+    }
+    let series = load_point_forcing(&path).unwrap();
+    let first = series.frame(0).unwrap();
+    assert_eq!(first.boundary_layer_height_m, Some(290.0));
+    assert_eq!(first.air_temperature_k, 290.0);
+    assert_eq!(series.summary().step_seconds, 3600.);
+    assert_eq!(series.frame(1).unwrap().time_seconds, 3600.);
+    assert_eq!(series.summary().height_v, 11.);
+    assert_eq!(observation_heights(&path).unwrap().wind_m, Some(11.));
+    {
+        let mut file = netcdf::append(&path).unwrap();
+        file.variable_mut("blh")
+            .unwrap()
+            .put_attribute("missing_value", 300_i16)
+            .unwrap();
+    }
+    assert!(load_point_forcing(&path)
+        .unwrap_err()
+        .to_string()
+        .contains("missing"));
+}
+
+#[test]
+fn boundary_layer_compares_absolute_time_and_calendar() {
+    let dir = temp_dir("cbl-origin");
+    let main = point_file(&dir, false);
+    let source = BoundaryLayerSource {
+        path: boundary_layer_file(&dir, &[0., 1800.], &[400., 800.]),
+        vname: "blh".into(),
+        nearest: false,
+    };
+    let set_axis = |units: &str, calendar: &str, times: &[f64]| {
+        let mut file = netcdf::append(&source.path).unwrap();
+        let mut axis = file.variable_mut("time").unwrap();
+        axis.put_attribute("units", units).unwrap();
+        axis.put_attribute("calendar", calendar).unwrap();
+        axis.put_values(times, ..).unwrap();
+    };
+    set_axis("seconds since 2009-01-01", "gregorian", &[0., 1800.]);
+    assert!(load_point_forcing_with_boundary_layer(&main, Some(&source)).is_err());
+    set_axis("seconds since 2008-01-01", "360_day", &[0., 1800.]);
+    assert!(load_point_forcing_with_boundary_layer(&main, Some(&source)).is_err());
+    set_axis("minutes since 2007-12-31 23:00:00", "standard", &[60., 90.]);
+    load_point_forcing_with_boundary_layer(&main, Some(&source)).unwrap();
+}
+
+#[test]
+fn point_rejects_zero_scale_factor() {
+    let main = point_file(&temp_dir("zero-scale"), false);
+    netcdf::append(&main)
+        .unwrap()
+        .variable_mut("Tair")
+        .unwrap()
+        .put_attribute("scale_factor", -0.0)
+        .unwrap();
+    assert!(format!("{:#}", load_point_forcing(&main).unwrap_err()).contains("scale_factor"));
 }

@@ -50,12 +50,23 @@ fn main() -> ExitCode {
     }
 }
 
+fn meets_baseline(r2: f64, minimum: f64) -> bool {
+    r2.is_finite() && r2 >= minimum
+}
+
+#[test]
+fn undefined_correlation_cannot_pass_a_baseline() {
+    assert!(!meets_baseline(f64::NAN, 0.5));
+    assert!(!meets_baseline(f64::INFINITY, 0.5));
+    assert!(meets_baseline(0.5, 0.5));
+}
+
 fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let history = PathBuf::from(
-        args.next()
-            .context("usage: tier3-check <history.nc> --observation <obs.nc> --spinup-hours <N>")?,
-    );
+    let history =
+        PathBuf::from(args.next().context(
+            "usage: tier3-check <history.nc> --observation <obs.nc> [--tolerances <path>]",
+        )?);
     let mut observation: Option<PathBuf> = None;
     let mut tolerances_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tolerances.toml");
     while let Some(a) = args.next() {
@@ -74,14 +85,6 @@ fn run() -> Result<()> {
     let observation = observation.context("--observation is required")?;
 
     let baselines = Tolerances::load(&tolerances_path)?.tier3_baselines()?;
-    // `!(x >= 0.0)` 而不是 `x < 0.0`：NaN 也要拦下来，否则它一路走到配对里
-    // 只会表现为"n 少了几个"，看不出是表写错了。
-    if baselines.spinup_hours.is_nan() || baselines.spinup_hours < 0.0 {
-        bail!(
-            "[tier3.baselines] spinup_hours must not be negative, got {}",
-            baselines.spinup_hours
-        );
-    }
     if !baselines.covers(&history) {
         println!(
             "  {} is not covered by [tier3.baselines] (which names {:?}); nothing to judge",
@@ -144,25 +147,21 @@ fn run() -> Result<()> {
         };
         let metrics = compute(&pair(&m_sec, &m_v, &series, spinup_steps))
             .with_context(|| format!("{obs_name}: fewer than two paired samples"))?;
-        let (limit, verdict) = match obs_name {
-            "Rnet" => (
-                Some(baselines.rnet_r2_min),
-                if metrics.r2 >= baselines.rnet_r2_min {
-                    "ok"
-                } else {
-                    "BELOW BASELINE"
-                },
-            ),
-            "Qle" => (
-                Some(baselines.qle_r2_min),
-                if metrics.r2 >= baselines.qle_r2_min {
-                    "ok"
-                } else {
-                    "BELOW BASELINE"
-                },
-            ),
-            // Qh 没有基线：§2.8/§2.8b 都只把它当作"参数未标定的预期偏差"。
-            _ => (None, "no baseline"),
+        let limit = match obs_name {
+            "Rnet" => Some(baselines.rnet_r2_min),
+            "Qle" => Some(baselines.qle_r2_min),
+            _ => None,
+        };
+        let verdict = match limit {
+            None => "no baseline",
+            Some(minimum) if meets_baseline(metrics.r2, minimum) => "ok",
+            Some(minimum) => {
+                worst.push(format!(
+                    "{obs_name} R2 {:.6} does not meet {minimum}",
+                    metrics.r2
+                ));
+                "BELOW BASELINE"
+            }
         };
         println!(
             "  {obs_name:>4} <- {model_name:<12} n={:3} RMSE={:8.2} bias={:+8.2} R2={:.4} KGE={:+7.3}  {}",
@@ -170,11 +169,6 @@ fn run() -> Result<()> {
         );
         if metrics.beta_warning.is_some() {
             println!("       beta warning: the observation mean is near zero, KGE's beta term is not usable");
-        }
-        if let Some(limit) = limit {
-            if metrics.r2 < limit {
-                worst.push(format!("{obs_name} R2 {:.6} < {limit}", metrics.r2));
-            }
         }
     }
     if !worst.is_empty() {

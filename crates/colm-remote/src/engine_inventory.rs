@@ -217,6 +217,28 @@ mod tests {
     fn engine(root: &Path, id: &str) {
         std::fs::create_dir_all(root.join("engine").join(id).join("bin")).unwrap();
     }
+    #[cfg(unix)]
+    #[test]
+    fn source_publication_blocks_readiness_until_all_files_are_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = fixture();
+        let id = "0123456789abcdef";
+        engine(&root, id);
+        let dir = root.join("engine").join(id);
+        for (_, binary) in crate::engine::BINARIES {
+            let file = dir.join("bin").join(binary);
+            std::fs::write(&file, "binary").unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let ready = || {
+            let result: Value = serde_json::from_slice(&run(&root, "list", "", "").stdout).unwrap();
+            result["engines"][0]["ready"].as_bool().unwrap()
+        };
+        assert!(ready());
+        std::fs::write(dir.join(".publishing"), "").unwrap();
+        assert!(!ready());
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn cleanup_is_serialized_and_job_references_are_retained() {
         let root = fixture();
@@ -248,6 +270,19 @@ mod tests {
         engine(&root, id);
         engine(&root, "1111111111111111");
         assert!(run(&root, "acquire", "", "owner").status.success());
+        std::fs::create_dir_all(root.join("jobs/bench")).unwrap();
+        std::fs::write(
+            root.join("jobs/bench/script.sh"),
+            "# colm-engine-snapshot: none\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            let dir = root.join("engine").join(id).join("src/vendor/include");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("Makeoptions.github"), "options").unwrap();
+            std::os::unix::fs::symlink("Makeoptions.github", dir.join("Makeoptions")).unwrap();
+        }
         for bad in ["../engine", "", "0123456789abcdeF"] {
             assert!(!run(&root, "clean", bad, "owner").status.success());
         }
@@ -262,6 +297,49 @@ mod tests {
         );
         assert!(!root.join("engine").join(id).exists());
         assert!(root.join("engine/1111111111111111").is_dir());
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn legacy_bench_install_needs_a_matching_wrapper_and_no_engine_reference() {
+        let root = fixture();
+        let id = "0123456789abcdef";
+        engine(&root, id);
+        let name = "bench-python-17-123456789";
+        let job = root.join("jobs").join(name);
+        std::fs::create_dir_all(&job).unwrap();
+        let ob = format!("{}/openbench", root.display());
+        let body = format!(
+            "export UV_PYTHON_INSTALL_DIR='{ob}/python'\nexport UV_PYTHON_BIN_DIR='{ob}/python/bin'\n\
+             export UV_CACHE_DIR='{ob}/cache'\nexport UV_TOOL_DIR='{ob}/tools/uv-tools'\n\
+             export UV_NO_CONFIG='1'\nexport UV_NO_PROGRESS='1'\n\
+             '{ob}/tools/uv' venv --python 3.12 --python-preference only-managed --allow-existing '{ob}/env'\n"
+        );
+        let spec = crate::job::Spec::bare();
+        let script = crate::job::job_script(root.to_str().unwrap(), name, &body, &spec).unwrap();
+        for bad in [
+            script.replace(&body, "echo openbench"),
+            script.replace("/openbench/", "/other/"),
+            script.replace(name, "bench-python-1-2"),
+            script.replace(
+                "export UV_CACHE_DIR",
+                "engine/0123456789abcdef/bin/colm-rs\nexport UV_CACHE_DIR",
+            ),
+            script.replace("set -e\n", "set -e\n# colm-engine-snapshot: invalid\n"),
+            format!("# colm-engine-snapshot: invalid\n# colm-engine-snapshot: none\n{script}"),
+            script.replace("cd '", "echo unexpected\ncd '"),
+            format!("{script}echo extra\n"),
+        ] {
+            std::fs::write(job.join("script.sh"), bad).unwrap();
+            let result: Value = serde_json::from_slice(&run(&root, "list", "", "").stdout).unwrap();
+            assert_eq!(result["engines"][0]["can_clean"], false, "{result}");
+        }
+        let (old, _) = script.split_once("COLM_JOB_EXIT_CODE=$?").unwrap();
+        std::fs::write(job.join("script.sh"), format!("{old}echo $? > exit_code\n")).unwrap();
+        assert!(run(&root, "acquire", "", "owner").status.success());
+        let result: Value =
+            serde_json::from_slice(&run(&root, "clean", id, "owner").stdout).unwrap();
+        assert_eq!(result["removed"], id, "{result}");
+        assert!(job.join("script.sh").is_file());
         let _ = std::fs::remove_dir_all(root);
     }
     #[test]

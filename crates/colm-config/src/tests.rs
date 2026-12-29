@@ -813,6 +813,29 @@ execution:
 }
 
 #[test]
+fn exporting_an_unparsed_forcing_file_keeps_the_reference_and_diagnostic() {
+    let root = temp_dir("export-unparsed");
+    std::fs::write(
+        root.join("case.nml"),
+        "&nl_colm\n SITE_lon_location=10.\n SITE_lat_location=35.\n/\n",
+    )
+    .unwrap();
+    let path = root.join("forcing.nml");
+    std::fs::write(&path, "&nl_colm_forcing\n DEF_dir_forcing = 'data'\n").unwrap();
+    let yaml = export_case(&root).unwrap();
+    assert!(
+        yaml.starts_with("# WARNING") && yaml.contains("unterminated"),
+        "{yaml}"
+    );
+    let loaded = parse_config_str(&yaml).unwrap();
+    assert_eq!(
+        loaded.config.forcing.unwrap().file.as_deref(),
+        path.to_str()
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn point_overrides_keep_the_met_file_and_heights_across_export() {
     let root = temp_dir("point-heights");
     let yaml = r#"

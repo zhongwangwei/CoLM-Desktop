@@ -626,6 +626,14 @@ fn point_downscaling(
     )
 }
 
+fn check_spmd_downscaling(ranks: usize, downscaling: bool) -> Result<()> {
+    ensure!(
+        ranks <= 1 || !downscaling,
+        "multi-process spatial runs do not support DEF_USE_Forcing_Downscaling or DEF_USE_Forcing_Downscaling_Simple yet (forcing grid normalization requires all ranks)"
+    );
+    Ok(())
+}
+
 fn launcher_rank_count() -> Option<usize> {
     ["SLURM_NTASKS", "OMPI_COMM_WORLD_SIZE", "PMI_SIZE"]
         .iter()
@@ -851,13 +859,11 @@ fn run_spatial(
             );
         }
     }
-    if grid_river
-        && !arguments.spmd_check
-        && arguments
-            .ranks
-            .or_else(launcher_rank_count)
-            .is_some_and(|size| size > 1)
-    {
+    let ranks = arguments.ranks.or_else(launcher_rank_count).unwrap_or(1);
+    if !arguments.spmd_check {
+        check_spmd_downscaling(ranks, config.downscaling.is_some())?;
+    }
+    if grid_river && !arguments.spmd_check && ranks > 1 {
         // CDR 也会自动挂上六种输运材料。
         let transport = cdr.is_some()
             || material_set
@@ -1980,9 +1986,10 @@ fn run_spatial_segment(
         let mut runtime = runtime;
         // 多进程时每个 rank 持有一份全局河网与全局 runoff filter，同步跑同一个 step。
         let river_topology = global_topology.as_ref().unwrap_or(&topology);
-        let network = colm_runtime::river::network::RiverNetwork::read(&unit_catchment_file(
-            document, out, year_i32,
-        )?)?;
+        let network = colm_runtime::river::network::RiverNetwork::read_for_routing(
+            &unit_catchment_file(document, out, year_i32)?,
+            integer_field(document, "DEF_Reservoir_Method")? > 0,
+        )?;
         let routing = colm_runtime::river::network::RunoffRouting::build(&network, river_topology)?;
         // `filter_rnof`/`filter_basic`：`patchtype < 99 .and. patchmask .and. forcmask_pch`。
         let runoff_filter = match (
@@ -8018,15 +8025,13 @@ fn recover_incomplete_checkpoint_publish_locked(dir: &Path) -> Result<bool> {
                 "{CDR_RESTORE_TMP_PREFIX}{}-{idx}",
                 colm_runtime::cdr_io::new_cdr_checkpoint_id()
             ));
-            std::fs::hard_link(&bak, &tmp)
-                .or_else(|_| std::fs::copy(&bak, &tmp).map(|_| ()))
-                .with_context(|| {
-                    format!(
-                        "cannot stage backup restore {} -> {}",
-                        bak.display(),
-                        tmp.display()
-                    )
-                })?;
+            mirror_checkpoint_file(&bak, &tmp).with_context(|| {
+                format!(
+                    "cannot stage backup restore {} -> {}",
+                    bak.display(),
+                    tmp.display()
+                )
+            })?;
             if let Err(e) = std::fs::rename(&tmp, &orig) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e).with_context(|| {
@@ -8038,8 +8043,10 @@ fn recover_incomplete_checkpoint_publish_locked(dir: &Path) -> Result<bool> {
                 });
             }
         }
+        sync_checkpoint_directory(dir)?;
         std::fs::remove_file(&txn_path)
             .with_context(|| format!("cannot remove checkpoint txn {}", txn_path.display()))?;
+        sync_checkpoint_directory(dir)?;
         if bak_root
             .symlink_metadata()
             .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
@@ -8159,11 +8166,47 @@ fn retry_nfs_mkdir(dir: &Path, mut err: std::io::Error) -> std::io::Result<()> {
     Err(err)
 }
 
+fn mirror_checkpoint_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(src, dst).or_else(|_| {
+        std::fs::copy(src, dst)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(dst)?
+            .sync_all()
+    })
+}
+
+fn sync_checkpoint_directory(dir: &Path) -> Result<()> {
+    // Windows does not support opening a directory as a regular File to flush it.
+    #[cfg(unix)]
+    std::fs::File::open(dir)
+        .and_then(|f| f.sync_all())
+        .with_context(|| format!("cannot sync checkpoint directory {}", dir.display()))?;
+    let _ = dir;
+    Ok(())
+}
+
 fn publish_staged_checkpoint_dir(
     stage_dir: &Path,
     final_dir: &Path,
     staged_mains: &[PathBuf],
     remove_stale_in_final: &[std::ffi::OsString],
+) -> Result<()> {
+    publish_staged_checkpoint_dir_with_sync(
+        stage_dir,
+        final_dir,
+        staged_mains,
+        remove_stale_in_final,
+        std::fs::File::sync_all,
+    )
+}
+
+fn publish_staged_checkpoint_dir_with_sync(
+    stage_dir: &Path,
+    final_dir: &Path,
+    staged_mains: &[PathBuf],
+    remove_stale_in_final: &[std::ffi::OsString],
+    mut sync_file: impl FnMut(&std::fs::File) -> std::io::Result<()>,
 ) -> Result<()> {
     ensure_dir_nfs_safe(final_dir).with_context(|| {
         format!(
@@ -8192,9 +8235,15 @@ fn publish_staged_checkpoint_dir(
     })? {
         let entry = entry?;
         let path = entry.path();
-        if !path.is_file() {
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
             continue;
         }
+        ensure!(
+            kind.is_file(),
+            "unsafe staged checkpoint file {}",
+            path.display()
+        );
         let name = entry.file_name();
         if main_names.contains(&name) {
             mains.push((path, name));
@@ -8214,14 +8263,14 @@ fn publish_staged_checkpoint_dir(
     // Flush staged checkpoint files to NFSv4 backing store before publishing via rename,
     // preventing delayed COMMIT / write-delegation return from shifting mtime after launch.
     for (src, _) in &ordered {
-        if let Ok(f) = std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(src)
             .or_else(|_| std::fs::File::open(src))
-        {
-            let _ = f.sync_all();
-        }
+            .with_context(|| format!("cannot open staged checkpoint file {}", src.display()))?;
+        sync_file(&file)
+            .with_context(|| format!("cannot sync staged checkpoint file {}", src.display()))?;
     }
 
     let mut ordered_names = Vec::with_capacity(ordered.len());
@@ -8255,16 +8304,17 @@ fn publish_staged_checkpoint_dir(
     );
     let bak_root = final_dir.join(&backup_dir_name);
     let mut backed_up_files = Vec::new();
-    let existing_backup_targets: Vec<String> = backup_names
-        .iter()
-        .filter(|name| {
-            final_dir
-                .join(name)
-                .symlink_metadata()
-                .is_ok_and(|m| !m.file_type().is_dir())
-        })
-        .cloned()
-        .collect();
+    let mut existing_backup_targets = Vec::new();
+    for name in backup_names {
+        let path = final_dir.join(&name);
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_file() => existing_backup_targets.push(name),
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(_) => bail!("unsafe checkpoint target {}", path.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("cannot stat {}", path.display())),
+        }
+    }
     if !existing_backup_targets.is_empty() {
         std::fs::create_dir_all(&bak_root).with_context(|| {
             format!(
@@ -8283,9 +8333,7 @@ fn publish_staged_checkpoint_dir(
         for name in &existing_backup_targets {
             let orig = final_dir.join(name);
             let bak = bak_root.join(name);
-            if let Err(e) =
-                std::fs::hard_link(&orig, &bak).or_else(|_| std::fs::copy(&orig, &bak).map(|_| ()))
-            {
+            if let Err(e) = mirror_checkpoint_file(&orig, &bak) {
                 let _ = std::fs::remove_dir_all(&bak_root);
                 return Err(e).with_context(|| {
                     format!(
@@ -8297,6 +8345,7 @@ fn publish_staged_checkpoint_dir(
             }
             backed_up_files.push(name.clone());
         }
+        sync_checkpoint_directory(&bak_root)?;
     }
 
     let txn = CdrPublishTxn {
@@ -8315,6 +8364,7 @@ fn publish_staged_checkpoint_dir(
     }
     std::fs::rename(&txn_tmp, &txn_path)
         .with_context(|| format!("cannot activate checkpoint txn {}", txn_path.display()))?;
+    sync_checkpoint_directory(final_dir)?;
 
     // Phase B: overwrite/remove files in final_dir; any error recovers from the journal.
     for (src, name) in ordered {
@@ -8357,12 +8407,11 @@ fn publish_staged_checkpoint_dir(
         }
     }
 
-    // Commit point: remove journal first, then backup directory.
+    // Make replacements durable before dropping the journal, then retire the backup.
+    sync_checkpoint_directory(final_dir)?;
     std::fs::remove_file(&txn_path)
         .with_context(|| format!("cannot commit checkpoint txn {}", txn_path.display()))?;
-    if let Ok(d) = std::fs::File::open(final_dir) {
-        let _ = d.sync_all();
-    }
+    sync_checkpoint_directory(final_dir)?;
     if bak_root.is_dir() {
         if let Err(e) = std::fs::remove_dir_all(&bak_root) {
             eprintln!(

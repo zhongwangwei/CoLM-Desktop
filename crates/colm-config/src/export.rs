@@ -199,26 +199,43 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
     let es = get_i64("DEF_simulation_time%end_sec", &mut consumed).map(|v| v as u32);
     let greenwich = get_bool("DEF_simulation_time%greenwich", &mut consumed);
     let timestep_s = get_f64("DEF_simulation_time%timestep", &mut consumed);
-    let sp_year = get_i64("DEF_simulation_time%spinup_year", &mut consumed).unwrap_or(0) as i32;
-    let sp_repeat = get_i64("DEF_simulation_time%spinup_repeat", &mut consumed).unwrap_or(0) as u32;
-
-    let spinup = if sp_year > sy && sp_repeat > 0 {
-        Some(SpinupConfig {
-            mode: SpinupMode::Inline,
-            start: None,
-            end: None,
-            years: Some((sp_year - sy) as u32),
-            repeat: Some(sp_repeat),
-        })
-    } else {
-        Some(SpinupConfig {
-            mode: SpinupMode::Off,
-            start: None,
-            end: None,
-            years: None,
-            repeat: None,
-        })
+    let sp_year =
+        i32::try_from(get_i64("DEF_simulation_time%spinup_year", &mut consumed).unwrap_or(0))?;
+    let sp_repeat = get_i64("DEF_simulation_time%spinup_repeat", &mut consumed)
+        .unwrap_or(i64::from(sp_year > 0));
+    let start = (sy, sm, sd, ss.unwrap_or(0));
+    let mut sp = colm_case::Spinup {
+        years: sp_year.saturating_sub(sy).max(0) as u32,
+        repeat: u32::try_from(sp_repeat)?,
     };
+    // A Feb 29 start can have a valid explicit cutoff but no whole-year anniversary.
+    if (sm, sd) == (2, 29) && colm_case::spinup_cutoff(start, sp).is_err() {
+        sp = colm_case::Spinup::OFF;
+    }
+    let spinup = Some(SpinupConfig {
+        mode: if sp.is_on() {
+            SpinupMode::Inline
+        } else {
+            SpinupMode::Off
+        },
+        start: None,
+        end: None,
+        years: sp.is_on().then_some(sp.years),
+        repeat: sp.is_on().then_some(sp.repeat),
+    });
+    // Preserve only differences from the renderer, including same-year cutoffs.
+    // Omitted month/day/second use the Fortran defaults, not the run's start.
+    let mut namelist_overrides = BTreeMap::new();
+    for (key, derived) in colm_case::spinup_fields(start, sp)? {
+        let actual = match key.as_str() {
+            "DEF_simulation_time%spinup_year" => i64::from(sp_year),
+            "DEF_simulation_time%spinup_repeat" => sp_repeat,
+            _ => get_i64(&key, &mut consumed).unwrap_or(if key.ends_with("_sec") { 0 } else { 1 }),
+        };
+        if derived != NmlValue::Int(actual) {
+            namelist_overrides.insert(key, JsonValue::from(actual));
+        }
+    }
 
     // A typed filename implicitly enables initialization. Keep disabled pairs in overrides.
     let init_file = |flag: &str, file: &str, used: &mut Vec<String>| {
@@ -290,7 +307,8 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
             let keys = history.paths();
             if !keys.is_empty()
                 && keys.iter().all(|key| {
-                    key.starts_with("DEF_hist_vars%")
+                    key.get(.."DEF_hist_vars%".len())
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("DEF_hist_vars%"))
                         && matches!(history.get(key), Some(NmlValue::Bool(true)))
                 })
             {
@@ -312,7 +330,10 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
         hist_vars_out_default,
         hist_vars,
     };
-    consumed.push("def_rest_compresslevel".to_owned());
+    if matches!(doc.get("DEF_REST_CompressLevel"), Some(NmlValue::Int(level)) if output.compress_level.map(i64::from) == Some(*level))
+    {
+        consumed.push("def_rest_compresslevel".to_owned());
+    }
 
     let meta: Option<JsonValue> = std::fs::read_to_string(case_dir.join(".colm-desktop.json"))
         .ok()
@@ -339,7 +360,6 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
         .unwrap_or(LandCoverKind::Igbp);
 
     // Preserve any unmapped namelist keys losslessly.
-    let mut namelist_overrides: BTreeMap<String, JsonValue> = BTreeMap::new();
     for k in doc.paths() {
         if consumed.iter().any(|c| c.eq_ignore_ascii_case(&k)) {
             continue;
@@ -420,7 +440,11 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
     };
 
     if let Some(path) = forcing_nml_path {
-        export_forcing(&path, &mut cfg)?;
+        if let Some(warning) = export_forcing(&path, &mut cfg)? {
+            // Preserve the external reference for Fortran syntax the parser cannot represent.
+            let warning = warning.replace(['\r', '\n'], " ");
+            return Ok(format!("# WARNING: {warning}\n{}", cfg.to_yaml()?));
+        }
     }
     cfg.to_yaml().context("cannot serialize exported CoLM YAML")
 }
@@ -470,19 +494,25 @@ fn extract_point_met_file(fdoc: &colm_namelist::Document) -> Option<String> {
     Some(joined)
 }
 
-fn export_forcing(path: &Path, cfg: &mut ColmConfig) -> Result<()> {
+fn export_forcing(path: &Path, cfg: &mut ColmConfig) -> Result<Option<String>> {
     let fallback = ForcingConfig {
         file: Some(path.to_string_lossy().into_owned()),
         ..Default::default()
     };
     if !path.is_file() {
         cfg.forcing = Some(fallback);
-        return Ok(());
+        return Ok(None);
     }
     let text = std::fs::read_to_string(path)?;
-    let Ok(actual) = colm_namelist::parse(&text) else {
-        cfg.forcing = Some(fallback);
-        return Ok(());
+    let actual = match colm_namelist::parse(&text) {
+        Ok(doc) => doc,
+        Err(error) => {
+            cfg.forcing = Some(fallback);
+            return Ok(Some(format!(
+                "Cannot parse {} ({error:#}). Check forcing.file before running.",
+                path.display()
+            )));
+        }
     };
     if let (Some(sp), Some(met)) = (
         cfg.case.single_point.as_mut(),
@@ -507,7 +537,7 @@ fn export_forcing(path: &Path, cfg: &mut ColmConfig) -> Result<()> {
     // Compare against the same defaults used for rendering, including POINT.
     let Some(base) = crate::render::render_forcing_nml(cfg)? else {
         cfg.forcing = Some(fallback);
-        return Ok(());
+        return Ok(None);
     };
     let defaults = colm_namelist::parse(&base)?;
     for key in actual.paths() {
@@ -530,7 +560,7 @@ fn export_forcing(path: &Path, cfg: &mut ColmConfig) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn nml_to_json(v: &NmlValue) -> JsonValue {

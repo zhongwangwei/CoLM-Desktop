@@ -100,11 +100,15 @@ fn check_profile_sources(profile: &Path) -> Result<()> {
         .output()
         .context("OpenCode requires sqlite3 to verify its dedicated profile before startup")?;
     ensure!(
-        output.status.success() && output.stdout == b"0\n2\n",
+        output.status.success() && verified_profile_output(&output.stdout),
         "OpenCode profile cannot be verified or contains organization configuration; use a dedicated provider-only profile"
     );
     Ok(())
 }
+fn verified_profile_output(bytes: &[u8]) -> bool {
+    matches!(bytes, b"0\n2\n" | b"0\r\n2\r\n")
+}
+
 fn spawn_cli(command: &mut Command) -> std::io::Result<Child> {
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
@@ -225,8 +229,10 @@ impl Drop for Server {
             self.child.stdin.take();
             let deadline = Instant::now() + Duration::from_millis(300);
             while Instant::now() < deadline {
-                if self.child.try_wait().ok().flatten().is_some() {
-                    break;
+                if !matches!(self.child.try_wait(), Ok(None)) {
+                    // A reaped PID may now identify an unrelated process group.
+                    let _ = std::fs::remove_dir_all(&self.root);
+                    return;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }

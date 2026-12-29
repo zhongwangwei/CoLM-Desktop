@@ -228,7 +228,7 @@ CONTAINS
                 deficit_irrig(i) = DEF_TUNING_IRRIGATION_SUPPLY_FRACTION * &
                    (h2osoi_liq_field_capacity_tot - h2osoi_liq_tot)
                 ! deficit_irrig(i) = DEF_TUNING_IRRIGATION_SUPPLY_FRACTION * (h2osoi_liq_field_capacity_tot - h2osoi_liq_tot + potential_evapotranspiration(i))
-            ELSEIF (irrig_method_p(m) == irrig_method_flood) THEN
+            ELSEIF (irrig_method_p(m) == irrig_method_flood .or. irrig_method_p(m) == irrig_method_paddy) THEN
                 deficit_irrig(i) = DEF_TUNING_IRRIGATION_SUPPLY_FRACTION * &
                    (h2osoi_liq_saturation_capacity_tot - h2osoi_liq_tot)
             ELSE

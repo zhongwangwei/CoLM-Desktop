@@ -105,3 +105,115 @@ fn the_global_unitcat_window_keeps_the_whole_grid() {
         (0, 0, 1440, 720)
     );
 }
+
+#[test]
+fn zero_path_cold_restart_from_init_uses_current_depth() -> anyhow::Result<()> {
+    use crate::river::{material::material_tests::network, restart::read_river_state};
+    use colm_init::{write_gridriver_cold_restart, GridRiverColdStartConfig, RestartDate};
+
+    let root = std::env::temp_dir().join(format!("colm-bif-cold-{}", std::process::id()));
+    std::fs::create_dir_all(&root)?;
+    let unit = root.join("unit.nc");
+    let mut file = netcdf::create(&unit)?;
+    file.add_dimension("ucatch", 1)?;
+    for (key, value) in [("seq_x", 1), ("seq_y", 1), ("seq_next", -9)] {
+        file.add_variable::<i32>(key, &["ucatch"])?
+            .put_value(value, 0)?;
+    }
+    file.add_variable::<f64>("topo_rivhgt", &["ucatch"])?
+        .put_value(2., 0)?;
+    let path = "bifurcation_pathway";
+    let level = "bifurcation_level";
+    file.add_unlimited_dimension(path)?;
+    file.add_dimension(level, 1)?;
+    for key in ["bifurcation_upst", "bifurcation_down"] {
+        file.add_variable::<i32>(key, &[path])?;
+    }
+    file.add_variable::<f64>("bifurcation_distance", &[path])?;
+    file.add_variable::<f64>("bifurcation_manning", &[level])?
+        .put_value(0.03, 0)?;
+    for key in ["bifurcation_width", "bifurcation_elevation"] {
+        file.add_variable::<f64>(key, &[path, level])?;
+    }
+    file.close()?;
+    let cold = write_gridriver_cold_restart(GridRiverColdStartConfig {
+        unit_catchment: &unit,
+        restart_dir: &root,
+        case_name: "demo",
+        land_cover_year: 2008,
+        date: RestartDate {
+            year: 2008,
+            julian_day: 1,
+            seconds: 0,
+        },
+        bifurcation: true,
+        levee: false,
+        reservoir_method: 0,
+        reservoir_parameters: None,
+        regional: None,
+        compression_level: 0,
+    })?;
+    let net = network(&[-9]);
+    let state = read_river_state(&cold.path, &net, None)?;
+    assert_eq!(state.wdsrf, [2.]);
+    assert_eq!(state.bifurcation.unwrap().wdsrf_prev, state.wdsrf);
+    let mut file = netcdf::append(&cold.path)?;
+    file.add_dimension(path, 1)?;
+    file.close()?;
+    assert!(read_river_state(&cold.path, &net, None)
+        .unwrap_err()
+        .to_string()
+        .contains("wdsrf_ucat_prev"));
+    crate::remove_test_tree(root);
+    Ok(())
+}
+
+#[test]
+fn empty_bifurcation_preserves_cell_state_without_unlimited_path_dimensions() {
+    use crate::river::{
+        material::material_tests::network, restart::*, BifurcationState, RiverHistory, RiverState,
+    };
+    let net = network(&[-9]);
+    let state = RiverState {
+        wdsrf: vec![1.0],
+        veloc: vec![0.0],
+        volwater: vec![5.0e5],
+        acc_rnof: vec![0.0],
+        acctime_rnof: 0.0,
+        levsto: None,
+        levdph: None,
+        volresv: None,
+        qresv_ups_prev: None,
+        bifurcation: Some(BifurcationState {
+            levels: 2,
+            wdsrf_prev: vec![0.75],
+            veloc: vec![],
+            momen: vec![],
+            signature: vec![],
+        }),
+    };
+    let path = std::env::temp_dir().join(format!("colm-bif-empty-{}.nc", std::process::id()));
+    write_river_state(&path, &net, &state, None, 0).unwrap();
+    let file = netcdf::open(&path).unwrap();
+    assert!(file.dimension("bifurcation_pathway").is_none());
+    assert!(file.variable("pth_veloc").is_none());
+    file.close().unwrap();
+    let bif = read_river_state(&path, &net, None)
+        .unwrap()
+        .bifurcation
+        .unwrap();
+    assert_eq!(bif.wdsrf_prev, [0.75]);
+    assert!(bif.signature.is_empty());
+    let history = RiverHistory::zeros_for(1, false, Some((0, 2)), None);
+    write_river_history(&path, &history).unwrap();
+    let file = netcdf::open(&path).unwrap();
+    assert!(file.dimension("bifurcation_pathway").is_none());
+    assert!(file.variable("hist_bifflw_lev").is_none());
+    file.close().unwrap();
+    let read = read_river_history(&path, 1, false, Some((0, 2)), None).unwrap();
+    assert_eq!(read.bifout, Some(vec![0.0]));
+    assert_eq!(read.bifflw_lev, Some(vec![]));
+    assert_eq!(read.bifflw_acctime, Some(vec![]));
+    assert!(read_river_history(&path, 1, false, Some((1, 2)), None).is_err());
+    std::fs::remove_file(path).unwrap();
+}

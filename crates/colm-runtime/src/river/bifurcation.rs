@@ -156,24 +156,18 @@ pub fn connected_river_system_groups(
 /// PR 512's `sync_global_routing_dt` reduces over the cluster instead of the
 /// whole domain: every system in one connected component uses the minimum of
 /// its own limits, a non-finite/zero limit falls back to `min(10, dt_res)`, and
-/// the result never exceeds the group's remaining time. This helper performs
-/// the reduction without touching the routing loop yet.
+/// the result never exceeds the group's remaining time.
 pub fn cluster_routing_dt(dt_sys: &[f64], group_of_system: &[usize], dt_res: &[f64]) -> Vec<f64> {
     assert_eq!(
         dt_sys.len(),
         group_of_system.len(),
         "every river system needs a cluster label"
     );
-    let mut dt_group = vec![f64::INFINITY; dt_res.len()];
+    let mut dt_group = dt_res.to_vec();
     for (&dt, &group) in dt_sys.iter().zip(group_of_system) {
         assert!(group < dt_res.len(), "cluster label out of range");
+        let dt = if dt.is_finite() && dt > 0.0 { dt } else { 10.0 };
         dt_group[group] = dt_group[group].min(dt);
-    }
-    for (group, dt) in dt_group.iter_mut().enumerate() {
-        if !dt.is_finite() || *dt <= 0.0 {
-            *dt = 10.0f64.min(dt_res[group]);
-        }
-        *dt = dt.min(dt_res[group]);
     }
     dt_group
 }

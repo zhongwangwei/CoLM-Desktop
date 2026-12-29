@@ -13,6 +13,36 @@ use anyhow::{bail, Context, Result};
 use crate::check::MetSummary;
 use crate::civil::Stamp;
 
+/// NetCDF returns the stored numbers. Missing markers live in that scale,
+/// before the CF linear transform and any conversion of physical units.
+pub(crate) fn point_values(file: &netcdf::File, variable: &netcdf::Variable) -> Result<Vec<f64>> {
+    let name = variable.name();
+    let mut values = variable.get_values::<f64, _>(..)?;
+    crate::gapfill::normalize_declared_missing(file, &name, &mut values);
+    let coefficient = |key: &str, default| -> Result<f64> {
+        let Some(attr) = variable.attribute_value(key) else {
+            return Ok(default);
+        };
+        let number = f64::try_from(attr?)
+            .with_context(|| format!("{name}: {key} must be a single number"))?;
+        if !number.is_finite() {
+            bail!("{name}: {key} must be finite");
+        }
+        Ok(number)
+    };
+    let scale = coefficient("scale_factor", 1.)?;
+    if scale == 0. {
+        bail!("{name}: scale_factor must be nonzero");
+    }
+    let offset = coefficient("add_offset", 0.)?;
+    if scale != 1. || offset != 0. {
+        for value in &mut values {
+            *value = *value * scale + offset;
+        }
+    }
+    Ok(values)
+}
+
 /// 读一个 PLUMBER2 强迫场文件的元数据。
 pub fn summarize(file: &Path) -> Result<MetSummary> {
     let f = netcdf::open(file).with_context(|| format!("cannot open {}", file.display()))?;
@@ -20,6 +50,7 @@ pub fn summarize(file: &Path) -> Result<MetSummary> {
     let time = f
         .variable("time")
         .with_context(|| format!("no time variable in {}", file.display()))?;
+    crate::gapfill::validate_cf_calendar(&time)?;
     let units = time
         .attribute("units")
         .context("time has no units attribute")?
@@ -36,7 +67,7 @@ pub fn summarize(file: &Path) -> Result<MetSummary> {
         other => bail!("time units is not a string: {other:?}"),
     };
 
-    let mut t: Vec<f64> = time.get_values(netcdf::Extents::All)?;
+    let mut t = point_values(&f, &time)?;
     if t.is_empty() {
         bail!("{} has an empty time axis", file.display());
     }
@@ -52,10 +83,11 @@ pub fn summarize(file: &Path) -> Result<MetSummary> {
         .windows(2)
         .all(|w| (w[1] - w[0] - step_seconds).abs() < 1e-6);
 
-    let scalar = |n: &str| -> Option<f64> {
-        f.variable(n)
-            .and_then(|v| v.get_values::<f64, _>(netcdf::Extents::All).ok())
-            .and_then(|x: Vec<f64>| x.first().copied())
+    let scalar = |n: &str| -> Result<Option<f64>> {
+        let Some(v) = f.variable(n) else {
+            return Ok(None);
+        };
+        Ok(point_values(&f, &v)?.first().copied())
     };
 
     let variables: Vec<String> = f.variables().map(|v| v.name()).collect();
@@ -71,7 +103,7 @@ pub fn summarize(file: &Path) -> Result<MetSummary> {
     // three PLUMBER2 reference_height_* scalars. It is the observation level
     // for wind, temperature, and humidity, so use it only for missing values;
     // source-specific reference heights still win.
-    let measurement_height = scalar("measurement_height_above_ground");
+    let measurement_height = scalar("measurement_height_above_ground")?;
 
     let start = Stamp {
         year: 1970,
@@ -88,13 +120,13 @@ pub fn summarize(file: &Path) -> Result<MetSummary> {
         steps: t.len(),
         step_seconds,
         step_uniform,
-        height_v: scalar("reference_height_v")
+        height_v: scalar("reference_height_v")?
             .or(measurement_height)
             .unwrap_or(f64::NAN),
-        height_t: scalar("reference_height_t")
+        height_t: scalar("reference_height_t")?
             .or(measurement_height)
             .unwrap_or(f64::NAN),
-        height_q: scalar("reference_height_q")
+        height_q: scalar("reference_height_q")?
             .or(measurement_height)
             .unwrap_or(f64::NAN),
         variables,

@@ -206,12 +206,12 @@ pub fn prepare_within_budget(
         }
         candidates.push((folded, compressed));
     }
-    let reserve = limits.output_tokens + limits.safety_tokens;
+    let reserve = limits.output_tokens.saturating_add(limits.safety_tokens);
     let mut smallest = u64::MAX;
     for (candidate, compressed_tools) in candidates {
         let body = build(&candidate, tools)?;
         let estimated_tokens = estimate_body_tokens(&body);
-        if estimated_tokens.saturating_add(reserve) <= limits.window_tokens {
+        if estimated_tokens <= limits.window_tokens.saturating_sub(reserve) {
             return Ok(BudgetedHistory {
                 messages: candidate,
                 estimated_tokens,

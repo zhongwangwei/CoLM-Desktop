@@ -543,7 +543,7 @@ pub(super) fn parse_stream_cancellable(
             bail!("model stream exceeded size limit");
         }
         let chunk: Value = serde_json::from_str(data).context("unreadable model stream chunk")?;
-        if chunk.get("error").is_some() || chunk["type"] == "error" {
+        if !chunk["error"].is_null() || chunk["type"] == "error" {
             bail!(
                 "model service reported a stream error: {}",
                 stream_error_detail(c, &chunk)

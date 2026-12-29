@@ -44,7 +44,7 @@ MODULE MOD_WorkerPushData
       integer :: num_grid
       integer, allocatable :: ilon_me (:)
       integer, allocatable :: ilat_me (:)
-      integer, allocatable :: ids_me  (:)
+      integer(i8), allocatable :: ids_me  (:)
 
       integer :: npset
       real(r8), allocatable :: sum_area (:)
@@ -58,6 +58,7 @@ MODULE MOD_WorkerPushData
 
    ! -- public subroutines --
    INTERFACE build_worker_pushdata
+      MODULE procedure build_worker_pushdata_single_i4, build_worker_pushdata_multi_i4
       MODULE procedure build_worker_pushdata_single
       MODULE procedure build_worker_pushdata_multi
    END INTERFACE build_worker_pushdata
@@ -87,14 +88,16 @@ CONTAINS
 
    IMPLICIT NONE
 
-   integer, intent(in) :: num_me,     ids_me       (:)
-   integer, intent(in) :: n_req_uniq, ids_req_uniq (:)
+   integer, intent(in) :: num_me, n_req_uniq
+   integer(i8), intent(in) :: ids_me(:), ids_req_uniq(:)
    type(worker_pushdata_type), intent(inout) :: pushdata
 
    ! Local Variables
-   integer, allocatable :: ids_me_sorted(:), order_ids(:), self_from(:)
+   integer(i8), allocatable :: ids_me_sorted(:)
+   integer, allocatable :: order_ids(:), self_from(:)
 #ifdef USEMPI
-   integer, allocatable :: ids(:), loc_from_me(:), loc_from_other(:)
+   integer(i8), allocatable :: ids(:)
+   integer, allocatable :: loc_from_me(:), loc_from_other(:)
    integer :: request(3)
 #endif
    integer :: i, iloc, iworker, jworker, n_req_other
@@ -159,7 +162,7 @@ CONTAINS
                p_comm_worker, request(1), p_err)
 
             IF (n_req_uniq > 0) THEN
-               CALL mpi_isend(ids_req_uniq, n_req_uniq, MPI_INTEGER, jworker, 11, &
+               CALL mpi_isend(ids_req_uniq, n_req_uniq, MPI_INTEGER8, jworker, 11, &
                   p_comm_worker, request(2), p_err)
             ENDIF
 
@@ -169,7 +172,7 @@ CONTAINS
             IF (n_req_other > 0) THEN
 
                allocate (ids (n_req_other))
-               CALL mpi_recv (ids, n_req_other, MPI_INTEGER, iworker, 11, &
+               CALL mpi_recv (ids, n_req_other, MPI_INTEGER8, iworker, 11, &
                   p_comm_worker, p_stat, p_err)
 
                allocate (loc_from_me (n_req_other))
@@ -233,17 +236,47 @@ CONTAINS
    END SUBROUTINE build_worker_pushdata_uniq
 
    ! ----------
+   ! Basin, catchment and pathway indices remain default integers. Empty workers
+   ! may have unallocated input arrays, so only convert sections with data.
+   SUBROUTINE build_worker_pushdata_single_i4 (num_me, ids_me, num_req, ids_req, pushdata)
+   integer, intent(in) :: num_me, ids_me(:), num_req, ids_req(:)
+   type(worker_pushdata_type), intent(inout) :: pushdata
+   integer(i8), allocatable :: owned(:), requested(:)
+      IF (.not. p_is_worker) RETURN
+      allocate (owned(num_me), requested(num_req))
+      IF (num_me > 0) owned = ids_me
+      IF (num_req > 0) requested = ids_req
+      CALL build_worker_pushdata_single (num_me, owned, num_req, requested, pushdata)
+   END SUBROUTINE build_worker_pushdata_single_i4
+
+   SUBROUTINE build_worker_pushdata_multi_i4 (num_me, ids_me, num_req, ids_req, area_req, pushdata)
+   integer, intent(in) :: num_me, ids_me(:), num_req, ids_req(:,:)
+   real(r8), intent(in) :: area_req(:,:)
+   type(worker_pushdata_type), intent(inout) :: pushdata
+   integer(i8), allocatable :: owned(:), requested(:,:)
+      IF (.not. p_is_worker) RETURN
+      allocate (owned(num_me))
+      IF (num_me > 0) owned = ids_me
+      IF (num_req > 0) THEN
+         allocate (requested(size(ids_req,1), size(ids_req,2)))
+         requested = ids_req
+      ELSE
+         allocate (requested(0,0))
+      ENDIF
+      CALL build_worker_pushdata_multi (num_me, owned, num_req, requested, area_req, pushdata)
+   END SUBROUTINE build_worker_pushdata_multi_i4
+
    SUBROUTINE build_worker_pushdata_single (num_me, ids_me, num_req, ids_req, pushdata)
 
    IMPLICIT NONE
 
-   integer, intent(in) :: num_me,  ids_me  (:)
-   integer, intent(in) :: num_req, ids_req (:)
+   integer, intent(in) :: num_me, num_req
+   integer(i8), intent(in) :: ids_me(:), ids_req(:)
    type(worker_pushdata_type), intent(inout) :: pushdata
 
    ! Local Variables
    integer :: n_req_uniq, iloc, i
-   integer, allocatable :: ids_req_uniq (:)
+   integer(i8), allocatable :: ids_req_uniq (:)
 
       IF (p_is_worker) THEN
 
@@ -283,14 +316,14 @@ CONTAINS
 
    IMPLICIT NONE
 
-   integer,  intent(in) :: num_me,  ids_me  (:)
-   integer,  intent(in) :: num_req, ids_req (:,:)
+   integer, intent(in) :: num_me, num_req
+   integer(i8), intent(in) :: ids_me(:), ids_req(:,:)
    real(r8), intent(in) :: area_req(:,:)
    type(worker_pushdata_type), intent(inout) :: pushdata
 
    ! Local Variables
    integer :: ndim1, n_req_uniq, iloc, i, j, iworker
-   integer, allocatable :: ids_req_uniq (:)
+   integer(i8), allocatable :: ids_req_uniq (:)
    logical, allocatable :: id_found     (:)
 
       IF (p_is_worker) THEN
@@ -608,7 +641,7 @@ CONTAINS
             allocate (remapdata%ids_me  (ngrid))
             remapdata%ilon_me = ilon_me(1:ngrid)
             remapdata%ilat_me = ilat_me(1:ngrid)
-            remapdata%ids_me  = (ilat_me(1:ngrid)-1) * grid%nlon + ilon_me(1:ngrid)
+            remapdata%ids_me  = (ilat_me(1:ngrid)-1_i8) * grid%nlon + ilon_me(1:ngrid)
          ENDIF
 
          remapdata%npset = mapping%npset

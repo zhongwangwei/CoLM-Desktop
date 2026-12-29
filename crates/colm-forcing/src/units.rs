@@ -225,38 +225,42 @@ pub fn humidity_to_specific(
     if !relative && !deficit {
         return Ok(None);
     }
-    let humidity = if relative {
+    let scale = if relative {
         match source_units.trim() {
-            "%" | "％" | "百分比" | "percent" | "percentage" => {
-                values.iter().map(|value| value / 100.0).collect()
-            }
-            "1" | "fraction" => values.to_vec(),
+            "%" | "％" | "百分比" | "percent" | "percentage" => 100.0,
+            "1" | "fraction" => 1.0,
             other => bail!("relative humidity unit {other:?} is not % or a 0..1 fraction"),
         }
     } else {
-        convert_units(source_units, "Pa", values)?
+        convert_units(source_units, "Pa", &[1.0])?[0]
     };
     Ok(Some(
-        humidity
-            .into_iter()
+        values
+            .iter()
             .zip(temperature)
             .zip(pressure)
-            .map(|((humidity, temperature), pressure)| {
-                if !humidity.is_finite() || !temperature.is_finite() || !pressure.is_finite() {
+            .map(|((&raw, temperature), pressure)| {
+                if !raw.is_finite() || !temperature.is_finite() || !pressure.is_finite() {
                     return f64::NAN;
                 }
                 let saturation =
                     611.2 * (17.67 * (temperature - 273.15) / (temperature - 29.65)).exp();
                 let vapour = if relative {
+                    let humidity = raw / scale;
                     if !(0.0..=1.0).contains(&humidity) {
                         return f64::NAN;
                     }
                     humidity * saturation
                 } else {
-                    if humidity < 0.0 || humidity > saturation {
+                    let deficit = raw * scale;
+                    // A float32 file rounds the dry limit in source units, before conversion to Pa.
+                    if deficit < 0.0
+                        || (deficit > saturation * (1.0 + 4.0 * f64::EPSILON)
+                            && raw != f64::from((saturation / scale) as f32))
+                    {
                         return f64::NAN;
                     }
-                    saturation - humidity
+                    (saturation - deficit).max(0.0)
                 };
                 let denominator = pressure - (1.0 - 0.622) * vapour;
                 if denominator > 0.0 {
@@ -293,6 +297,13 @@ pub fn humidity_from_specific(
             }
             let vapour = humidity * pressure / (0.622 + (1.0 - 0.622) * humidity);
             let saturation = 611.2 * (17.67 * (temperature - 273.15) / (temperature - 29.65)).exp();
+            // Match the tolerance used when accepting repaired specific humidity.
+            let saturated_q = 0.622 * saturation / (pressure - 0.378 * saturation);
+            let vapour = if vapour > saturation && *humidity <= saturated_q + 1e-12 {
+                saturation
+            } else {
+                vapour
+            };
             if relative {
                 vapour / saturation
             } else {

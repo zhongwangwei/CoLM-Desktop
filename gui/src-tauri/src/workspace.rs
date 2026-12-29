@@ -270,30 +270,97 @@ pub async fn workspace_open(
         .get("dir")
         .and_then(Value::as_str)
         .ok_or("工作区状态里没有目录")?;
-    let mut target = PathBuf::from(dir).join("src");
-    if let Some(path) = &path {
-        target.extend(path.split('/'));
-    }
-    if !target.exists() {
-        return Err(format!("{} 不存在", target.display()));
-    }
-    match app.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()) {
-        None => crate::project::open_path(target.to_string_lossy().into_owned()),
+    let target = workspace_target(std::path::Path::new(dir), path.as_deref())?;
+    match app.filter(|a| !a.trim().is_empty()) {
+        None => crate::project::open_artifact(&target),
         Some(app) => open_with(&app, &target),
     }
 }
 
-fn open_with(app: &str, target: &std::path::Path) -> Result<(), String> {
-    if !std::path::Path::new(app).exists() {
-        return Err(format!("找不到程序 {app}"));
+fn workspace_target(dir: &std::path::Path, path: Option<&str>) -> Result<PathBuf, String> {
+    let root = crate::project::canonical_local_path(dir)?.join("src");
+    let canonical = crate::project::canonical_local_path(&root)?;
+    if canonical != root || !canonical.is_dir() {
+        return Err("源码目录不能是符号链接".into());
     }
+    let Some(path) = path else {
+        return Ok(canonical);
+    };
+    checked_path(path)?;
+    let target = crate::project::canonical_local_path(&canonical.join(path))?;
+    let relative = target
+        .strip_prefix(&canonical)
+        .map_err(|_| "路径超出工作区源码目录")?;
+    checked_path(&relative.to_string_lossy().replace('\\', "/"))?;
+    if !target.is_file() && !target.is_dir() {
+        return Err("只能打开普通文件或目录".into());
+    }
+    Ok(target)
+}
+
+// Remember only a real selection in the native editor picker. A path supplied by
+// the webview or its local storage is never sufficient to authorize a program.
+static EDITOR: std::sync::Mutex<Option<(PathBuf, PathBuf)>> = std::sync::Mutex::new(None);
+
+pub(crate) fn select_editor(path: Option<&str>) {
+    let selection = path
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .and_then(|p| {
+            crate::project::canonical_local_path(&p)
+                .ok()
+                .map(|resolved| (p, resolved))
+        });
+    *EDITOR.lock().unwrap_or_else(|e| e.into_inner()) = selection;
+}
+
+#[tauri::command]
+pub fn clear_workspace_editor() {
+    select_editor(None);
+}
+
+fn selected_editor(app: &str) -> Result<PathBuf, String> {
+    let editor = EDITOR.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (path, resolved) = editor
+        .filter(|(selected, _)| selected == std::path::Path::new(app))
+        .ok_or("请重新选择本地编辑器 / Select a local editor first")?;
+    let app = crate::project::canonical_local_path(&path)?;
+    if app != resolved {
+        return Err("编辑器路径已变更，请重新选择 / Editor path changed, select it again".into());
+    }
+    #[cfg(target_os = "macos")]
+    let valid = app.is_dir()
+        && app
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"));
+    #[cfg(windows)]
+    let valid = app.is_file()
+        && app
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let valid = {
+        use std::os::unix::fs::PermissionsExt;
+        app.is_file()
+            && app
+                .metadata()
+                .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    };
+    if !valid {
+        return Err("请选择有效的编辑器程序 / Select a valid editor application".into());
+    }
+    Ok(app)
+}
+
+fn open_with(app: &str, target: &std::path::Path) -> Result<(), String> {
+    let editor = selected_editor(app)?;
     // macOS 的程序是 `.app` 目录，交给 `open -a`：它转交后立即退出，所以等它、并把它的报错带回来。
     // 其他平台直接启动编辑器本身，编辑器一直开着，不能等。
     #[cfg(target_os = "macos")]
     {
         let status = std::process::Command::new("open")
             .arg("-a")
-            .arg(app)
+            .arg(&editor)
             .arg(target)
             .status()
             .map_err(|e| format!("打不开 {app}：{e}"))?;
@@ -305,7 +372,9 @@ fn open_with(app: &str, target: &std::path::Path) -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        std::process::Command::new(app)
+        #[cfg(windows)]
+        let target = crate::project::windows_shell_path(target)?;
+        std::process::Command::new(&editor)
             .arg(target)
             .spawn()
             .map(|_| ())

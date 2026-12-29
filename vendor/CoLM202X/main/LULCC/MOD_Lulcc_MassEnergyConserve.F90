@@ -482,12 +482,11 @@ ENDIF
 
                         ELSE
                            ! no snow layer exist in the main patch, add a layer
-                           ! move wgt above soil to layer 0
-                           IF ( nsl_max > nsl) THEN
-                              DO l = nsl+1, nsl_max
-                                 wgt(0) = wgt(0) + wgt(-l+1)
-                              ENDDO
-                           ENDIF
+                           ! Layer 0 already contains the lowest source layer.
+                           DO l = 2, nsl_max
+                              wgt(0) = wgt(0) + wgt(-l+1)
+                              hc(0) = hc(0) + hc(-l+1)
+                           ENDDO
 
                            l = 0
                            DO WHILE (wgt(l) .gt. 0)

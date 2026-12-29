@@ -22,8 +22,8 @@ getconf() { echo 'glibc 2.39'; }
 cc() { return 0; }
 gcc() { return 0; }
 flock() { echo lock >> "$HOME/events"; }
-cargo() { [ -f "$HOME/rust-ready" ]; }
-rustc() { [ -f "$HOME/rust-ready" ]; }
+cargo() { [ -f "$HOME/libstd-test.rlib" ] || [ -f "$HOME/broken" ]; }
+rustc() { cargo || return 1; echo "$HOME"; }
 cmake() {
   if [ -x "$HOME/.local/share/colm/toolchain/cmake/bin/cmake" ]; then colm_mock_version=4.4.4
   elif [ -f "$HOME/cmake-ready" ]; then colm_mock_version=${TEST_CMAKE:-4.4.4}
@@ -38,7 +38,7 @@ curl() {
   cat > "$1" <<'SCRIPT'
 #!/bin/bash
 echo rust-executed >> "$HOME/events"
-touch "$HOME/rust-ready"
+touch "$HOME/libstd-test.rlib"
 SCRIPT
 }
 sha256sum() {
@@ -84,7 +84,7 @@ getconf() { echo "$TEST_LIBC"; }
 cc() { return "$TEST_CC"; }
 gcc() { return "$TEST_CC"; }
 cargo() { return "$TEST_RUST"; }
-rustc() { return "$TEST_RUST"; }
+rustc() { echo "$HOME"; return "$TEST_RUST"; }
 curl() { return 0; }
 tar() { return 0; }
 gzip() { return 0; }
@@ -92,6 +92,9 @@ flock() { return 0; }
 mktemp() { return 0; }
 sha256sum() { return 0; }
 "#;
+        let home = std::env::temp_dir().join(format!("colm-eligibility-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("libstd-test.rlib"), "").unwrap();
         for (os, arch, libc, cc, rust, custom, expected) in [
             ("Linux", "x86_64", "glibc 2.17", "0", "1", "", true),
             ("Linux", "x86_64", "glibc 2.16", "0", "1", "", false),
@@ -143,7 +146,7 @@ sha256sum() { return 0; }
                         requirements_script()
                     ),
                 ])
-                .env("HOME", std::env::temp_dir())
+                .env("HOME", &home)
                 .env_remove("CARGO_HOME")
                 .env_remove("RUSTUP_HOME")
                 .env("TEST_OS", os)
@@ -163,11 +166,15 @@ sha256sum() { return 0; }
             );
             assert!(output.stdout.is_empty());
         }
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
     fn usable_tools_do_not_download_or_create_installation() {
-        let (output, root) = run("touch \"$HOME/rust-ready\" \"$HOME/cmake-ready\"", false);
+        let (output, root) = run(
+            "touch \"$HOME/libstd-test.rlib\" \"$HOME/cmake-ready\"",
+            false,
+        );
         assert!(
             output.status.success(),
             "{}",
@@ -175,6 +182,18 @@ sha256sum() { return 0; }
         );
         assert!(!root.join("events").exists());
         assert!(!root.join(".local").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn working_compiler_without_std_waits_for_the_install_lock() {
+        let (output, root) = run(
+            r#"touch "$HOME/broken" "$HOME/cmake-ready"
+flock() { echo lock >> "$HOME/events"; touch "$HOME/libstd-test.rlib"; }"#,
+            false,
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read_to_string(root.join("events")).unwrap(), "lock\n");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -213,7 +232,7 @@ sha256sum() { return 0; }
         ] {
             let (output, root) = run(
                 &format!(
-                    "touch \"$HOME/rust-ready\" \"$HOME/cmake-ready\"; export TEST_CMAKE={version}"
+                    "touch \"$HOME/libstd-test.rlib\" \"$HOME/cmake-ready\"; export TEST_CMAKE={version}"
                 ),
                 false,
             );
@@ -242,7 +261,7 @@ sha256sum() { return 0; }
     fn checksum_and_network_failures_never_execute_or_unpack() {
         for setup in [
             "sha256sum() { echo 'badchecksum file'; }",
-            "touch \"$HOME/rust-ready\"; sha256sum() { echo 'badchecksum file'; }",
+            "touch \"$HOME/libstd-test.rlib\"; sha256sum() { echo 'badchecksum file'; }",
             "curl() { echo download >> \"$HOME/events\"; return 22; }",
         ] {
             let (output, root) = run(setup, false);
@@ -313,7 +332,7 @@ sha256sum() { return 0; }
 
     #[test]
     fn existing_cmake_destination_is_preserved() {
-        let (output, root) = run("touch \"$HOME/rust-ready\"; mkdir -p \"$HOME/.local/share/colm/toolchain\"; ln -s /nonexistent \"$HOME/.local/share/colm/toolchain/cmake\"", false);
+        let (output, root) = run("touch \"$HOME/libstd-test.rlib\"; mkdir -p \"$HOME/.local/share/colm/toolchain\"; ln -s /nonexistent \"$HOME/.local/share/colm/toolchain/cmake\"", false);
         assert!(!output.status.success());
         assert_eq!(
             fs::read_link(root.join(".local/share/colm/toolchain/cmake")).unwrap(),
@@ -328,7 +347,7 @@ sha256sum() { return 0; }
     #[test]
     fn lock_recheck_uses_installation_completed_by_another_job() {
         let (output, root) = run(
-            "flock() { touch \"$HOME/rust-ready\" \"$HOME/cmake-ready\"; }",
+            "flock() { touch \"$HOME/libstd-test.rlib\" \"$HOME/cmake-ready\"; }",
             false,
         );
         assert!(output.status.success());

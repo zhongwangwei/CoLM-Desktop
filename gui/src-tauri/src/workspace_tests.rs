@@ -391,3 +391,44 @@ fn cli_option_like_free_text_is_rejected_at_the_gui_boundary() {
     assert!(version_create_args("snow", None, Some("改用新的参数"), None, None).is_ok());
     assert!(write_file_args("demo", "a.F90", "fix k", None, true).is_ok());
 }
+
+#[test]
+fn workspace_open_confines_targets_and_requires_a_native_editor_choice() {
+    let root = std::env::temp_dir().join(format!("colm-open-{}", std::process::id()));
+    let src = root.join("src");
+    std::fs::create_dir_all(src.join(".git")).unwrap();
+    let file = src.join("test.F90");
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(
+        workspace_target(&root, None).unwrap(),
+        src.canonicalize().unwrap()
+    );
+    assert_eq!(
+        workspace_target(&root, Some("test.F90")).unwrap(),
+        file.canonicalize().unwrap()
+    );
+    assert!(workspace_target(&root, Some("../src/test.F90")).is_err());
+    assert!(selected_editor(std::env::current_exe().unwrap().to_str().unwrap()).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&root, src.join("outside")).unwrap();
+        std::os::unix::fs::symlink(src.join(".git"), src.join("hidden")).unwrap();
+        for link in ["outside", "hidden"] {
+            assert!(workspace_target(&root, Some(link)).is_err());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let editor = root.join("Editor.app");
+    #[cfg(target_os = "macos")]
+    std::fs::create_dir(&editor).unwrap();
+    #[cfg(not(target_os = "macos"))]
+    let editor = std::env::current_exe().unwrap();
+    select_editor(editor.to_str());
+    assert_eq!(
+        selected_editor(editor.to_str().unwrap()).unwrap(),
+        editor.canonicalize().unwrap()
+    );
+    select_editor(None);
+    assert!(selected_editor(editor.to_str().unwrap()).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}

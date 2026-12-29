@@ -10,6 +10,7 @@ description = "OpenBench-style unified YAML configuration for CoLM-Desktop"
 
 [dependencies]
 colm-case = { path = "../colm-case" }
+colm-hist = { path = "../colm-hist" }
 colm-namelist = { path = "../colm-namelist" }
 colm-remote = { path = "../colm-remote" }
 anyhow.workspace = true

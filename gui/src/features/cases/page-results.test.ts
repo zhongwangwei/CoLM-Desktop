@@ -48,6 +48,26 @@ function callback(page: string, name: string, context: Record<string, unknown>) 
 }
 const prep = './PreparationPage.tsx',
   research = '../studies/ResearchPage.tsx';
+test('switching station context keeps mappings but invalidates completed station and flux files', async () => {
+  const restore = callback('./StationPreparationPage.tsx', 'batchForCase', {});
+  const batch = {
+    context: 'A',
+    form: { site_mode: 'igbp', src: 'stations.csv' },
+    slots: [{ name: 'Tair' }],
+    results: [{ id: 'site', met: 'met.nc', site: { path: 'site.nc' } }],
+    flux: [{ path: 'flux.nc' }],
+    stationsComplete: true,
+  };
+  assert.equal(await restore(batch, 'A', 'pc'), batch);
+  assert.deepEqual(await restore(batch, 'B', 'pft'), {
+    ...batch,
+    context: 'B',
+    form: { ...batch.form, site_mode: 'pft' },
+    results: [],
+    flux: [],
+    stationsComplete: false,
+  });
+});
 test('preparation callbacks retain native evidence and errors through both async layers', async () => {
   const shown: unknown[] = [],
     errors: string[] = [];
@@ -1861,4 +1881,77 @@ test('a missing observation fails only its own comparison row and never starts m
   assert.equal(result.failures.length, 1);
   assert.equal(result.failures[0].runCase, '/case/runs/1');
   assert.match(result.failures[0].error, /观测/);
+});
+
+test('a late preview or error cannot erase the newer station chart', async () => {
+  for (const fail of [false, true]) {
+    let preview: unknown;
+    const setPreview = (value: unknown) => {
+      preview = typeof value === 'function' ? value(preview) : value;
+    };
+    const open = (path: string, invoke: () => Promise<unknown>) =>
+      callback('./StationGapReport.tsx', 'load', {
+        report: {},
+        path,
+        invoke,
+        setPreview,
+        current: undefined,
+      });
+    let finish!: () => void;
+    const old = open(
+      'old',
+      () =>
+        new Promise((resolve, reject) => {
+          finish = () => (fail ? reject(new Error('stale error')) : resolve({ variable: 'old' }));
+        }),
+    )('old');
+    await open('new', async () => ({ variable: 'new' }))('new');
+    finish();
+    if (fail) await assert.rejects(old, /stale error/);
+    else await old;
+    assert.deepEqual(preview, { report: {}, path: 'new', data: { variable: 'new' } });
+  }
+});
+
+test('the native station picker holds the edit lock and releases it before applying a choice', async () => {
+  const page = './StationPreparationPage.tsx';
+  const lock = { current: false },
+    stop = { current: false };
+  const changes: string[] = [];
+  const task = callback(page, 'task', {
+    lock,
+    stop,
+    setStatus: () => {},
+    setStopped: () => {},
+    setError: () => {},
+  });
+  let finish!: (path: string) => void;
+  let count = 0;
+  const pick = callback(page, 'pick', {
+    task,
+    stop,
+    t: (zh: string) => zh,
+    invoke: () =>
+      new Promise<string>((resolve) => {
+        count++;
+        finish = resolve;
+      }),
+    edit: (k: string, path: string) => {
+      assert.equal(lock.current, false);
+      changes.push(k, path);
+    },
+    setError: (e: string) => assert.fail(e),
+  });
+  const dialog = pick('dst', true);
+  assert.equal(lock.current, true);
+  await pick('dst', true);
+  assert.equal(count, 1);
+  finish('/chosen');
+  await dialog;
+  assert.deepEqual(changes, ['dst', '/chosen']);
+  const cancelled = pick('dst', true);
+  stop.current = true;
+  finish('/ignored');
+  await cancelled;
+  assert.deepEqual(changes, ['dst', '/chosen']);
 });

@@ -10,23 +10,8 @@ import { workspaceErrorText } from './workspace-errors';
 import type { SourceEditState } from './source-edits';
 import { useSourceChoicePrompt } from './source-guard';
 
-/** 选来打开源码的本地程序（VS Code、记事本……）；空着就用系统默认程序。每台机器各记各的。 */
-const EDITOR_KEY = 'colm.externalEditor';
-function storedEditor(): string {
-  try {
-    return globalThis.localStorage?.getItem(EDITOR_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-function storeEditor(app: string) {
-  try {
-    if (app) globalThis.localStorage?.setItem(EDITOR_KEY, app);
-    else globalThis.localStorage?.removeItem(EDITOR_KEY);
-  } catch {
-    /* 存不下就只在这次会话里用 */
-  }
-}
+// Matches the native picker's session-scoped authorization.
+let sessionEditor = '';
 type Snapshot = { applied: { short?: string; files: string[] } | null };
 type Commit = {
   id?: string;
@@ -152,7 +137,7 @@ export default function CodeWorkspace({
     [preset, setPreset] = useState('default'),
     [pkg, setPkg] = useState('colm-core'),
     [caseDir, setCaseDir] = useState(state.selectedCase?.entry.dir ?? ''),
-    [editor, setEditor] = useState(storedEditor),
+    [editor, setEditor] = useState(sessionEditor),
     [snapshotNote, setSnapshotNote] = useState('');
   const lock = useRef(false),
     epoch = useRef({ active: false });
@@ -237,7 +222,7 @@ export default function CodeWorkspace({
   async function chooseEditor() {
     const app = await invoke<string | null>('pick_file', { key: 'external-editor' });
     if (!app) return;
-    storeEditor(app);
+    sessionEditor = app;
     setEditor(app);
   }
   async function execute(fn: () => Promise<unknown>, refresh = true) {
@@ -655,7 +640,8 @@ export default function CodeWorkspace({
                 variant="ghost"
                 disabled={disabled || busy}
                 onClick={() => {
-                  storeEditor('');
+                  void invoke('clear_workspace_editor').catch((e) => setError(String(e)));
+                  sessionEditor = '';
                   setEditor('');
                 }}
               >

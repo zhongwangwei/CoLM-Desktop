@@ -94,7 +94,7 @@ class StationTableTests(unittest.TestCase):
               <numFmt numFmtId="160" formatCode="{id_format}"/>
               <numFmt numFmtId="161" formatCode="0.0%"/></numFmts><cellXfs>
               <xf numFmtId="0"/><xf numFmtId="22"/><xf numFmtId="160"/>
-              <xf numFmtId="10"/><xf numFmtId="161"/></cellXfs></styleSheet>""")
+              <xf numFmtId="10"/><xf numFmtId="161"/><xf numFmtId="20"/></cellXfs></styleSheet>""")
             z.writestr("xl/sharedStrings.xml", '<sst xmlns="x"><si><t>site_id</t></si></sst>')
             z.writestr("xl/worksheets/2.xml", f"""<worksheet xmlns="x"><sheetData>
               <row r="1"><c r="A1" t="s"><v>0</v></c>
@@ -102,6 +102,54 @@ class StationTableTests(unittest.TestCase):
               <c r="C1" t="inlineStr"><is><t>{label}</t></is></c></row>
               <row r="2"><c r="A2" s="2"><v>1</v></c>{cell}</row></sheetData></worksheet>""")
         return book
+
+    def test_ambiguous_aliases_are_selectable_except_for_join_keys(self):
+        source = self.root / "met.csv"
+        source.write_text("site_id,time(UTC),time(BJT),IGBP,USGS,lat,latitude\nA,0,8,1,2,31,32\n")
+        labels = prepare(source, self.out, {})["preview"][0]
+        self.assertEqual(labels, ["site_id", "time_UTC", "time_BJT", "IGBP", "USGS", "lat", "latitude"])
+        site = self.root / "sites.csv"
+        site.write_text("site_id,lat\nA,31\n")
+        self.out.unlink()
+        with self.assertRaisesRegex(ValueError, "多列.*lat"):
+            prepare(source, self.out, {"site_path": str(site)})
+
+    def test_gb18030_after_ascii_prefix(self):
+        source = self.root / "met.csv"
+        source.write_text("#" + "a" * 70000 + "\n站号,lat\n甲,31\n", encoding="gb18030")
+        self.assertEqual(prepare(source, self.out, {})["preview"][1], ["甲", "31"])
+
+    def test_join_offset_as_hours_and_signed_minutes(self):
+        site = self.root / "sites.csv"
+        site.write_text("site_id,utc_offset\nA,+08:00\nB,-00:30\n")
+        source = self.root / "met.csv"
+        source.write_text("site_id,utc_offset\nA,8\nB,-0.5\n")
+        self.assertEqual(prepare(source, self.out, {"site_path": str(site)})["preview"][2], ["B", "-0.5"])
+        self.out.unlink()
+        source.write_text("site_id,utc_offset\nA,+08:30\n")
+        with self.assertRaisesRegex(ValueError, "utc_offset.*不符"):
+            prepare(source, self.out, {"site_path": str(site)})
+
+    def test_split_clock_uses_separate_date_and_rounds_into_next_day(self):
+        for date, serial, expected in [("20240229", "45292.5", "2024-02-29T12:00:00"),
+                                       ("20240229", "0.99999999", "2024-03-01T00:00:00"),
+                                       ("2024/2/9", "0.99999999", "2024-02-10T00:00:00")]:
+            book = self.workbook(f'<c r="B2" s="5"><v>{serial}</v></c><c r="C2" t="str"><v>{date}</v></c>', label="date")
+            self.assertEqual(prepare(book, self.out, {})["preview"][1][1], expected)
+            self.out.unlink()
+
+    def test_units_only_remove_outer_pairs_and_skip_empty_placeholders(self):
+        source = self.root / "units.csv"
+        source.write_text("time,SWdown,RH,Qair,LWdown\n-,W/(m2),（）,【 】,[W/(m2)]\n202401010000,0,80,0.01,300\n", encoding="utf8")
+        labels = prepare(source, self.out, {"units_row": 2})["preview"][0]
+        self.assertEqual(labels, ["time", "SWdown[W/(m2)]", "RH", "Qair", "LWdown[W/(m2)]"])
+
+    def test_percent_with_fullwidth_units_row(self):
+        for units in ("（%）", "【%】"):
+            book = self.workbook(f'<c r="C2" t="str"><v>{units}</v></c></row><row r="3">'
+                                 '<c r="C3" s="3"><v>0.8</v></c>', label="RH")
+            self.assertEqual(prepare(book, self.out, {"units_row": 2})["preview"][1][2], "80.0")
+            self.out.unlink()
 
     def test_percentage_unit_and_multisection_padded_id(self):
         for style, unit, expected in [(3, "[%]", 80), (4, "（％）", 80), (3, "[1]", 0.8)]:

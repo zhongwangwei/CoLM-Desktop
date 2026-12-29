@@ -102,6 +102,26 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
+pub(crate) fn validate_experiment_ids(cfg: &ColmConfig, errors: &mut Vec<String>) {
+    let shared = cfg
+        .time
+        .spinup
+        .as_ref()
+        .is_some_and(|s| s.mode == SpinupMode::SharedPrefix);
+    let mut seen_exp = BTreeSet::new();
+    for exp in &cfg.experiments {
+        if let Err(err) = colm_case::validate_case_name(&exp.id) {
+            errors.push(format!("experiment id {:?} is invalid: {err}", exp.id));
+        }
+        if !seen_exp.insert(exp.id.clone()) {
+            errors.push(format!("duplicate experiment id {:?}", exp.id));
+        }
+        if shared && exp.id.eq_ignore_ascii_case("spinup") {
+            errors.push("experiment id spinup conflicts with the shared pre-run directory".into());
+        }
+    }
+}
+
 /// Validate a loaded YAML configuration. When `check_paths` is true and `execution.host` is unset,
 /// referenced input files and directories are verified to exist locally.
 pub fn validate_config(loaded: &LoadedConfig, check_paths: bool) -> ValidationReport {
@@ -109,7 +129,7 @@ pub fn validate_config(loaded: &LoadedConfig, check_paths: bool) -> ValidationRe
     let mut warnings = Vec::new();
     let cfg = &loaded.config;
 
-    validate_single(cfg, &mut errors);
+    validate_single(cfg, &mut errors, &mut warnings);
 
     let do_path_check = check_paths && cfg.execution.host.is_none();
     if check_paths && cfg.execution.host.is_some() {
@@ -122,18 +142,16 @@ pub fn validate_config(loaded: &LoadedConfig, check_paths: bool) -> ValidationRe
         validate_paths(cfg, &mut errors, &mut warnings);
     }
 
-    let mut seen_exp = BTreeSet::new();
+    validate_experiment_ids(cfg, &mut errors);
     for exp in &cfg.experiments {
-        if let Err(err) = colm_case::validate_case_name(&exp.id) {
-            errors.push(format!("experiment id {:?} is invalid: {err}", exp.id));
-        }
-        if !seen_exp.insert(exp.id.clone()) {
-            errors.push(format!("duplicate experiment id {:?}", exp.id));
-        }
         match loaded.materialize_overrides(&exp.overrides) {
             Ok((_raw, exp_cfg)) => {
                 let mut exp_errors = Vec::new();
-                validate_single(&exp_cfg, &mut exp_errors);
+                let mut exp_warnings = Vec::new();
+                validate_single(&exp_cfg, &mut exp_errors, &mut exp_warnings);
+                for w in exp_warnings {
+                    warnings.push(format!("experiment {:?}: {w}", exp.id));
+                }
                 for e in exp_errors {
                     errors.push(format!("experiment {:?}: {e}", exp.id));
                 }
@@ -167,7 +185,8 @@ pub fn validate_config(loaded: &LoadedConfig, check_paths: bool) -> ValidationRe
     }
 }
 
-pub(crate) fn validate_time(cfg: &ColmConfig) -> Result<()> {
+/// Returns true when inline spin-up consumes the entire simulation window.
+pub(crate) fn validate_time(cfg: &ColmConfig) -> Result<bool> {
     use anyhow::Context;
     let run = &cfg.time.run;
     let start = SimpleDate::parse(&run.start).context("time.run.start")?;
@@ -182,7 +201,7 @@ pub(crate) fn validate_time(cfg: &ColmConfig) -> Result<()> {
         bail!("time.run.start must be strictly before time.run.end (including seconds)");
     }
     let Some(sp) = &cfg.time.spinup else {
-        return Ok(());
+        return Ok(false);
     };
     match sp.mode {
         SpinupMode::Off => {}
@@ -193,6 +212,19 @@ pub(crate) fn validate_time(cfg: &ColmConfig) -> Result<()> {
             if sp.years.unwrap_or(0) == 0 || sp.repeat.unwrap_or(0) == 0 {
                 bail!("time.spinup.mode=inline requires positive years and repeat");
             }
+            let (year, month, day, seconds) = colm_case::spinup_cutoff(
+                (
+                    start.year,
+                    start.month,
+                    start.day,
+                    run.start_sec.unwrap_or(0),
+                ),
+                colm_case::Spinup {
+                    years: sp.years.unwrap_or(0),
+                    repeat: sp.repeat.unwrap_or(0),
+                },
+            )?;
+            return Ok((SimpleDate { year, month, day }).restart_time(seconds)? >= last);
         }
         SpinupMode::SharedPrefix => {
             let ss = SimpleDate::parse(
@@ -216,7 +248,7 @@ pub(crate) fn validate_time(cfg: &ColmConfig) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(crate) fn validate_history_vars(cfg: &ColmConfig) -> Result<()> {
@@ -248,7 +280,89 @@ pub(crate) fn validate_history_vars(cfg: &ColmConfig) -> Result<()> {
     Ok(())
 }
 
-fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>) {
+pub(crate) fn validate_scheduler_fields(cfg: &ColmConfig, root: &str) -> Result<()> {
+    if let Some(host) = &cfg.execution.host {
+        if host.is_empty()
+            || host.starts_with('-')
+            || host.contains([':', '/', '\\'])
+            || host.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            bail!("execution.host must be an SSH alias or user@host");
+        }
+    }
+    if !cfg.execution.target.is_scheduler() {
+        return Ok(());
+    }
+    if root.chars().any(char::is_control) {
+        bail!("scheduler output path must not contain control characters");
+    }
+    // PBS parses commas in -v CASE_DIR=...,YEAR=... even after shell quoting.
+    if cfg.execution.target == crate::ExecutionTarget::Pbs
+        && (root.contains(',')
+            || cfg.name.contains(',')
+            || cfg.experiments.iter().any(|exp| exp.id.contains(',')))
+    {
+        bail!("PBS case paths cannot contain commas in the root, case name or experiment ID");
+    }
+    let Some(res) = &cfg.execution.resources else {
+        return Ok(());
+    };
+    for (field, value) in [
+        ("partition", &res.partition),
+        ("account", &res.account),
+        ("time", &res.time),
+        ("mem", &res.mem),
+        ("exclude", &res.exclude),
+    ] {
+        if value
+            .as_ref()
+            .is_some_and(|s| s.is_empty() || s.chars().any(|c| c.is_control() || c.is_whitespace()))
+        {
+            bail!("execution.resources.{field} must be a single non-empty token");
+        }
+    }
+    for directive in &res.directives {
+        if !directive.starts_with('-') || directive.chars().any(char::is_control) {
+            bail!("execution.resources.directives must be single lines starting with '-'");
+        }
+    }
+    for (key, value) in &res.env {
+        if key.is_empty()
+            || key.starts_with(|c: char| c.is_ascii_digit())
+            || !key.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+        {
+            bail!("invalid execution.resources.env variable name {key:?}");
+        }
+        if value.contains('\0') {
+            bail!("execution.resources.env values cannot contain NUL");
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_hybrid_ranks(cfg: &ColmConfig) -> Result<()> {
+    if cfg.case.kind.is_spatial()
+        && cfg.modules.hybrid.is_some()
+        && cfg.execution.target.is_scheduler()
+        && cfg
+            .execution
+            .resources
+            .as_ref()
+            .is_some_and(|r| r.nodes.unwrap_or(1) > 1 || r.ntasks_per_node.unwrap_or(1) > 1)
+    {
+        bail!("modules.hybrid requires a single rank for spatial scheduler runs");
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_evaluation(cfg: &ColmConfig) -> Result<()> {
+    if let Some(eval) = &cfg.evaluation {
+        eval.metrics_args(&eval.obs, &cfg.time.run)?;
+    }
+    Ok(())
+}
+
+fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
     if let Err(err) = validate_history_vars(cfg) {
         errors.push(err.to_string());
     }
@@ -551,8 +665,22 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>) {
             errors.push(format!("time.timestep_s must be positive, got {dt}"));
         }
     }
-    if let Err(err) = validate_time(cfg) {
-        errors.push(format!("{err:#}"));
+    match validate_time(cfg) {
+        Err(err) => errors.push(format!("{err:#}")),
+        Ok(true)
+            if cfg
+                .case
+                .output
+                .hist_freq
+                .as_deref()
+                .is_none_or(|f| !f.eq_ignore_ascii_case("none")) =>
+        {
+            warnings.push(
+                "inline spinup covers the entire run; no history records will be written"
+                    .to_owned(),
+            );
+        }
+        _ => {}
     }
 
     // CDR module validation.
@@ -564,7 +692,16 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>) {
         }
     }
 
+    if let Err(err) = validate_evaluation(cfg) {
+        errors.push(format!("{err:#}"));
+    }
     // Execution & resources validation.
+    if let Err(err) = validate_scheduler_fields(cfg, &cfg.paths.root) {
+        errors.push(err.to_string());
+    }
+    if let Err(err) = validate_hybrid_ranks(cfg) {
+        errors.push(err.to_string());
+    }
     if let Some(res) = &cfg.execution.resources {
         if let Some(0) = res.nodes {
             errors.push("execution.resources.nodes must be >= 1".to_owned());

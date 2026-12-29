@@ -635,6 +635,7 @@ fn chat(
                     }
                 }
                 Outbound::Error { message } => {
+                    expected_resume = None;
                     cancel_remote(&remote_job);
                     if let Some(reply) = password.take() {
                         discard_password_line = true;

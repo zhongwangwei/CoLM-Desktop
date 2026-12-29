@@ -539,12 +539,14 @@ export default function StationGapReport({
   const id = useId();
   const [preview, setPreview] = useState<{
     report: GapReport;
+    path?: string;
     data?: Preview;
     error?: string;
     busy?: boolean;
   }>();
-  const current = preview?.report === report ? preview.data : undefined;
-  const busy = preview?.report === report && preview.busy;
+  const active = preview?.report === report && preview.path === path ? preview : undefined;
+  const current = active?.data;
+  const busy = active?.busy;
   const title = en ? 'Preview' : '查看';
   const limit = report.humidity_limit;
   const rain = report.variables.find((v) => v.slot === 4 && v.missing > 0);
@@ -582,13 +584,16 @@ export default function StationGapReport({
   if (path) columns.push(['unresolved', en ? 'Unresolved' : '未解决']);
   async function load(variable: string, focus?: number) {
     const previous = current?.variable === variable ? current : undefined;
-    setPreview({ report, busy: true, data: previous });
+    const pending = { report, path, busy: true, data: previous };
+    setPreview(pending);
     try {
       const data = await invoke<Preview>('station_gap_preview', { path, variable, focus });
-      setPreview({ report, data });
+      setPreview((old) => (old === pending ? { report, path, data } : old));
       return data;
     } catch (e) {
-      setPreview({ report, data: previous, error: String(e) });
+      setPreview((old) =>
+        old === pending ? { report, path, data: previous, error: String(e) } : old,
+      );
       throw e;
     }
   }
@@ -671,9 +676,7 @@ export default function StationGapReport({
       )}
       <MethodReport report={report} en={en} preview={!path} />
       {busy && <p role="status">{en ? 'Reading preview…' : '正在读取预览…'}</p>}
-      {preview?.report === report && path && preview.error && (
-        <Notice tone="error">{preview.error}</Notice>
-      )}
+      {path && active?.error && <Notice tone="error">{active.error}</Notice>}
       {path && current && (
         <>
           <p className="muted">

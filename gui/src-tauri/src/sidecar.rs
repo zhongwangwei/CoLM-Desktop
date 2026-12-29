@@ -696,21 +696,6 @@ impl RunProcesses {
         }
     }
 
-    /// 正在本机运行或准备运行的算例目录（研究的 `study:` 键不是算例目录，不算）。
-    fn active_case_dirs(&self) -> Result<Vec<String>, String> {
-        let state = self
-            .inner
-            .lock()
-            .map_err(|_| "run process registry poisoned")?;
-        Ok(state
-            .pids
-            .keys()
-            .chain(state.pending.iter())
-            .filter(|key| !key.starts_with("study:"))
-            .cloned()
-            .collect())
-    }
-
     pub(crate) fn cancel(&self, keys: Option<Vec<String>>) -> Result<usize, String> {
         let keys = keys
             .map(|keys| {
@@ -771,37 +756,43 @@ pub(crate) fn install_run_registry(processes: &RunProcesses) {
     let _ = RUN_REGISTRY.set(processes.clone());
 }
 
-fn canonical_or_self(path: &std::path::Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// 要写的文件落在某个正在本机运行的算例目录里时拒绝。远程运行用的是上传时的快照，不拦。
-pub(crate) fn refuse_writes_into_running_cases(paths: &[&std::path::Path]) -> Result<(), String> {
+/// Check all targets before the first write, then block new launches until publication finishes.
+/// Remote runs use uploaded snapshots, and study keys do not name case directories.
+pub(crate) fn with_case_writes<T>(
+    paths: &[&std::path::Path],
+    write: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let Some(processes) = RUN_REGISTRY.get() else {
-        return Ok(());
+        return write();
     };
-    let running = processes.active_case_dirs()?;
-    if running.is_empty() {
-        return Ok(());
-    }
-    let running: Vec<PathBuf> = running
-        .iter()
-        .map(|dir| canonical_or_self(std::path::Path::new(dir)))
+    let state = processes
+        .inner
+        .lock()
+        .map_err(|_| "run process registry poisoned")?;
+    let running: Vec<_> = state
+        .pids
+        .keys()
+        .chain(&state.pending)
+        .filter(|key| !key.starts_with("study:"))
+        .map(std::path::Path::new)
         .collect();
-    for path in paths {
-        // 文件本身可能还不存在：按所在目录规范化。
-        let target = match (path.parent(), path.file_name()) {
-            (Some(parent), Some(name)) => canonical_or_self(parent).join(name),
-            _ => canonical_or_self(path),
-        };
-        if let Some(dir) = running.iter().find(|dir| target.starts_with(dir)) {
-            return Err(format!(
-                "算例正在运行，等它结束或停止后再改配置：{}",
-                dir.display()
-            ));
+    if !running.is_empty() {
+        for path in paths {
+            // Resolve aliases even if the final directory has not yet been created.
+            let target = PathBuf::from(creation_key(&path.to_string_lossy())?);
+            if let Some(dir) = running.iter().find(|dir| target.starts_with(dir)) {
+                return Err(format!(
+                    "算例正在运行，等它结束或停止后再改配置：{}",
+                    dir.display()
+                ));
+            }
         }
     }
-    Ok(())
+    write()
+}
+
+pub(crate) fn refuse_writes_into_running_cases(paths: &[&std::path::Path]) -> Result<(), String> {
+    with_case_writes(paths, || Ok(()))
 }
 
 pub(crate) fn sidecar_command(program: impl AsRef<OsStr>) -> std::process::Command {
@@ -1519,6 +1510,7 @@ fn stop_registered_child(pid: u32) -> Result<(), String> {
 
 /// 终止所有登记的子进程（远程与数据准备）；返回成功发出终止的个数。关窗/退出时调用。
 pub(crate) fn cancel_detached_children() -> Result<usize, String> {
+    PREPARATION_EPOCH.fetch_add(1, Ordering::AcqRel);
     let migrations = migration_processes().cancel(None);
     let detached = cancel_children_where(|_| true);
     Ok(migrations? + detached?)
@@ -1589,9 +1581,28 @@ pub(crate) fn cancel_remote_creation_children(key: &str) -> Result<usize, String
     cancel_children_where(|owner| *owner == ChildOwner::RemoteCreation(key.to_owned()))
 }
 
-/// 停掉准备页正在跑的数据准备。返回终止的进程数；0 表示没有在跑的（例如已经结束）。
+// A publication spans several children. Stop must also cover the gaps between them.
+static PREPARATION_EPOCH: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) struct PreparationToken(usize);
+
+impl PreparationToken {
+    pub(crate) fn new() -> Self {
+        Self(PREPARATION_EPOCH.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.0 != PREPARATION_EPOCH.load(Ordering::Acquire) {
+            return Err("已停止：数据准备被中断 / Data preparation stopped".into());
+        }
+        Ok(())
+    }
+}
+
+/// 停掉准备页正在跑的数据准备。返回终止的进程数；校验阶段可能没有可终止的准备进程。
 #[tauri::command]
 pub fn cancel_preparation() -> Result<usize, String> {
+    PREPARATION_EPOCH.fetch_add(1, Ordering::AcqRel);
     cancel_children_where(|owner| *owner == ChildOwner::Preparation)
 }
 

@@ -807,6 +807,8 @@ fn the_checkout_is_found_and_the_build_script_is_locked_and_complete() {
     assert!(script.contains("flock 9"));
     assert!(script.contains("CARGO_TARGET_DIR='/data/colm/target'"));
     assert!(script.contains("--release --locked -j 32"));
+    assert!(script.find("flock 7").unwrap() < script.find("colm_build()").unwrap());
+    assert!(script.find("mv -f -- \"$stage/$b\"").unwrap() < script.find("exec 7>&-").unwrap());
     for (package, binary) in BINARIES {
         assert!(
             script.contains(&format!("-p {package} --bin {binary}")),
@@ -1109,9 +1111,9 @@ fn staged_docs_reject_archive_links() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Run `ensure_script` with a `cargo` that records its arguments, and return them.
+/// Run `ensure_script` with a `cargo` that records its arguments.
 #[cfg(unix)]
-fn cargo_arguments_of_a_build(root: &Path, vendor: bool) -> String {
+fn mock_build(root: &Path, vendor: bool, setup: &str) -> std::process::Output {
     let root_s = root.to_str().unwrap();
     let src = root.join("engine/abc/src");
     std::fs::create_dir_all(&src).unwrap();
@@ -1125,29 +1127,81 @@ fn cargo_arguments_of_a_build(root: &Path, vendor: bool) -> String {
     let release = root.join("target/release");
     std::fs::create_dir_all(&release).unwrap();
     for (_, binary) in BINARIES {
-        std::fs::write(release.join(binary), "").unwrap();
+        std::fs::write(release.join(binary), "binary").unwrap();
+        std::fs::set_permissions(
+            release.join(binary),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
     }
     let mocks = format!(
-        "flock() {{ :; }}\nrustc() {{ :; }}\ncmake() {{ echo 'cmake version 4.4.4'; }}\n\
+        "flock() {{ :; }}\ntouch \"$HOME/libstd-test.rlib\"\nrustc() {{ echo \"$HOME\"; }}\ncmake() {{ echo 'cmake version 4.4.4'; }}\n\
          cargo() {{ [ \"$1\" = --version ] || printf '%s\\n' \"$@\" > {}; }}\ncd {}\n",
         crate::ssh::quote(&format!("{root_s}/arguments")),
         crate::ssh::quote(root_s)
     );
-    let output = Command::new("bash")
+    Command::new("bash")
         .arg("-c")
         .arg(format!(
-            "set -e\n{mocks}{}",
+            "{mocks}{setup}\n{}",
             ensure_script(root_s, "abc", 4)
         ))
         .env("HOME", root)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+#[cfg(unix)]
+fn cargo_arguments_of_a_build(root: &Path, vendor: bool) -> String {
+    let output = mock_build(root, vendor, "set -e");
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
     std::fs::read_to_string(root.join("arguments")).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupted_source_repair_never_reuses_a_mixed_set_of_binaries() {
+    let root = std::env::temp_dir().join(format!("colm-engine-repair-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    cargo_arguments_of_a_build(&root, false);
+    let bin = root.join("engine/abc/bin");
+    std::fs::remove_file(bin.join("colm-cli")).unwrap();
+    std::fs::write(bin.join("mksrfdata-rs"), "old").unwrap();
+    let failed = mock_build(
+        &root,
+        false,
+        r#"mv() { case "$3" in */mksrfdata-rs) return 37;; esac; command mv "$@"; }"#,
+    );
+    assert_eq!(failed.status.code(), Some(37), "{failed:?}");
+    assert!(bin.join("colm-cli").is_file());
+    assert_eq!(
+        std::fs::read_to_string(bin.join("mksrfdata-rs")).unwrap(),
+        "old"
+    );
+    std::fs::remove_file(root.join("arguments")).unwrap();
+    cargo_arguments_of_a_build(&root, false);
+    assert_eq!(
+        std::fs::read_to_string(bin.join("mksrfdata-rs")).unwrap(),
+        "binary"
+    );
+    let prebuilt = root.join("engine/pre-abc");
+    std::fs::rename(root.join("engine/abc"), &prebuilt).unwrap();
+    let ready = || {
+        Command::new("bash")
+            .args(["-c", &ensure_script(root.to_str().unwrap(), "pre-abc", 4)])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(!ready());
+    std::fs::write(prebuilt.join(".upload-complete"), "").unwrap();
+    assert!(ready());
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]

@@ -217,6 +217,7 @@ pub fn check(
 /// 必须在当前提交上通过——否则界面认识的 namelist 字段、history 变量、地类表和代码对不上。
 const GENERATED_SOURCES: &[&str] = &[
     NAMELIST_SOURCE,
+    MATERIAL_NAMELIST_SOURCE,
     "vendor/CoLM202X/main/MOD_Hist.F90",
     "vendor/CoLM202X/main/MOD_Const_LC.F90",
     "vendor/CoLM202X/main/MOD_MonthlyinSituCO2MaunaLoa.F90",

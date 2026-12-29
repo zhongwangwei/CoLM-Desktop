@@ -2183,7 +2183,7 @@ impl RiverMaterials {
             };
             let volwater = cell_volume(net, levee, i, &cell);
             let has_levee = levee.is_some_and(|l| l.has[i])
-                && !reservoir.is_some_and(|r| r.of_catchment[i].is_some());
+                && reservoir.is_none_or(|r| r.of_catchment[i].is_none());
             let lev_vol = if has_levee {
                 cell.levsto.unwrap_or(0.0).max(0.0)
             } else {

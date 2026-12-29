@@ -16,7 +16,7 @@ case:
     met_file: examples/Forcing/AT-Neu_2010-2012_FLUXNET-CH4_Met.nc
     # 若无现成 site_file，可只填 lon/lat 由 site-new 从 rawdata 抽取：
     # lon: 11.3175
-    # lat: 47.1167
+    # lat: 47.1166
     # landtype: 10
   # 其他三种网格模式范例（latlon / unstructured / catchment）可通过
   # `colm-cli config init` 生成完整注释模板。
@@ -36,7 +36,7 @@ forcing:
     DEF_forcing%HEIGHT_Q: 3.0
 
 time:
-  greenwich: false
+  greenwich: true
   timestep_s: 1800
   spinup:
     mode: inline

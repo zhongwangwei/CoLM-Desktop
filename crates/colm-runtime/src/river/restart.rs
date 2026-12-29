@@ -3,7 +3,7 @@
 //! schema 2（无水库、材料）：标记、`gridriver_ucatch_identity`、
 //! `wdsrf_ucat`、`veloc_riv`、`acctime_rnof`、`acc_rnof_uc`、`volwater_ucat`；
 //! 开堤防时再加 `levsto`（`gridriver_restart_feature_levee = 1`），开分汊时再加
-//! `wdsrf_ucat_prev` 与路径的 `bif_path_signature`、`pth_veloc`、`pth_momen`
+//! `wdsrf_ucat_prev`（无路径时可省略），区域内有路径时再加 `bif_path_signature`、`pth_veloc`、`pth_momen`
 //! （`gridriver_restart_feature_bifurcation = 1`）。
 
 use std::path::Path;
@@ -102,8 +102,8 @@ pub fn read_river_state(
         .variable("acctime_rnof")
         .with_context(|| format!("{} has no acctime_rnof", path.display()))?
         .get_values::<f64, _>(..)?;
+    let wdsrf = read_vector(&file, "wdsrf_ucat", n, path)?;
     let state = RiverState {
-        wdsrf: read_vector(&file, "wdsrf_ucat", n, path)?,
         veloc: read_vector(&file, "veloc_riv", n, path)?,
         acc_rnof: read_vector(&file, "acc_rnof_uc", n, path)?,
         volwater: read_vector(&file, "volwater_ucat", n, path)?,
@@ -131,7 +131,6 @@ pub fn read_river_state(
             }
             _ => None,
         },
-        // 标记为 1 时上一子步水深与路径状态都必须在；签名由构造模型时核对。
         volresv: match reservoir {
             Some(reservoir) if !reservoir.is_empty() => {
                 let identity = file
@@ -161,25 +160,48 @@ pub fn read_river_state(
                     .get_values::<f64, _>(..)
                     .with_context(|| format!("cannot read {name} from {}", path.display()))
             };
-            let wdsrf_prev = read_vector(&file, "wdsrf_ucat_prev", n, path)?;
+            // Fortran 与 colm-init 在区内没有分汊路径时省略上一子步水深。
+            // RiverModel::new 仍核对实际路径签名，拒绝对有路径的网络加载空状态。
+            let no_paths = file.dimension("bifurcation_pathway").is_none()
+                && file.dimension("bifurcation_level").is_none()
+                && file.dimension("bifurcation_signature_field").is_none()
+                && ["pth_veloc", "pth_momen", "bif_path_signature"]
+                    .iter()
+                    .all(|name| file.variable(name).is_none());
+            let wdsrf_prev = if no_paths && file.variable("wdsrf_ucat_prev").is_none() {
+                wdsrf.clone()
+            } else {
+                read_vector(&file, "wdsrf_ucat_prev", n, path)?
+            };
             ensure!(
                 wdsrf_prev.iter().all(|w| w.is_finite() && *w >= 0.0),
                 "GridRiverLake restart has invalid wdsrf_ucat_prev"
             );
-            let levels = file
-                .dimension("bifurcation_level")
-                .with_context(|| format!("{} has no bifurcation_level", path.display()))?
-                .len();
+            let levels = if no_paths {
+                0
+            } else {
+                file.dimension("bifurcation_level")
+                    .with_context(|| format!("{} has no bifurcation_level", path.display()))?
+                    .len()
+            };
+            let path_data = |name: &str| {
+                if no_paths {
+                    Ok(Vec::new())
+                } else {
+                    matrix(name)
+                }
+            };
             Some(BifurcationState {
                 levels,
                 wdsrf_prev,
-                veloc: matrix("pth_veloc")?,
-                momen: matrix("pth_momen")?,
-                signature: matrix("bif_path_signature")?,
+                veloc: path_data("pth_veloc")?,
+                momen: path_data("pth_momen")?,
+                signature: path_data("bif_path_signature")?,
             })
         } else {
             None
         },
+        wdsrf,
     };
     if let Some(levsto) = &state.levsto {
         ensure!(
@@ -316,9 +338,13 @@ pub fn write_river_state(
         vector(&mut file, "levsto", &["ucatch"], levsto, true)?;
     }
     // `write_bifurcation_restart`：二维量用 `ncio_write_serial`（压缩、不带缺测属性）。
-    if let Some(bif) = &state.bifurcation {
+    if let Some(bif) = state.bifurcation.as_ref().filter(|b| !b.veloc.is_empty()) {
         let levels = bif.levels;
-        let paths = bif.veloc.len() / levels.max(1);
+        ensure!(
+            levels > 0 && bif.veloc.len() % levels == 0,
+            "invalid bifurcation restart shape"
+        );
+        let paths = bif.veloc.len() / levels;
         file.add_dimension("bifurcation_signature_field", 4 + 3 * levels)?;
         file.add_dimension("bifurcation_level", levels)?;
         file.add_dimension("bifurcation_pathway", paths)?;
@@ -424,9 +450,16 @@ pub fn write_river_history(path: &Path, history: &RiverHistory) -> Result<()> {
         }
     }
     // 分汊路径的累加（`ncio_write_serial` 的二维量，不带缺测属性）。
-    if let (Some(lev), Some(acctime)) = (&history.bifflw_lev, &history.bifflw_acctime) {
+    if let (Some(lev), Some(acctime)) = (
+        &history.bifflw_lev,
+        history.bifflw_acctime.as_ref().filter(|t| !t.is_empty()),
+    ) {
         let paths = acctime.len();
-        file.add_dimension("bifurcation_level", lev.len() / paths.max(1))?;
+        ensure!(
+            !lev.is_empty() && lev.len() % paths == 0,
+            "invalid bifurcation history shape"
+        );
+        file.add_dimension("bifurcation_level", lev.len() / paths)?;
         file.add_dimension("bifurcation_pathway", paths)?;
         file.add_dimension("bifurcation_history_scalar", 1)?;
         file.add_variable::<f64>(
@@ -445,8 +478,8 @@ pub fn write_river_history(path: &Path, history: &RiverHistory) -> Result<()> {
 }
 
 /// 读回河道 history 旁车（`read_gridriverlake_hist_restart`，`strict`：十个量都必须在，
-/// 开堤防时 `hist_levsto/levdph` 也必须在，开分汊时 `hist_bifout/bifflw_lev/bifflw_acctime`
-/// 也必须在；`bifurcation = (路径数, 层数)`）。
+/// 开堤防时要求 `hist_levsto/levdph`，开分汊时要求 `hist_bifout`，
+/// 有路径时再读 `hist_bifflw_lev/hist_bifflw_acctime`。`bifurcation = (路径数, 层数)`）。
 pub fn read_river_history(
     path: &Path,
     n: usize,
@@ -461,7 +494,14 @@ pub fn read_river_history(
         .collect::<Result<Vec<_>>>()?
         .into_iter();
     let mut next = || fields.next().expect("ten river-history fields");
-    // 没有水库时上游不写这几项（`totalnumresv > 0` 才写）。
+    // 空路径与空水库表都只有内存中的空向量，文件中没有矩阵。
+    let read_path = |name: &str, len: usize| {
+        if len == 0 {
+            Ok(Vec::new())
+        } else {
+            read_vector(&file, name, len, path)
+        }
+    };
     let read_resv = |name: &str| -> Result<Option<Vec<f64>>> {
         match reservoirs {
             Some(0) => Ok(Some(Vec::new())),
@@ -490,10 +530,10 @@ pub fn read_river_history(
             .map(|_| read_vector(&file, "hist_bifout", n, path))
             .transpose()?,
         bifflw_lev: bifurcation
-            .map(|(paths, levels)| read_vector(&file, "hist_bifflw_lev", paths * levels, path))
+            .map(|(paths, levels)| read_path("hist_bifflw_lev", paths * levels))
             .transpose()?,
         bifflw_acctime: bifurcation
-            .map(|(paths, _)| read_vector(&file, "hist_bifflw_acctime", paths, path))
+            .map(|(paths, _)| read_path("hist_bifflw_acctime", paths))
             .transpose()?,
         acctime_resv: read_resv("hist_acctime_resv")?,
         volresv: read_resv("hist_volresv")?,
@@ -570,7 +610,7 @@ pub fn write_river_materials(
     let n = network.len();
     vector(&mut file, "mt_numucat_meta", &vec![n as f64; n])?;
     let gdid = (0..n)
-        .map(|i| f64::from((network.y[i] - 1) * network.nlon as i32 + network.x[i]))
+        .map(|i| network.grid_id(i) as f64)
         .collect::<Vec<_>>();
     vector(&mut file, "mt_ucat_gdid_meta", &gdid)?;
     let next = network
@@ -721,13 +761,13 @@ pub fn read_river_materials(
     let gdid = vector("mt_ucat_gdid_meta", true)?.expect("required");
     let next = vector("mt_ucat_next_meta", true)?.expect("required");
     let matches = (0..n).all(|i| {
-        let expect_gdid = (network.y[i] - 1) * network.nlon as i32 + network.x[i];
+        let expect_gdid = network.grid_id(i) as f64;
         let expect_next = if network.next[i] >= 0 {
             network.next[i] + 1
         } else {
             network.next[i]
         };
-        gdid[i].round() as i32 == expect_gdid && next[i].round() as i32 == expect_next
+        gdid[i] == expect_gdid && next[i].round() as i32 == expect_next
     });
     ensure!(
         matches,

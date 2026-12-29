@@ -256,6 +256,8 @@ fn evidence_at_end_of_large_audit_is_usable() {
     let mut file = std::fs::File::create(&audit).unwrap();
     let unrelated =
         json!({"event":{"type":"assistant_delta","text":"x".repeat(1024)}}).to_string() + "\n";
+    writeln!(file, "{{torn").unwrap();
+    writeln!(file, "{}", "x".repeat(600 * 1024)).unwrap();
     for _ in 0..9000 {
         file.write_all(unrelated.as_bytes()).unwrap();
     }

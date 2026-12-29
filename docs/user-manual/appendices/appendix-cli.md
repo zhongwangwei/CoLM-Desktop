@@ -12,7 +12,7 @@
 | 4 | `colm-cli config init [--kind latlon\|single_point\|unstructured\|catchment] [--out colm.yaml]` | 生成指定模拟类型的 YAML 模板。默认打印，`--out` 会覆盖同名文件。 |
 | 5 | `colm-cli config validate <colm.yaml> [--json 1] [--no-path-check 1]` | 校验 YAML 和输入路径。仅检查配置时加 `--no-path-check 1`。 |
 | 6 | `colm-cli config render <colm.yaml> [--out <dir>] [--json 1]` | 按配置写出算例文件和适用的调度脚本。 |
-| 7 | `colm-cli config run <colm.yaml> [--dry-run 1] [--out <dir>] [--kernel <dir>] [--submit-remote 1]` | 按配置运行或提交作业。`--dry-run 1` 只生成文件和执行计划。指定远程主机时，需显式加 `--submit-remote 1` 才会传输和提交。 |
+| 7 | `colm-cli config run <colm.yaml> [--dry-run 1] [--out <dir>] [--kernel <dir>] [--submit-remote 1]` | 按配置运行或提交作业。`--dry-run 1` 只生成文件和执行计划。指定远程主机时，加 `--submit-remote 1` 才会用 tar 和 SSH 上传项目并提交作业。 |
 | 8 | `colm-cli config export <case-dir> [--out colm.yaml]` | 把已有算例导出为 YAML。默认打印到终端。 |
 | 9 | `colm-cli scan --dir <Sitedata 目录> [--forcing-dir <Forcing 目录>]` | 扫描站点目录并匹配强迫文件。`--quick 1` 只读站点文件。 |
 | 10 | `colm-cli site-new --out <site.nc> --lon <度> --lat <度> [--landtype N] [--crop 1] [--overwrite 1]` | 用经纬度创建站点文件，可指定地类及原始数据目录。 |
@@ -79,7 +79,7 @@
 | 71 | `colm-cli mesh-new --out <mesh.nc> --nlon N --nlat N [--grid-kind latlon\|unstructured]` | 创建规则网格或非结构网格文件。 |
 | 72 | `colm-cli spatial-preflight --grid-kind latlon\|unstructured\|catchment --input <mesh.nc>` | 检查空间输入字段并记录文件指纹。 |
 | 73 | `colm-cli spatial-new --grid-kind latlon\|unstructured\|catchment --mesh <mesh.nc>` | 从网格、气象强迫和地表数据创建空间算例。 |
-| 74 | `colm-cli forcing-convert <src.nc> <dst.nc> [--slot N=name:units[+extra] ...] [--height V,T,Q]` | 转换强迫文件，可指定变量映射和观测高度。 |
+| 74 | `colm-cli forcing-convert <src.nc> <dst.nc> [--slot N=name:units[+extra] ...] [--height V,T,Q]` | 转换强迫文件。自定义标量风速可单独指定 `--slot 6=spd_10m:m/s`。自定义矢量风需同时指定槽 5（东向）和槽 6（北向）。 |
 | 75 | `colm-cli forcing-stage <src.nc> <staged.nc> [--slot N=name:units[+extra] ...] [--height V,T,Q]` | 暂存强迫场供后续修复，暂存文件不能直接用于模拟。 |
 | 76 | `colm-cli forcing-gap-probe <src.nc> [--slot N=name:units[+extra] ...]` | 诊断缺口与时区，保留原文件。 |
 | 77 | `colm-cli forcing-repair <src.nc> <dst.nc> [--slot N=name:units[+extra] ...]` | 生成带逐时质量控制信息的修复文件。 |
@@ -108,8 +108,8 @@ usage:
                    # 建一份站点文件：经纬度必给，其余从 rawdata 抽或用
                    # 标称假设。--landtype 不给就不写，让 CoLM 回落
   colm-cli site-pfts <site.nc> [--crop 1] [--landtype N]
-  colm-cli case-land-classes <case-dir>     # land classes present in a gridded case's landdata (JSON)
                    # 输出 PFT/PC 站点的非零 PFT 类型与归一化比例
+  colm-cli case-land-classes <case-dir>     # land classes present in a gridded case's landdata (JSON)
   colm-cli new     --site <site.nc> --out <dir> [--name N] [--start Y-M-D] [--end Y-M-D]
                    [--met <Met.nc>]   # 前处理转出来的强迫场；不给就按命名约定
                                       # 在 ../Forcing/ 下找，那两套约定只覆盖
@@ -218,11 +218,11 @@ usage:
                    # 独占创建一个文件夹，不覆盖已有路径、不创建父目录
   colm-cli remote-history-cleanup --host <服务器> --root <工作目录> --job <作业> --operation <运行> --expected-path <目录> [--whole-case 1] [--delete 1]
   colm-cli remote-history-cleanup --host <服务器> --root <工作目录> --project 1 --expected-path <项目目录> [--delete 1]
+                   # 默认预检；只清理身份已核实且已完成的独占服务器运行目录
   colm-cli remote-read <运行目录> --command history-catalog|series|energy-summary [--vars …] [--from …] [--to …] [--max-points N]
   colm-cli remote-engine-progress --host <服务器> --root <工作目录>
   colm-cli remote-load --host <服务器>
                    # 只读：登录节点负载与内存、各分区占用、排队与自己的作业
-                   # 默认预检；只清理身份已核实且已完成的独占服务器运行目录
   colm-cli remote-confirm-stopped <case-dir> --job ID --confirmed-stopped 1
                    # 人工核实本站点进程已全部停止后，关闭载体已丢失且有唯一回执的打包站点；保留审计并允许重试
   colm-cli study-preflight <case-root> --spec study.json
@@ -249,12 +249,12 @@ usage:
   colm-cli study-apply <study-dir> --member <id|best> --out <dir> [--name N]
                    # 将指定成员参数写入新的独立算例
   colm-cli study-result <study-dir> --path <result.json>
+                   # 读取并校验单个成员结果
   colm-cli study-verified-side <study-dir>
                    # 只读返回单侧研究的版本、成绩与已核对的完整输入证据（schema 1 JSON）
   colm-cli study-verify-comparison <study-dir> [--member <id>[,<id>...]]
                    # 只读核验本地研究证据，供远程比较检查使用（schema 1 JSON）；
                    # --member 让指定成员也按 best/baseline 的标准核验原始输出
-                   # 读取并校验单个成员结果
   colm-cli all     --site <site.nc> --out <dir> --kernel <dir> [--obs <Flux.nc>] [--name N]
                    [--start Y-M-D] [--end Y-M-D] [--spinup N]
                    [--preprocessors rust|fortran] [--engine rust|fortran]
@@ -308,8 +308,8 @@ usage:
                            [--adaptive 1] [--rain-reference nearby_Met.nc]
                            [--short-gap N] [--utc-offset HOURS] [--lat LAT --lon LON]
                            [--era5 FILE_OR_DIR] [--min-overlap N] [--external-slot N ...] [--json 1]
-  colm-cli station-gap-preview <met.nc> --variable NAME [--focus ZERO_BASED_STEP] --json 1
                            # 写一份带逐时 QC 的修复中间文件，原文件不动
+  colm-cli station-gap-preview <met.nc> --variable NAME [--focus ZERO_BASED_STEP] --json 1
   colm-cli era5land-download <dst-dir> --lat LAT --lon LON --start YYYY-MM-DD --end YYYY-MM-DD
                            # 用本机 Python cdsapi 和 ~/.cdsapirc 下载对应 0.1° 格点
 ```

@@ -237,6 +237,19 @@ fn netcdf_diagnosis_uses_the_selected_shortwave_slot_as_timezone_evidence() {
     let diagnosis = diagnose_file(&src, &plan).unwrap();
     assert_eq!(diagnosis.timezone.source, TimezoneSource::SolarNoonInferred);
     assert_eq!(diagnosis.timezone.offset_hours, 8.0);
+    for (label, peak) in [("start", 11.5), ("end", 12.5)] {
+        let (_, sw) = synthetic_shortwave(12, peak);
+        let mut file = netcdf::append(&src).unwrap();
+        file.add_attribute("tabular_interval_label", label).unwrap();
+        file.variable_mut("SWdown")
+            .unwrap()
+            .put_values(&sw, ..)
+            .unwrap();
+        drop(file);
+        let timezone = diagnose_file(&src, &plan).unwrap().timezone;
+        assert!((timezone.solar_noon_hour.unwrap() - 12.).abs() < 1e-8);
+        assert_eq!(timezone.offset_hours, 8.);
+    }
 }
 
 #[test]
@@ -343,6 +356,41 @@ fn write_source(path: &std::path::Path, values: &[f64]) {
 }
 
 #[test]
+fn float_repair_rejects_missing_markers_at_storage_precision_before_publishing() {
+    let dir = std::env::temp_dir().join(format!("colm-float-marker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("source.nc");
+    let dst = dir.join("repaired.nc");
+    write_source(&src, &[280., 281., 282.]);
+    {
+        let mut file = netcdf::append(&src).unwrap();
+        file.variable_mut("Tair")
+            .unwrap()
+            .put_attribute("missing_value", 281_f64)
+            .unwrap();
+        let mut ta = file.add_variable::<f32>("TA", &["time"]).unwrap();
+        ta.set_fill_value(280_f32).unwrap();
+        ta.put_attribute("units", "K").unwrap();
+        // The two neighbors average to 280 + half a float32 ulp, which rounds to 280.
+        let bits = 280_f32.to_bits();
+        ta.put_values(
+            &[f32::from_bits(bits - 1), 280., f32::from_bits(bits + 2)],
+            ..,
+        )
+        .unwrap();
+    }
+    std::fs::write(&dst, b"previous").unwrap();
+    let mut plan = repair_plan(None, 1);
+    for name in ["Tair", "TA"] {
+        plan.slots[0].source_name = name.into();
+        let err = repair_file(&src, &dst, &plan).unwrap_err();
+        assert!(err.to_string().contains("missing value"), "{err:#}");
+        assert_eq!(std::fs::read(&dst).unwrap(), b"previous");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn short_gap_repair_writes_a_new_file_with_qc_and_keeps_source_unchanged() {
     let dir = std::env::temp_dir().join("colm-gapfill-short-file");
     let _ = std::fs::remove_dir_all(&dir);
@@ -392,6 +440,47 @@ fn short_gap_repair_writes_a_new_file_with_qc_and_keeps_source_unchanged() {
         "Int(I32)",
         "untouched ancillary variables must retain their netCDF dtype"
     );
+}
+
+#[test]
+fn float_vpd_repair_survives_rediagnosis_and_conversion_at_dry_limit() {
+    let dir = std::env::temp_dir().join(format!("colm-float-vpd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("source.nc");
+    let dst = dir.join("repaired.nc");
+    write_source(&src, &[281.; 5]);
+    let mut plan = repair_plan(None, 1);
+    plan.slots.clear();
+    let mut file = netcdf::append(&src).unwrap();
+    // At the second gap the interpolated temperature also rounds down on storage.
+    let warmer = f32::from_bits(281_f32.to_bits() + 1);
+    let dry = 10.613343_f32;
+    for (index, name, unit, values) in [
+        (1, "TA", "K", [281., 285., 281., f32::NAN, warmer]),
+        (2, "VPD", "hPa", [dry, f32::NAN, dry, f32::NAN, 10.613365]),
+        (3, "PSurf", "Pa", [101325.; 5]),
+    ] {
+        let mut var = file.add_variable::<f32>(name, &["time"]).unwrap();
+        var.put_attribute("units", unit).unwrap();
+        var.put_values(&values, ..).unwrap();
+        plan.slots.push(RepairSlot {
+            index,
+            source_name: name.into(),
+            source_units: unit.into(),
+            also_add: vec![],
+        });
+    }
+    file.close().unwrap();
+    assert_eq!(repair_file(&src, &dst, &plan).unwrap().unresolved(), 0);
+    assert_eq!(diagnose_file(&dst, &plan).unwrap().missing(), 0);
+    let conversion = crate::convert::Plan {
+        slots: ["1=TA:K", "2=VPD:hPa", "3=PSurf:Pa"]
+            .map(|spec| crate::parse_slot_spec(spec).unwrap())
+            .to_vec(),
+        heights: None,
+    };
+    crate::convert::convert(&dst, &dir.join("published.nc"), &conversion).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -652,6 +741,23 @@ fn local_timezone_metadata_uses_a_numeric_offset_and_survives_rediagnosis() {
     let report = diagnose_file(&dst, &repair_plan(None, 1)).unwrap();
     assert_eq!(report.timezone.offset_hours, 9.5);
     assert_eq!(report.timezone.source, TimezoneSource::FileMetadata);
+}
+
+fn apply_donor_transform(
+    times: &[i64],
+    values: &mut [f64],
+    units: &str,
+    transform: DonorTransform,
+    interval_amounts: bool,
+) -> Result<()> {
+    let cumulative = normalize_donor(times, values, units, transform, interval_amounts)?;
+    let merged = times
+        .iter()
+        .copied()
+        .zip(values.iter().map(|&value| (value, cumulative)))
+        .collect();
+    values.copy_from_slice(&donor_rates(merged).1);
+    Ok(())
 }
 
 #[test]
@@ -3028,4 +3134,114 @@ fn integer_temperature_repair_preserves_fraction_and_humidity_report() {
         .contains("groups"));
     assert_eq!(std::fs::read(&dst).unwrap(), previous);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn specific_humidity_rejects_invalid_bolton_inputs() {
+    for (t, p) in [(0., 101325.), (29.65, 101325.), (300., 100.), (280., 0.)] {
+        assert!(specific_humidity(t, p).is_nan());
+    }
+    assert!(specific_humidity(280., 101325.) > 0.);
+}
+
+#[test]
+fn era5_manifest_requires_exact_file_membership_and_dataset() {
+    let dir = std::env::temp_dir().join("colm-gapfill-manifest-exact");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("manifest.json");
+    std::fs::write(&manifest,r#"{"dataset":"reanalysis-era5-land-timeseries","files":["other-data.nc"],"note":"data.nc"}"#).unwrap();
+    assert_eq!(era5_manifest_dataset(&dir.join("data.nc")), None);
+    assert!(era5_manifest_dataset(&dir.join("other-data.nc")).is_some());
+    std::fs::write(&manifest,r#"{"dataset":"reanalysis-era5-land","files":["data.nc"],"note":"reanalysis-era5-land-timeseries"}"#).unwrap();
+    assert_eq!(era5_manifest_dataset(&dir.join("data.nc")), None);
+}
+
+#[test]
+fn legacy_era5_deaccumulates_across_month_files_without_bridging_gaps() {
+    let dir = std::env::temp_dir().join("colm-gapfill-era5-cumulative");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, hours, amounts) in [
+        ("feb.nc", [744., 745.], [0.024, 0.003]),
+        ("jan.nc", [742., 743.], [0.022, 0.023]),
+    ] {
+        let path = dir.join(name);
+        write_era5_precip(&path, true);
+        let mut file = netcdf::append(path).unwrap();
+        file.variable_mut("valid_time")
+            .unwrap()
+            .put_values(&hours, ..)
+            .unwrap();
+        file.variable_mut("tp")
+            .unwrap()
+            .put_values(&amounts, ..)
+            .unwrap();
+    }
+    let midnight = crate::civil::days_from_civil(2008, 2, 1) * 86400;
+    let get = || {
+        Era5Catalog::open(&dir, 10., 20.)
+            .unwrap()
+            .series(4, false, &[midnight, midnight + 3600], 10., 20.)
+            .unwrap()
+    };
+    let rates = get();
+    assert!((rates[0] * 3600. - 1.).abs() < 1e-12, "{rates:?}");
+    assert!((rates[1] * 3600. - 3.).abs() < 1e-12);
+    std::fs::remove_file(dir.join("jan.nc")).unwrap();
+    assert!(get()[0].is_nan());
+}
+
+#[test]
+fn split_component_qc_survives_repair_and_rediagnosis() {
+    let dir = std::env::temp_dir().join("colm-gapfill-split-component");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("src.nc");
+    let dst = dir.join("out.nc");
+    write_source(&src, &[280.; 4]);
+    let mut f = netcdf::append(&src).unwrap();
+    for name in ["Rainf", "Snowf"] {
+        let mut v = f.add_variable::<f64>(name, &["time"]).unwrap();
+        v.put_attribute("units", "kg/m2/s").unwrap();
+        v.put_values(&[0.; 4], ..).unwrap();
+    }
+    f.add_variable::<u8>("Snowf_gapfill_qc", &["time"])
+        .unwrap()
+        .put_values(&[QC_OBSERVED, QC_UNRESOLVED, QC_OBSERVED, QC_UPSTREAM], ..)
+        .unwrap();
+    drop(f);
+    let mut plan = repair_plan(None, 1);
+    plan.slots.push(RepairSlot {
+        source_name: "Rainf".into(),
+        also_add: vec!["Snowf".into()],
+        ..rain_slot()
+    });
+    assert_eq!(diagnose_file(&src, &plan).unwrap().missing(), 1);
+    repair_file(&src, &dst, &plan).unwrap();
+    assert_eq!(diagnose_file(&dst, &plan).unwrap().missing(), 0);
+    let f = netcdf::open(dst).unwrap();
+    assert_eq!(
+        f.variable("Snowf_gapfill_qc")
+            .unwrap()
+            .get_values::<u8, _>(..)
+            .unwrap(),
+        [QC_OBSERVED, QC_INTERPOLATED, QC_OBSERVED, QC_UPSTREAM]
+    );
+}
+
+#[test]
+fn solar_noon_groups_utc_daylight_across_midnight() {
+    let (times, mut sw) = synthetic_shortwave(6, 0.2);
+    let (_, early) = synthetic_shortwave(6, -0.2);
+    for (i, value) in sw.iter_mut().enumerate() {
+        if (i + 12) / 24 % 2 == 0 {
+            *value = early[i];
+        }
+    }
+    for longitude in [180., -180.] {
+        let solar = solar_noon_evidence(&times, &sw, longitude).unwrap();
+        assert_eq!(solar.classification, SolarClassification::Utc);
+        assert!(circular_hour_distance(solar.observed_noon, 0.) < 0.1);
+        assert!(solar.std_noon < 0.3);
+    }
 }

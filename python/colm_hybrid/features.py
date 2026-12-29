@@ -6,7 +6,6 @@
 单点算例只有一个土壤 patch（patch 0）。
 """
 
-import glob
 import re
 from pathlib import Path
 
@@ -15,7 +14,7 @@ import netCDF4
 
 def constant_restart(case: Path) -> Path:
     """按 patch 存放的那一份常数重启（单点是带分块名的 `*_w180_s90.nc`，另一份没有 patch 量）。"""
-    files = sorted(glob.glob(str(case / "out" / "*" / "restart" / "const" / "*.nc")))
+    files = sorted(case.glob("out/*/restart/const/*.nc"))
     for path in files:
         with netCDF4.Dataset(path) as d:
             if "patchclass" in d.variables:
