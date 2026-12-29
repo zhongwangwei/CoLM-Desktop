@@ -6,6 +6,7 @@ import { usePageContract, type UiField } from '../../lib/guide';
 import { Card, Input, DateInput, Select, Field, Notice, Advanced } from '../../components/ui';
 import {
   isCaseField,
+  canRedirectOutput,
   displayLiteral,
   effectiveModelFields,
   selectChoice,
@@ -98,7 +99,7 @@ export default function CasesPage() {
         cases: string[];
         warnings: string[];
         first_case_dir?: string | null;
-      }>('import_yaml_config', { yamlPath: null, outDir: null });
+      }>('import_yaml_config');
       if (res.cancelled) return;
       const baseMsg = t(
         `已导入并生成 ${res.cases.length} 个算例到：${res.root ?? ''}`,
@@ -128,7 +129,6 @@ export default function CasesPage() {
     try {
       const res = await invoke<{ cancelled: boolean; path?: string | null }>('init_yaml_template', {
         kind: yamlTemplateKind,
-        outPath: null,
       });
       if (res.cancelled) return;
       const msg = t(
@@ -149,7 +149,6 @@ export default function CasesPage() {
     try {
       const res = await invoke<{ cancelled: boolean; path?: string | null }>('export_case_yaml', {
         caseDir: dir,
-        outPath: null,
       });
       if (res.cancelled) return;
       const msg = t(`已导出 YAML 到：${res.path ?? ''}`, `Exported YAML to: ${res.path ?? ''}`);
@@ -1549,14 +1548,11 @@ export default function CasesPage() {
                   <Input readOnly value={values['DEF_dir_output'] ?? (dir ? `${dir}/out` : '')} />
                   {!remoteDirectory &&
                     (() => {
-                      const caseOut = dir ? `${dir.replace(/[\\/]+$/, '')}/out` : '';
-                      const configured = (values['DEF_dir_output'] ?? '').trim();
-                      // 重定向只改算例的 `<case>/out` 软链；case.nml 显式指向别处的算例改了也没用（F-S-14）。
-                      const redirectable =
-                        !!dir &&
-                        (!configured ||
-                          configured.replace(/[\\/]+$/, '').toLowerCase() ===
-                            caseOut.toLowerCase());
+                      // 重定向只改算例的 <case>/out 软链。
+                      const redirectable = canRedirectOutput(
+                        dir ?? '',
+                        values['DEF_dir_output'] ?? '',
+                      );
                       return (
                         <>
                           <ActionButton

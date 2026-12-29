@@ -33,6 +33,7 @@ pub struct ObservationProbe {
     pub rows: usize,
     pub site_column: Option<String>,
     pub time_column: Option<String>,
+    pub utc_offset_column: Option<String>,
     pub sites: Vec<ObservationSite>,
     pub variables: Vec<ObservationVariable>,
 }
@@ -42,6 +43,10 @@ pub struct ObservationConvertOptions {
     pub time_column: String,
     pub site_column: Option<String>,
     pub site_name: Option<String>,
+    pub utc_offset: Option<f64>,
+    pub utc_offset_column: Option<String>,
+    #[serde(default)]
+    pub flux_gapfill: bool,
     pub variables: Vec<ObservationChoice>,
 }
 
@@ -64,14 +69,20 @@ pub struct ConvertedObservationSite {
 }
 
 #[tauri::command]
-pub async fn probe_observation_table(path: String) -> Result<ObservationProbe, String> {
-    let json = crate::sidecar::capture_async(vec![
+pub async fn probe_observation_table(
+    path: String,
+    columns_only: Option<bool>,
+) -> Result<ObservationProbe, String> {
+    let mut args = vec![
         "observation-table-probe".into(),
         path,
         "--json".into(),
         "1".into(),
-    ])
-    .await?;
+    ];
+    if columns_only == Some(true) {
+        args.extend(["--columns-only".into(), "1".into()]);
+    }
+    let json = crate::sidecar::capture_async(args).await?;
     serde_json::from_str(&json).map_err(|error| {
         format!(
             "colm-cli observation-table-probe 的输出解析不了（两边的字段可能已经对不上）：{error}"
@@ -95,6 +106,9 @@ pub async fn convert_observation_table(
         "--time-column".into(),
         options.time_column,
     ];
+    if options.flux_gapfill {
+        args.extend(["--flux-gapfill".into(), "1".into()]);
+    }
     if overwrite == Some(true) {
         args.push("--overwrite".into());
         args.push("1".into());
@@ -106,6 +120,13 @@ pub async fn convert_observation_table(
     if let Some(site_name) = options.site_name.filter(|v| !v.trim().is_empty()) {
         args.push("--site-name".into());
         args.push(site_name);
+    }
+    // None keeps CLI detection. Some("") explicitly clears the suggested column.
+    if let Some(column) = options.utc_offset_column {
+        args.extend(["--offset-column".into(), column]);
+    }
+    if let Some(offset) = options.utc_offset {
+        args.extend(["--utc-offset".into(), offset.to_string()]);
     }
     for variable in options.variables {
         let mut spec = format!("{}={}", variable.name, variable.column);
@@ -137,7 +158,10 @@ mod tests {
             "variables": [{ "name": "Qle", "column": "LE", "qc_column": "LE_qc" }]
         }))
         .unwrap();
+        assert!(!options.flux_gapfill);
         assert_eq!(options.time_column, "time");
+        assert_eq!(options.utc_offset, None);
+        assert_eq!(options.utc_offset_column, None);
         assert_eq!(options.variables[0].qc_column.as_deref(), Some("LE_qc"));
     }
 }

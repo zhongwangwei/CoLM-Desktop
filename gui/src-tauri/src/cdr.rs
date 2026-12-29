@@ -19,7 +19,7 @@ pub async fn cdr_save_config(
     config_json: String,
 ) -> Result<String, String> {
     let lock_dir = case_dir.clone();
-    crate::remote_cases::with_case_sync_lock(&lock_dir, async move {
+    crate::remote_cases::with_case_sync_locks(&[lock_dir], async move {
         let case_path = std::path::PathBuf::from(&case_dir);
         let owner_dir = case_dir.clone();
         let local_case = case_dir.clone();
@@ -67,6 +67,7 @@ where
 {
     let is_remote = owner_check().await?;
     let cdr_path = case_dir.join("cdr.toml");
+    crate::sidecar::refuse_writes_into_running_cases(&[&cdr_path])?;
     let previous = match std::fs::read(&cdr_path) {
         Ok(bytes) => Some(bytes),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,

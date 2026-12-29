@@ -170,3 +170,36 @@ test('controlCloneDestDir and cdrStatusSummary reflect state cleanly', () => {
     '/Users/test/.colm-desktop/cdr-data/glorich_river_bg_0p5deg.nc',
   );
 });
+
+test('a required CDR number may be cleared without sending a zero to the preview', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { default: ts } = await import('typescript');
+  const source = readFileSync(new URL('./CdrSettingsDialog.tsx', import.meta.url), 'utf8');
+  const code = ts.transpileModule(
+    source.slice(
+      source.indexOf('function NumberInput('),
+      source.indexOf('export default function'),
+    ),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } },
+  ).outputText;
+  let empty = false;
+  const input = new Function('React', 'Input', 'useState', `${code}; return NumberInput;`)(
+    { createElement: (_: unknown, props: unknown) => props },
+    'Input',
+    () => [empty, (value: boolean) => (empty = value)],
+  );
+  let value = 8;
+  const render = () =>
+    input({
+      value,
+      onChange: (event: { target: { value: string } }) => (value = Number(event.target.value)),
+    });
+  render().onChange({ target: { value: '' } });
+  assert.equal(render().value, '');
+  assert.equal(value, 8);
+  render().onBlur();
+  assert.equal(render().value, 8);
+  render().onChange({ target: { value: '' } });
+  render().onChange({ target: { value: '12' } });
+  assert.equal(render().value, 12);
+});

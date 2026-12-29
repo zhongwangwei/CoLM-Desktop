@@ -153,28 +153,18 @@ pub fn history_detail(id: String) -> Result<OperationDetail, String> {
         .ok_or_else(|| format!("history operation not found: {id}"))
 }
 #[tauri::command]
-pub fn history_export(
-    filter: Option<HistoryFilter>,
-    format: String,
-    out: Option<String>,
-) -> Result<String, String> {
+pub fn history_export(filter: Option<HistoryFilter>, format: String) -> Result<String, String> {
     let ledger = History::open_default().map_err(|e| e.to_string())?;
     // Exports are audit records: one row per operation, never folded into projects or runs.
     // Global history used to fold multi-site runs into one CSV row and lose station rows (F-H-16).
     let query = export_query(filter);
 
-    let content = match format.as_str() {
+    match format.as_str() {
         "csv" => ledger.export_csv(&query),
         "json" => ledger.export_json(&query),
         _ => return Err("history export format must be csv or json".into()),
     }
-    .map_err(|e| e.to_string())?;
-    if let Some(out) = out {
-        write_export(std::path::Path::new(&out), &content)?;
-        Ok(out)
-    } else {
-        Ok(content)
-    }
+    .map_err(|e| e.to_string())
 }
 /// 导出用的查询：保留筛选条件，但绝不按项目/运行折叠 —— 审计导出在算例和全局作用域里
 /// 都必须是"一条操作一行"（F-H-16）。
@@ -186,17 +176,6 @@ fn export_query(filter: Option<HistoryFilter>) -> Query {
     }
 }
 
-fn write_export(path: &std::path::Path, content: &str) -> Result<(), String> {
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| format!("history export destination must not exist: {e}"))?;
-    file.write_all(content.as_bytes())
-        .and_then(|_| file.sync_all())
-        .map_err(|e| e.to_string())
-}
 #[tauri::command]
 pub async fn history_replay(id: String) -> Result<serde_json::Value, String> {
     let mut args = vec!["history-replay".into(), "--id".into(), id];
@@ -1302,17 +1281,6 @@ mod tests {
         gui.detail["remote_record"]["job"] = serde_json::json!("different");
         assert!(append_outcome(&history, &start, &gui).is_err());
         drop(history);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn exporting_history_does_not_overwrite_an_existing_file() {
-        let dir =
-            std::env::temp_dir().join(format!("colm-export-{}", Event::start("test").operation_id));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("history.json");
-        write_export(&path, "original").unwrap();
-        assert!(write_export(&path, "replacement").is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]

@@ -17,6 +17,11 @@ export interface SchemaField {
 export function isCaseField(field: SchemaField): boolean {
   return !field.derived && !!field.group && !/^DEF_USE_(USGS|IGBP)$/.test(field.name);
 }
+export function canRedirectOutput(dir: string, configured: string): boolean {
+  const normalize = (path: string) => path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+  return !!dir && (!configured.trim() || normalize(configured.trim()) === `${normalize(dir)}/out`);
+}
+
 export function requiredNumber(
   value: string,
   label: string,

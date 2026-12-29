@@ -20,6 +20,7 @@ mod config;
 mod e2e_driver;
 mod example;
 mod forcing;
+mod gap_preview;
 mod history;
 mod history_delete;
 mod histvars;
@@ -36,6 +37,7 @@ mod simulation_draft;
 mod sitedata;
 mod sites;
 mod ssh_credentials;
+mod station_table;
 mod workspace;
 mod xerj_manager;
 mod yaml_config;
@@ -87,6 +89,7 @@ pub(crate) fn stop_everything(app: &tauri::AppHandle, when: &str) {
         eprintln!("failed to stop remote submissions and data preparation while {when}: {error}");
     }
     app.state::<AssistantProcess>().stop();
+    station_table::cleanup_station_tables();
     // 应用托管的 Xerj 节点：只停自己启动的进程组；用户已有节点走 external 模式，不在这里。
     app.state::<ManagedXerj>().stop();
     crate::model::release_case_contexts();
@@ -186,6 +189,12 @@ pub fn run() {
             scan_sites,
             probe_forcing,
             probe_forcing_table,
+            station_table::prepare_station_table,
+            station_table::snapshot_station_source,
+            station_table::station_staging_dir,
+            forcing::stage_station_forcing,
+            gap_preview::station_gap_preview,
+            publish_station,
             convert_forcing_table,
             probe_observation_table,
             convert_observation_table,
@@ -196,7 +205,6 @@ pub fn run() {
             configure_cbl_batch,
             configure_ozone_batch,
             make_site,
-            install_prepared_pair,
             install_prepared_file,
             site_pfts,
             site_classifications,

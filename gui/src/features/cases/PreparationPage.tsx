@@ -73,7 +73,7 @@ const t = (zh: string, enText: string) => (currentLang === 'en' ? enText : zh);
 /**
  * 数据准备结果的结构化摘要（U-05）。
  *
- * 这一页的后端返回值不止一种形状：转换强迫场/下载 ERA5 返回输出路径字符串；制作站点返回带
+ * 这一页的后端返回值不止一种形状：转换强迫场/下载 ERA5-Land 返回输出路径字符串；制作站点返回带
  * readiness 的报告；修复缺测返回带 missing/unresolved 的报告；表格拆分与观测转换返回数组；
  * 「检查输入」还会把探测结果当结果。原来一律 JSON.stringify，用户看不出成功还是缺数据。
  *
@@ -166,7 +166,7 @@ function summarizePreparationResult(
   if (result == null) return null;
   if (typeof result === 'string') {
     if (!result) return null;
-    // 生成强迫场与下载 ERA5 都只返回输出路径；两者靠页面当前任务区分。
+    // 生成强迫场与下载 ERA5-Land 都只返回输出路径；两者靠页面当前任务区分。
     return { ...emptySummary(mode === 'era5' ? 'era5' : 'forcing', 'complete'), output: result };
   }
   if (Array.isArray(result)) {
@@ -354,15 +354,15 @@ function PreparationResultView({
     if (summary.state === 'checked')
       steps.push(
         t(
-          '确认缺测处理方式后点「生成数据」写入产物；需要补齐时先在高级设置里选 ERA5 辅助文件。',
-          'Confirm how gaps should be handled, then click “Generate data”. Choose an ERA5 auxiliary file under advanced settings if gaps need filling.',
+          '确认缺测处理方式后点「生成数据」写入产物；需要补齐时先在高级设置里选 ERA5-Land 辅助文件。',
+          'Confirm how gaps should be handled, then click “Generate data”. Choose an ERA5-Land auxiliary file under advanced settings if gaps need filling.',
         ),
       );
     else if (summary.state === 'partial')
       steps.push(
         t(
-          '仍有缺测未解决：提供 ERA5 辅助文件或调整设置后重新生成；当前产物不完整。',
-          'Some gaps remain: provide the ERA5 auxiliary file or adjust settings and generate again; the current output is incomplete.',
+          '仍有缺测未解决：提供 ERA5-Land 辅助文件或调整设置后重新生成；当前产物不完整。',
+          'Some gaps remain: provide the ERA5-Land auxiliary file or adjust settings and generate again; the current output is incomplete.',
         ),
       );
     else if (summary.output)
@@ -416,8 +416,8 @@ function PreparationResultView({
   if (summary.kind === 'era5')
     steps.push(
       t(
-        '已将下载目录设为 ERA5 辅助数据。切换到「修复缺测」或表格逐站修复后，再将完成的强迫场用于新算例；此目录不能直接作为站点强迫场。',
-        'The download directory is now selected as ERA5 auxiliary data. Repair missing forcing data or finalize table stations before using the completed forcing for a new case; this directory is not a site forcing file.',
+        '已将下载目录设为 ERA5-Land 辅助数据。切换到「修复缺测」或表格逐站修复后，再将完成的强迫场用于新算例；此目录不能直接作为站点强迫场。',
+        'The download directory is now selected as ERA5-Land auxiliary data. Repair missing forcing data or finalize table stations before using the completed forcing for a new case; this directory is not a site forcing file.',
       ),
     );
   if (summary.kind === 'observations')
@@ -525,7 +525,7 @@ function PreparationResultView({
     </Card>
   );
 }
-export default function PreparationPage() {
+export default function PreparationPage({ onBack }: { onBack?: () => void } = {}) {
   const { state, notify, navigate, update, registerCloseGuard } = useApp();
   currentLang = state.language;
   const initialDraft = useRef<PrepDraft | null | undefined>(undefined);
@@ -600,7 +600,7 @@ export default function PreparationPage() {
       setResult(null);
       // 普通字段（纬度/输出路径/rawdata…）也会改变产物内容：旧产物不能再拿去建例（GUI 复核 D-12）。
       setProduced({});
-      // 表格任务暂存列表只由"拆分/转换"输入决定；ERA5 辅助文件和缺测修复参数只影响逐站
+      // 表格任务暂存列表只由"拆分/转换"输入决定；ERA5-Land 辅助文件和缺测修复参数只影响逐站
       // "修复并完成"那一步，输它们不能把已拆分列表清掉（否则逐站修复入口直接消失，
       // GUI 审查 F-D-01 的回归就是这么来的）。
       if (!['era5', 'short_gap', 'min_overlap'].includes(k)) setImported([]);
@@ -659,7 +659,7 @@ export default function PreparationPage() {
           ),
         );
     }
-    if (k === 'step_seconds') range(1, 86_400);
+    if (k === 'step_seconds') range(1, 3600);
     if (k === 'height_v' || k === 'height_t' || k === 'height_q') range(0.01, 300);
     if (k === 'short_gap' || k === 'min_overlap') {
       if (!Number.isInteger(value))
@@ -669,7 +669,7 @@ export default function PreparationPage() {
             `${label} must be a whole number (currently ${value})`,
           ),
         );
-      range(0, 1_000_000);
+      range(k === 'min_overlap' ? 1 : 0, 1_000_000);
     }
     return value;
   };
@@ -970,6 +970,8 @@ export default function PreparationPage() {
             overwrite,
             options: {
               time_column: form.time_column,
+              utc_offset_column: form.utc_offset_column || null,
+              utc_offset: optional('utc_offset'),
               site_column: form.site_column || null,
               site_name: form.site_name || null,
               variables: observationVariables
@@ -1214,8 +1216,8 @@ export default function PreparationPage() {
       if (report.unresolved)
         throw new Error(
           t(
-            `仍有 ${report.unresolved} 个缺测；请提供 ERA5 后重试`,
-            `${report.unresolved} gaps remain; provide ERA5 and retry`,
+            `仍有 ${report.unresolved} 个缺测；请提供 ERA5-Land 后重试`,
+            `${report.unresolved} gaps remain; provide ERA5-Land and retry`,
           ),
         );
       setImported((items) => items.filter((x) => x.staged_path !== item.staged_path));
@@ -1241,7 +1243,7 @@ export default function PreparationPage() {
     utc_offset_column: t('时区列', 'UTC offset column'),
     utc_offset: t('UTC 偏移（小时）', 'UTC offset (hours)'),
     step_seconds: t('时间步长（秒）', 'Time step (seconds)'),
-    era5: t('ERA5 辅助文件', 'ERA5 auxiliary file'),
+    era5: t('ERA5-Land 辅助文件', 'ERA5-Land auxiliary file'),
     short_gap: t('短缺测最大步数', 'Max short-gap steps'),
     min_overlap: t('最少重叠步数', 'Min overlap steps'),
     start: t('开始日期', 'Start date'),
@@ -1277,7 +1279,7 @@ export default function PreparationPage() {
           'height_q',
         ]
       : mode === 'observation'
-        ? ['site_name']
+        ? ['site_name', 'utc_offset_column', 'utc_offset']
         : mode === 'netcdf'
           ? ['height_v', 'height_t', 'height_q']
           : mode === 'gaps'
@@ -1291,7 +1293,7 @@ export default function PreparationPage() {
       type: 'choice',
       options: [
         ['netcdf', t('NetCDF 强迫场', 'NetCDF forcing')],
-        ['table', t('表格强迫场（CSV）', 'Tabular forcing (CSV)')],
+        ['table', t('表格强迫场（CSV / TXT / TSV）', 'Tabular forcing (CSV / TXT / TSV)')],
         ['site', t('制作站点', 'Create site')],
         ['gaps', t('修复缺测', 'Gap-filling')],
         ['era5', t('下载 ERA5-Land', 'Download ERA5-Land')],
@@ -1424,7 +1426,7 @@ export default function PreparationPage() {
   if (imported.length)
     fields.push({
       id: 'prep-batch-era5',
-      label: t('ERA5 辅助文件', 'ERA5 auxiliary file'),
+      label: t('ERA5-Land 辅助文件', 'ERA5-Land auxiliary file'),
       value: form.era5,
       type: 'text',
       disabled: busy,
@@ -1469,10 +1471,31 @@ export default function PreparationPage() {
   return (
     <div className="page-stack">
       <h1>{t('准备输入数据', 'Prepare inputs')}</h1>
+      {onBack && (
+        <div>
+          <ActionButton
+            action="prep-return"
+            label={t('← 导入站点数据', '← Import station data')}
+            disabled={busy}
+            run={async () => {
+              if (
+                !preparationDirty ||
+                (await askConfirm(
+                  t(
+                    '返回导入页会清除本次未完成的映射，保留已填的路径。继续吗？',
+                    'Return to import and discard unfinished mappings? File paths are retained.',
+                  ),
+                ))
+              )
+                onBack();
+            }}
+          />
+        </div>
+      )}
       <Notice>
         {t(
-          '原始文件保留。先检查，再确认变量与单位，最后写入独立输出路径。ERA5 下载需要本机配置的 CDS 凭据。',
-          'Source files are preserved. Inspect first, verify variables and units, then write to an isolated destination. ERA5 download requires CDS credentials configured locally.',
+          '原始文件保留。先检查，再确认变量与单位，最后写入独立输出路径。ERA5-Land 下载需要本机配置的 CDS 凭据。',
+          'Source files are preserved. Inspect first, verify variables and units, then write to an isolated destination. ERA5-Land download requires CDS credentials configured locally.',
         )}
       </Notice>
       {/* 这一页原来只把失败放进 PageContract/全局通知；页面内没有落点，用户取消覆盖后看不到任何说明。 */}
@@ -1674,7 +1697,7 @@ export default function PreparationPage() {
               'These are staged files. Fix gaps before writing to the final forcing path; choose "Create site" if site files are needed.',
             )}
           </Notice>
-          <Field label={t('ERA5 辅助文件', 'ERA5 auxiliary file')}>
+          <Field label={t('ERA5-Land 辅助文件', 'ERA5-Land auxiliary file')}>
             <Input value={form.era5} onChange={(e) => set('era5', e.target.value)} />
           </Field>
           {imported.map((item, i) => (

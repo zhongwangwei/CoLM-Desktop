@@ -49,6 +49,7 @@ export const bindRunningTargets = (get: () => Set<string>) => {
 };
 const caseWrites = new Set([
   'case_data_save',
+  'cdr_save_config',
   'set_field_batch',
   'set_fields_batch',
   'reset_field_batch',
@@ -130,6 +131,7 @@ export type AppEvent =
   | 'assistant://event'
   | 'remote-create://progress'
   | 'colm-about'
+  | 'tauri://drag-drop'
   | 'app://close-requested';
 export async function listen<T = unknown>(
   event: AppEvent,

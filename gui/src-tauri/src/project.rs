@@ -424,7 +424,7 @@ fn project_wizard_seed_blocking(root: String) -> Result<WizardSeed, String> {
 
 /// 多站点项目根目录下记录建例方式的标记文件。只在本地项目根写，供下次打开向导时恢复
 /// first-year/per-site 的**用户选择**；没有标记时才退回按算例内容启发式反推（GUI 审查 S-06）。
-const MULTI_SITE_MARKER: &str = ".colm-desktop-multisite.json";
+pub(crate) const MULTI_SITE_MARKER: &str = ".colm-desktop-multisite.json";
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct MultiSiteMarker {
@@ -433,7 +433,7 @@ struct MultiSiteMarker {
 }
 
 /// 读项目根的多站点标记；文件缺失/读坏/值不合法一律当作没有标记（启发式兜底），不报错。
-fn read_multi_site_marker(root: &std::path::Path) -> Option<(&'static str, String)> {
+pub(crate) fn read_multi_site_marker(root: &std::path::Path) -> Option<(&'static str, String)> {
     let text = std::fs::read_to_string(root.join(MULTI_SITE_MARKER)).ok()?;
     let marker: MultiSiteMarker = serde_json::from_str(&text).ok()?;
     let mode = match marker.mode.as_str() {

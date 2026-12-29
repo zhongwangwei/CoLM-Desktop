@@ -2770,6 +2770,14 @@ fn execution_environment(command: &std::process::Command) -> serde_json::Value {
     serde_json::Value::Object(environment)
 }
 
+fn run_history_status(result: &Result<(i32, bool), String>) -> &'static str {
+    match result {
+        Ok((_, true)) => "cancelled",
+        Ok((0, false)) => "succeeded",
+        _ => "failed",
+    }
+}
+
 /// `run_case` 里除去日志缓冲区那部分的逻辑，批量与单算例共用。
 #[allow(clippy::too_many_arguments)]
 fn run_one(
@@ -2823,7 +2831,7 @@ fn run_one(
                     cancelled: true,
                 },
             );
-            return Ok(-1);
+            return Ok((-1, true));
         }
         let mut child = colm_kernel::run::top_level_sidecar(&mut cmd)
             .args(args)
@@ -2880,13 +2888,10 @@ fn run_one(
                 cancelled,
             },
         );
-        Ok(code)
+        Ok((code, cancelled))
     })();
-    let status = match &result {
-        Ok(0) => "succeeded",
-        Ok(-1) => "cancelled",
-        _ => "failed",
-    };
+    let status = run_history_status(&result);
+    let result = result.map(|(code, _)| code);
     let code = result.as_ref().ok().copied();
     match (
         crate::history::command_finish(event.as_ref(), result, status),

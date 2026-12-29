@@ -1080,6 +1080,12 @@ fn project_target(ledger: &History, project: &str, cache: &Path) -> Result<Proje
         let not_a_case =
             || format!("项目文件夹里有不是算例的内容（{name}），不能删除整个文件夹；可以只删记录");
         let metadata = std::fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        if name == crate::project::MULTI_SITE_MARKER
+            && metadata.is_file()
+            && crate::project::read_multi_site_marker(&target).is_some()
+        {
+            continue;
+        }
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             return Err(not_a_case());
         }
@@ -1842,6 +1848,14 @@ mod tests {
             project_target(&ledger, &key, &cache).is_ok(),
             "Finder's file is not the user's"
         );
+        std::fs::write(
+            project.join(crate::project::MULTI_SITE_MARKER),
+            "not a marker",
+        )
+        .unwrap();
+        assert!(project_target(&ledger, &key, &cache).is_err());
+        crate::project::project_remember_multi_site(key.clone(), "per-site".into(), 1).unwrap();
+        assert!(project_target(&ledger, &key, &cache).is_ok());
         std::fs::write(project.join("notes.txt"), "mine").unwrap();
         let error = project_target(&ledger, &key, &cache).unwrap_err();
         assert!(

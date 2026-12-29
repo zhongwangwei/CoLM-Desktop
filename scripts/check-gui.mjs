@@ -115,6 +115,8 @@ for(const file of files(join(root,'gui/src'),['.ts','.tsx'])){
 if(!called.size)errors.push('No frontend calls found; the contract check is ineffective.');
 const backend=files(join(root,'gui/src-tauri/src'),['.rs']).map(file=>readFileSync(file,'utf8')).join('\n');
 const emitted=new Set([...backend.matchAll(/emit\(\s*"([^"]+)"/g)].map(match=>match[1]));
+// Emitted directly by the Tauri window manager.
+emitted.add('tauri://drag-drop');
 const ipc=readFileSync(join(root,'gui/src/lib/ipc.ts'),'utf8').match(/export type AppEvent\s*=([^;]+);/)?.[1]??'';
 for(const match of ipc.matchAll(/'([^']+)'/g)){
  if(!emitted.has(match[1]))errors.push(`Frontend event ${match[1]} has no backend emitter.`);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { type ComponentProps, useEffect, useMemo, useState } from 'react';
 import { Advanced, Button, Dialog, Field, Input, Notice, Select } from '../../components/ui';
 import { ActionButton } from '../../components/ActionButton';
 import { usePageContract, type UiField } from '../../lib/guide';
@@ -27,6 +27,24 @@ type Props = {
   onSaved: (next: CdrConfigResponse) => void;
   onClose: () => void;
 };
+
+// 编辑中允许清空必填数值，失焦时恢复最近一次有效值。
+function NumberInput({ value, onChange, ...props }: ComponentProps<typeof Input>) {
+  const [empty, setEmpty] = useState(false);
+  return (
+    <Input
+      {...props}
+      type="number"
+      value={empty ? '' : value}
+      onBlur={() => setEmpty(false)}
+      onChange={(event) => {
+        const blank = event.target.value === '';
+        setEmpty(blank);
+        if (!blank) onChange?.(event);
+      }}
+    />
+  );
+}
 
 export default function CdrSettingsDialog({
   open,
@@ -201,6 +219,7 @@ export default function CdrSettingsDialog({
       type: 'number',
       disabled: disabled || saving,
       set: (val) => {
+        if (!val.trim()) return;
         const n = Number(val);
         if (Number.isFinite(n)) patch({ rate_t_ha: n });
       },
@@ -212,6 +231,7 @@ export default function CdrSettingsDialog({
       type: 'number',
       disabled: disabled || saving,
       set: (val) => {
+        if (!val.trim()) return;
         const n = Math.trunc(Number(val));
         if (Number.isFinite(n)) patch({ apply_day_of_year: Math.max(1, Math.min(365, n)) });
       },
@@ -398,8 +418,7 @@ export default function CdrSettingsDialog({
                   )
             }
           >
-            <Input
-              type="number"
+            <NumberInput
               min={1}
               max={5000}
               step={1}
@@ -412,8 +431,7 @@ export default function CdrSettingsDialog({
             />
           </Field>
           <Field label={t('粒径分档数 (n_bins)', 'PSD discrete bins (n_bins)')} range="1–30">
-            <Input
-              type="number"
+            <NumberInput
               min={1}
               max={30}
               step={1}
@@ -513,8 +531,7 @@ export default function CdrSettingsDialog({
             <div className="form-grid">
               {response.minerals.map((m) => (
                 <Field key={m} label={mineralLabel(m, en)}>
-                  <Input
-                    type="number"
+                  <NumberInput
                     min={0}
                     max={1}
                     step={0.01}
@@ -608,8 +625,7 @@ export default function CdrSettingsDialog({
                 : undefined
             }
           >
-            <Input
-              type="number"
+            <NumberInput
               min={0}
               max={500}
               step={1}
@@ -626,8 +642,7 @@ export default function CdrSettingsDialog({
             range="1–365"
             hint={doyToMonthDay(draft.apply_day_of_year, en)}
           >
-            <Input
-              type="number"
+            <NumberInput
               min={1}
               max={365}
               step={1}
@@ -640,8 +655,7 @@ export default function CdrSettingsDialog({
             />
           </Field>
           <Field label={t('耕作混匀深度', 'Tillage mixing depth')} unit="m" range="0.01–0.50 m">
-            <Input
-              type="number"
+            <NumberInput
               min={0.01}
               max={1.0}
               step={0.01}
@@ -976,8 +990,7 @@ export default function CdrSettingsDialog({
         >
           <div className="form-grid">
             <Field label={t('野外风化折减系数', 'Field weathering factor')} range="0.01–1">
-              <Input
-                type="number"
+              <NumberInput
                 step={0.01}
                 value={draft.field_factor}
                 disabled={disabled || saving}
@@ -995,8 +1008,7 @@ export default function CdrSettingsDialog({
                 'Shrinking-core surface roughness exponent in [0, 1), default 0.33',
               )}
             >
-              <Input
-                type="number"
+              <NumberInput
                 min={0}
                 max={0.99}
                 step={0.01}
@@ -1009,8 +1021,7 @@ export default function CdrSettingsDialog({
               />
             </Field>
             <Field label={t('单点默认土壤 pH', 'Fallback default soil pH')}>
-              <Input
-                type="number"
+              <NumberInput
                 step={0.1}
                 value={draft.default_soil_ph}
                 disabled={disabled || saving}
@@ -1032,8 +1043,7 @@ export default function CdrSettingsDialog({
               </Select>
             </Field>
             <Field label={t('孔隙混合系数 α', 'Pore mixing α')} range="0–1">
-              <Input
-                type="number"
+              <NumberInput
                 step={0.05}
                 value={draft.pore_mixing_alpha}
                 disabled={disabled || saving}
@@ -1044,8 +1054,7 @@ export default function CdrSettingsDialog({
               />
             </Field>
             <Field label={t('实验室水土比 (g/g)', 'Lab soil:water ratio')}>
-              <Input
-                type="number"
+              <NumberInput
                 step={0.5}
                 value={draft.lab_ph_water_ratio}
                 disabled={disabled || saving}
@@ -1056,8 +1065,7 @@ export default function CdrSettingsDialog({
               />
             </Field>
             <Field label={t('方解石超饱和阈值 Ω_crit', 'River calcite Ω_crit')}>
-              <Input
-                type="number"
+              <NumberInput
                 step={0.5}
                 value={draft.omega_crit}
                 disabled={disabled || saving}
@@ -1068,8 +1076,7 @@ export default function CdrSettingsDialog({
               />
             </Field>
             <Field label={t('入海表层温度', 'Ocean surface temp')} unit="°C">
-              <Input
-                type="number"
+              <NumberInput
                 step={0.5}
                 value={draft.ocean_temp_c}
                 disabled={disabled || saving}
@@ -1080,8 +1087,7 @@ export default function CdrSettingsDialog({
               />
             </Field>
             <Field label={t('入海盐度', 'Ocean salinity')} unit="PSU">
-              <Input
-                type="number"
+              <NumberInput
                 step={0.5}
                 value={draft.ocean_salinity_psu}
                 disabled={disabled || saving}

@@ -1007,11 +1007,10 @@ pub(crate) fn classify_remote_sync_error(err: String) -> SyncFailure {
     }
 }
 
-fn case_sync_mutex(dir: &str) -> Arc<tauri::async_runtime::Mutex<()>> {
+fn case_sync_mutex(key: PathBuf) -> Arc<tauri::async_runtime::Mutex<()>> {
     static CASE_SYNC_LOCKS: OnceLock<
         std::sync::Mutex<HashMap<PathBuf, Arc<tauri::async_runtime::Mutex<()>>>>,
     > = OnceLock::new();
-    let key = std::fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir));
     let mut map = CASE_SYNC_LOCKS
         .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
         .lock()
@@ -1023,12 +1022,22 @@ fn case_sync_mutex(dir: &str) -> Arc<tauri::async_runtime::Mutex<()>> {
 }
 
 /// Serialize concurrent local config mutations and remote syncs targeting the same case.
-pub(crate) async fn with_case_sync_lock<F, T>(dir: &str, fut: F) -> T
+pub(crate) async fn with_case_sync_locks<F, T>(dirs: &[String], fut: F) -> T
 where
     F: std::future::Future<Output = T>,
 {
-    let mutex = case_sync_mutex(dir);
-    let _guard = mutex.lock().await;
+    // Canonical, unique, globally ordered keys prevent self-deadlock and AB/BA waits.
+    let mutexes: Vec<_> = dirs
+        .iter()
+        .map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir)))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(case_sync_mutex)
+        .collect();
+    let mut guards = Vec::with_capacity(mutexes.len());
+    for mutex in &mutexes {
+        guards.push(mutex.lock().await);
+    }
     fut.await
 }
 
@@ -1090,8 +1099,11 @@ pub(crate) async fn sync_case_unlocked(
     finalize_sync_outcome(result, cleanup)
 }
 
-pub(crate) async fn sync_case(app: &tauri::AppHandle, dir: &str) -> Result<(), String> {
-    let committed = with_case_sync_lock(dir, sync_case_unlocked(app, dir))
+pub(crate) async fn sync_saved_case_unlocked(
+    app: &tauri::AppHandle,
+    dir: &str,
+) -> Result<(), String> {
+    let committed = sync_case_unlocked(app, dir)
         .await
         .map_err(SyncFailure::into_message)?;
     if let Some(warning) = committed.cleanup_warning {
@@ -1430,7 +1442,11 @@ river = { "background_file" = "/server/cdr/inline_glorich.csv" }
             let run_task =
                 |label: &'static str, delay_ms: u64, dir: String, log: Arc<Mutex<Vec<String>>>| {
                     tauri::async_runtime::spawn(async move {
-                        super::with_case_sync_lock(&dir, async move {
+                        let mut dirs = [format!("{dir}/."), format!("{dir}/other"), dir];
+                        if label == "b" {
+                            dirs.swap(0, 1);
+                        }
+                        super::with_case_sync_locks(&dirs, async move {
                             log.lock().unwrap().push(format!("enter:{label}"));
                             let _ = tauri::async_runtime::spawn_blocking(move || {
                                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));

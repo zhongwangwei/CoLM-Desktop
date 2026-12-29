@@ -22,10 +22,7 @@ pub struct ImportYamlResult {
 }
 
 #[tauri::command]
-pub async fn export_case_yaml(
-    case_dir: String,
-    out_path: Option<String>,
-) -> Result<ExportYamlResult, String> {
+pub async fn export_case_yaml(case_dir: String) -> Result<ExportYamlResult, String> {
     let dir = PathBuf::from(&case_dir);
     let suggested = format!(
         "{}.yaml",
@@ -40,16 +37,16 @@ pub async fn export_case_yaml(
     .await
     .map_err(|e| e.to_string())??;
 
-    let target = match out_path.filter(|p| !p.trim().is_empty()) {
-        Some(p) => Some(PathBuf::from(p)),
-        None => rfd::AsyncFileDialog::new()
-            .set_file_name(suggested)
-            .add_filter("YAML", &["yaml", "yml"])
-            .save_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-    };
+    save_yaml(suggested, yaml_text).await
+}
 
+async fn save_yaml(suggested: String, yaml_text: String) -> Result<ExportYamlResult, String> {
+    let target = rfd::AsyncFileDialog::new()
+        .set_file_name(suggested)
+        .add_filter("YAML", &["yaml", "yml"])
+        .save_file()
+        .await
+        .map(|h| h.path().to_path_buf());
     let Some(path) = target else {
         return Ok(ExportYamlResult {
             cancelled: true,
@@ -59,10 +56,8 @@ pub async fn export_case_yaml(
 
     let write_path = path.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(parent) = write_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&write_path, yaml_text).map_err(|e| e.to_string())
+        crate::sidecar::refuse_writes_into_running_cases(&[&write_path])?;
+        crate::config::write_export_text_atomic(&write_path, yaml_text)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -74,19 +69,12 @@ pub async fn export_case_yaml(
 }
 
 #[tauri::command]
-pub async fn import_yaml_config(
-    yaml_path: Option<String>,
-    out_dir: Option<String>,
-) -> Result<ImportYamlResult, String> {
-    let selected = match yaml_path.filter(|p| !p.trim().is_empty()) {
-        Some(p) => Some(PathBuf::from(p)),
-        None => rfd::AsyncFileDialog::new()
-            .add_filter("YAML", &["yaml", "yml"])
-            .pick_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-    };
-
+pub async fn import_yaml_config() -> Result<ImportYamlResult, String> {
+    let selected = rfd::AsyncFileDialog::new()
+        .add_filter("YAML", &["yaml", "yml"])
+        .pick_file()
+        .await
+        .map(|h| h.path().to_path_buf());
     let Some(path) = selected else {
         return Ok(ImportYamlResult {
             cancelled: true,
@@ -99,7 +87,6 @@ pub async fn import_yaml_config(
         });
     };
 
-    let out_override = out_dir.filter(|p| !p.trim().is_empty()).map(PathBuf::from);
     let path_str = path.to_string_lossy().to_string();
     let load_path = path.clone();
 
@@ -120,34 +107,31 @@ pub async fn import_yaml_config(
     }
 
     let default_root = resolve_default_root(&loaded.config.paths.root, &path);
-    let effective_out = match out_override {
-        Some(dir) => Some(dir),
-        None if needs_local_output_folder_picker(
-            &default_root,
-            loaded.config.execution.host.is_some(),
-        ) =>
+    let effective_out = if needs_local_output_folder_picker(
+        &default_root,
+        loaded.config.execution.host.is_some(),
+    ) {
+        match rfd::AsyncFileDialog::new()
+            .set_title("选择 YAML 本地渲染输出目录")
+            .pick_folder()
+            .await
+            .map(|h| h.path().to_path_buf())
         {
-            match rfd::AsyncFileDialog::new()
-                .set_title("选择 YAML 本地渲染输出目录")
-                .pick_folder()
-                .await
-                .map(|h| h.path().to_path_buf())
-            {
-                Some(picked) => Some(picked),
-                None => {
-                    return Ok(ImportYamlResult {
-                        cancelled: true,
-                        yaml_path: None,
-                        root: None,
-                        cases: Vec::new(),
-                        scripts: Vec::new(),
-                        warnings: Vec::new(),
-                        first_case_dir: None,
-                    });
-                }
+            Some(picked) => Some(picked),
+            None => {
+                return Ok(ImportYamlResult {
+                    cancelled: true,
+                    yaml_path: None,
+                    root: None,
+                    cases: Vec::new(),
+                    scripts: Vec::new(),
+                    warnings: Vec::new(),
+                    first_case_dir: None,
+                });
             }
         }
-        None => None,
+    } else {
+        None
     };
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -202,12 +186,22 @@ fn needs_local_output_folder_picker(target_root: &Path, has_remote_host: bool) -
             _ => return true,
         }
     }
-    // If nearest existing ancestor is the filesystem root `/` (e.g. `/tera11/...` on macOS)
-    // or marked read-only, prompt the user to pick a writable local directory.
-    if cursor.parent().is_none() {
+    // Mode bits alone cannot tell whether this user can write (ACLs, group ownership,
+    // read-only mounts). Test exclusive creation in the nearest existing directory.
+    if cursor.parent().is_none() || !cursor.is_dir() {
         return true;
     }
-    std::fs::metadata(cursor).is_ok_and(|meta| meta.permissions().readonly())
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let probe = cursor.join(format!(
+        ".colm-yaml-probe-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let Ok(file) = std::fs::File::create_new(&probe) else {
+        return true;
+    };
+    drop(file);
+    std::fs::remove_file(probe).is_err()
 }
 
 #[cfg(test)]
@@ -226,6 +220,12 @@ mod tests {
             false
         ));
         assert!(!needs_local_output_folder_picker(&tmp.join("sub"), false));
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
+        std::fs::write(tmp.join("file"), b"").unwrap();
+        assert!(needs_local_output_folder_picker(
+            &tmp.join("file/sub"),
+            false
+        ));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -252,41 +252,11 @@ pub async fn validate_yaml_config(
 }
 
 #[tauri::command]
-pub async fn init_yaml_template(
-    kind: String,
-    out_path: Option<String>,
-) -> Result<ExportYamlResult, String> {
+pub async fn init_yaml_template(kind: String) -> Result<ExportYamlResult, String> {
     let case_kind = colm_config::CaseKind::parse(&kind).ok_or_else(|| {
         format!("不支持的算例类型 {kind:?}；可选 latlon / single_point / unstructured / catchment")
     })?;
     let text = colm_config::init_template(case_kind);
     let suggested = format!("colm_{}.yaml", case_kind.as_str());
-    let target = match out_path.filter(|p| !p.trim().is_empty()) {
-        Some(p) => Some(PathBuf::from(p)),
-        None => rfd::AsyncFileDialog::new()
-            .set_file_name(suggested)
-            .add_filter("YAML", &["yaml", "yml"])
-            .save_file()
-            .await
-            .map(|h| h.path().to_path_buf()),
-    };
-    let Some(path) = target else {
-        return Ok(ExportYamlResult {
-            cancelled: true,
-            path: None,
-        });
-    };
-    let write_path = Path::new(&path).to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Some(parent) = write_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&write_path, text).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    Ok(ExportYamlResult {
-        cancelled: false,
-        path: Some(path.to_string_lossy().to_string()),
-    })
+    save_yaml(suggested, text).await
 }

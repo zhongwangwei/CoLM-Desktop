@@ -302,8 +302,12 @@ fn rawdata_must_be_an_existing_absolute_directory() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// These tests exercise the same session-scoped native folder grant.
+static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn installing_a_prepared_file_copies_into_place_and_refuses_unconfirmed_overwrite() {
+    let _lock = INSTALL_LOCK.lock().unwrap();
     let dir = std::env::temp_dir().join(format!(
         "colm-install-file-{}-{}",
         std::process::id(),
@@ -316,6 +320,40 @@ fn installing_a_prepared_file_copies_into_place_and_refuses_unconfirmed_overwrit
     let source = dir.join("staged_site.nc");
     std::fs::write(&source, b"site-data").unwrap();
     let destination = dir.join("root").join("Sitedata").join("CN-Cng_site.nc");
+    let root = dir.join("root");
+    std::fs::create_dir(&root).unwrap();
+    super::select_dataset_root(root.to_str());
+    let install = |target: &Path| {
+        super::install_prepared_file(
+            source.display().to_string(),
+            target.display().to_string(),
+            Some(true),
+        )
+    };
+    assert!(install(&destination).is_err(), "unregistered source");
+    super::remember_prepared_file(source.to_str().unwrap(), true).unwrap();
+    assert!(
+        install(&dir.join("Sitedata/A_site.nc")).is_err(),
+        "wrong root"
+    );
+    assert!(
+        install(&root.join("Forcing/A_Met.nc")).is_err(),
+        "wrong kind"
+    );
+    assert!(
+        install(&root.join("Sitedata/A.txt")).is_err(),
+        "wrong suffix"
+    );
+    super::select_dataset_root(None);
+    assert!(install(&destination).is_err(), "cancelled folder selection");
+    super::select_dataset_root(root.to_str());
+    assert!(!root.join("Sitedata").exists());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&dir, root.join("Sitedata")).unwrap();
+        assert!(install(&destination).is_err());
+        std::fs::remove_file(root.join("Sitedata")).unwrap();
+    }
     super::install_prepared_file(
         source.display().to_string(),
         destination.display().to_string(),
@@ -330,6 +368,8 @@ fn installing_a_prepared_file_copies_into_place_and_refuses_unconfirmed_overwrit
 
     // 未确认覆盖：拒绝且保留旧文件。
     std::fs::write(&source, b"new-data").unwrap();
+    assert!(install(&destination).is_err(), "changed source");
+    super::remember_prepared_file(source.to_str().unwrap(), true).unwrap();
     let error = super::install_prepared_file(
         source.display().to_string(),
         destination.display().to_string(),
@@ -360,6 +400,7 @@ fn installing_a_prepared_file_copies_into_place_and_refuses_unconfirmed_overwrit
 
 #[test]
 fn unsupported_hard_links_never_replace_a_competing_prepared_file() {
+    let _lock = INSTALL_LOCK.lock().unwrap();
     let dir = std::env::temp_dir().join(format!(
         "colm-install-race-{}-{}",
         std::process::id(),
@@ -370,8 +411,10 @@ fn unsupported_hard_links_never_replace_a_competing_prepared_file() {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let source = dir.join("source.nc");
-    let destination = dir.join("target.nc");
+    let destination = dir.join("Forcing/target_Met.nc");
     std::fs::write(&source, b"new-data").unwrap();
+    super::select_dataset_root(dir.to_str());
+    super::remember_prepared_file(source.to_str().unwrap(), false).unwrap();
     let error = super::install_prepared_file_with_link(
         source.display().to_string(),
         destination.display().to_string(),
@@ -389,6 +432,244 @@ fn unsupported_hard_links_never_replace_a_competing_prepared_file() {
     assert!(error.contains("未覆盖目标文件"), "{error}");
     assert_eq!(std::fs::read(&destination).unwrap(), b"competing-data");
     assert_eq!(std::fs::read(&source).unwrap(), b"new-data");
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(dir.join("Forcing")).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn station_publication_rejects_unsafe_names_and_never_overwrites_source() {
+    let root = std::env::temp_dir().join(format!("colm-publish-station-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let source = root.join("Forcing/A_Met.nc");
+    for id in ["", "../a", "a/b", "a\\b", " A", "a:stream", ".hidden"] {
+        assert!(
+            station_destination(&root, id, false, std::slice::from_ref(&source), true).is_err()
+        );
+    }
+    assert!(!root.exists());
+    assert_eq!(
+        station_destination(&root, "A", false, std::slice::from_ref(&source), false).unwrap(),
+        source
+    );
+    std::fs::write(&source, b"input").unwrap();
+    let canonical = source.canonicalize().unwrap();
+    #[cfg(unix)]
+    {
+        let alias = root.join("alias.nc");
+        std::fs::hard_link(&source, &alias).unwrap();
+        assert!(station_destination(&root, "A", false, &[alias], true)
+            .unwrap_err()
+            .contains("输入文件"));
+    }
+    assert!(station_destination(
+        &root,
+        "A",
+        false,
+        &[root.join("normalized.nc"), canonical],
+        true
+    )
+    .unwrap_err()
+    .contains("输入文件"));
+    assert!(
+        station_destination(&root, "A", false, &[root.join("another.nc")], false)
+            .unwrap_err()
+            .starts_with(crate::forcing::EXISTING_PRODUCT)
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), b"input");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn station_pair_does_not_clobber_a_writer_between_preflight_and_install() {
+    let root = std::env::temp_dir().join(format!("colm-station-race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let input = root.join("source.nc");
+    let site = station_destination(&root, "B", true, std::slice::from_ref(&input), false).unwrap();
+    let met = station_destination(&root, "B", false, std::slice::from_ref(&input), false).unwrap();
+    let staged_site = site.with_file_name(".site");
+    let staged_met = met.with_file_name(".met");
+    std::fs::write(&staged_site, b"new site").unwrap();
+    std::fs::write(&staged_met, b"new met").unwrap();
+    std::fs::write(&met, b"competing writer").unwrap();
+    let result = install_staged([&staged_site, &staged_met], [&site, &met], false).unwrap_err();
+    assert!(
+        result.starts_with(crate::forcing::EXISTING_PRODUCT),
+        "{result}"
+    );
+    assert!(!site.exists());
+    assert_eq!(std::fs::read(&met).unwrap(), b"competing writer");
+    std::fs::remove_file(&met).unwrap();
+    install_staged([&staged_site, &staged_met], [&site, &met], false).unwrap();
+    assert_eq!(std::fs::read(&site).unwrap(), b"new site");
+    assert_eq!(std::fs::read(&met).unwrap(), b"new met");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn station_publication_requires_verified_cadence_heights_and_slots() {
+    let slots: Vec<_> = (1..=8).map(|index| serde_json::json!({
+        "index": index, "meaning": "", "optional": index == 5, "guessed": (index != 5).then_some("field"),
+        "units": "unit", "wants": "unit"
+    })).collect();
+    let mut probe: crate::forcing::Probe = serde_json::from_value(serde_json::json!({
+        "variables": [], "slots": slots, "steps": 2, "step_uniform": true, "step_seconds": 1800,
+        "time_units": "seconds", "time_first": 0, "time_last": 1800,
+        "height_v": 10, "height_t": 2, "height_q": 2
+    }))
+    .unwrap();
+    verify_station_forcing(&probe).unwrap();
+    probe.step_uniform = false;
+    assert!(verify_station_forcing(&probe).is_err());
+    probe.step_uniform = true;
+    probe.height_q = None;
+    assert!(verify_station_forcing(&probe).is_err());
+    probe.height_q = Some(2.);
+    probe.slots[0].units = Some("different".into());
+    assert!(verify_station_forcing(&probe).is_err());
+    probe.slots[0].guessed = None;
+    assert!(verify_station_forcing(&probe).is_err());
+}
+
+#[test]
+fn real_cli_publishes_a_station_from_a_table_with_a_short_gap() {
+    use crate::forcing::{convert_forcing_table, probe_forcing_gaps, GapOptions, SlotChoice};
+
+    let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/colm-cli");
+    if !cli.is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("colm-publish-flow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = dir.join("observations.txt");
+    let observations = "site,time,Tair,Qair,Psurf,Precip,Wind,SWdown,LWdown\n\
+        A,2020-01-01 00:00:00,280,.005,100000,0,2,0,300\n\
+        A,2020-01-01 01:00:00,,.005,100010,0,2,0,301\n\
+        A,2020-01-01 02:00:00,282,.005,100020,0,2,0,302\n";
+    std::fs::write(&table, observations).unwrap();
+
+    tauri::async_runtime::block_on(async {
+        let slots = [
+            (1, "Tair", "K"),
+            (2, "Qair", "kg/kg"),
+            (3, "Psurf", "Pa"),
+            (4, "Precip", "mm/hr"),
+            (6, "Wind", "m/s"),
+            (7, "SWdown", "W/m2"),
+            (8, "LWdown", "W/m2"),
+        ]
+        .into_iter()
+        .map(|(index, name, units)| SlotChoice {
+            index,
+            name: name.into(),
+            units: units.into(),
+            also_add: vec![],
+        })
+        .collect();
+        let imported = convert_forcing_table(
+            table.display().to_string(),
+            dir.join("scratch").display().to_string(),
+            slots,
+            serde_json::from_value(serde_json::json!({
+                "time_column": "time", "site_column": "site", "step_seconds": 3600,
+                "latitude": 50., "longitude": 10., "utc_offset": 0., "heights": [10., 2., 2.]
+            }))
+            .unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported.len(), 1);
+        let source = &imported[0].staged_path;
+        let gap = GapOptions {
+            adaptive: true,
+            rain_reference: None,
+            external_slots: vec![],
+            short_gap: 2,
+            utc_offset: Some(0.),
+            latitude: Some(50.),
+            longitude: Some(10.),
+            era5: None,
+            min_overlap: 24,
+        };
+        // The normalized NetCDF carries its own column names and canonical units.
+        let probe = |path: &str| probe_forcing_gaps(path.to_owned(), vec![], gap.clone());
+        let before = probe(source).await.unwrap();
+        assert_eq!(before.missing, 1);
+        let restaged = crate::forcing::stage_station_forcing(source.clone(), vec![], None, None)
+            .await
+            .unwrap();
+        assert_eq!(probe(&restaged).await.unwrap().missing, 1);
+        assert_eq!(
+            before
+                .variables
+                .iter()
+                .find(|v| v.slot == 1)
+                .unwrap()
+                .short_missing,
+            1
+        );
+        let publish = |era5: Option<String>, overwrite: bool| {
+            publish_station(
+                dir.display().to_string(),
+                "A".into(),
+                restaged.clone(),
+                StationPublishOptions {
+                    original_path: Some(table.display().to_string()),
+                    slots: vec![],
+                    gap: GapOptions {
+                        era5,
+                        ..gap.clone()
+                    },
+                    mode: "igbp".into(),
+                    crop: false,
+                    rawdata: None,
+                    landtype: Some(10),
+                    create_site: true,
+                    overwrite,
+                },
+            )
+        };
+        let result = publish(None, false).await.unwrap();
+        let site = dir.join("Sitedata/A_site.nc");
+        let met = dir.join("Forcing/A_Met.nc");
+        assert_eq!(result["site"]["path"].as_str(), site.to_str());
+        assert_eq!(result["met"].as_str(), met.to_str());
+        assert_eq!(result["report"]["unresolved"], 0);
+        assert_eq!(
+            result["report"]["variables"][0]["methods"][0]["method"],
+            "linear"
+        );
+        assert_eq!(probe(met.to_str().unwrap()).await.unwrap().missing, 0);
+        assert_eq!(probe(source).await.unwrap().missing, 1);
+        // The CLI resolves point-cache inputs that were unknown at the first overwrite check.
+        assert!(before.era5_inputs.is_empty());
+        let mut payload = serde_json::to_value(&before).unwrap();
+        payload["era5_inputs"] = serde_json::json!([met.canonicalize().unwrap()]);
+        let resolved: crate::forcing::GapReport = serde_json::from_value(payload).unwrap();
+        assert!(protect_station_inputs(&met, &resolved.era5_inputs).is_err());
+        assert!(protect_station_inputs(&site, &resolved.era5_inputs).is_ok());
+        assert!(serde_json::to_value(&resolved)
+            .unwrap()
+            .get("era5_inputs")
+            .is_none());
+        let previous = [std::fs::read(&site).unwrap(), std::fs::read(&met).unwrap()];
+        assert!(previous.iter().all(|bytes| !bytes.is_empty()));
+        assert!(publish(None, false)
+            .await
+            .unwrap_err()
+            .starts_with(crate::forcing::EXISTING_PRODUCT));
+        for reference in [&met, &site] {
+            let error = publish(Some(reference.display().to_string()), true)
+                .await
+                .unwrap_err();
+            assert!(error.contains("输入文件"), "{error}");
+        }
+        assert_eq!(
+            previous,
+            [std::fs::read(&site).unwrap(), std::fs::read(&met).unwrap()]
+        );
+        assert_eq!(std::fs::read_to_string(&table).unwrap(), observations);
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }

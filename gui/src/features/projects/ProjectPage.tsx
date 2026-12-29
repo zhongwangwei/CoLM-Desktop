@@ -860,8 +860,8 @@ export default function ProjectPage() {
               <strong>{t('准备输入数据', 'Prepare input data')}</strong>
               <span>
                 {t(
-                  '制作站点文件，或转换、修复强迫场，供新建算例使用。',
-                  'Make site files, or convert and repair forcing for a new case.',
+                  '从 TXT、Excel 或 NetCDF 导入站点，自动补缺并生成 CoLM 输入。',
+                  'Import TXT, Excel or NetCDF station data, fill gaps and prepare CoLM inputs.',
                 )}
               </span>
             </span>

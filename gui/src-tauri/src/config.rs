@@ -6723,33 +6723,29 @@ pub async fn case_data_save(
         }
         let commit_contexts = contexts.clone();
         let sync_dirs = dirs.clone();
-        let saved = tauri::async_runtime::spawn_blocking(move || {
-            if read_all(&dirs)? != before || case_save_input_snapshot(&dirs, &fields)? != forcing_before {
-                return Err("case data changed while validating; reload before saving".into());
-            }
-            set_fields_with_forcing(
-                dirs,
-                fields,
-                &remove_fields,
-                kernel_dir,
-                Some(&commit_contexts),
-                forcing.as_ref(),
-            )
-        }).await.map_err(|error| error.to_string())??;
-        for dir in sync_dirs {
-            let local_path = dir.clone();
-            let remote_owner = tauri::async_runtime::spawn_blocking(move || {
-                crate::remote::server_case_owner(&local_path)
+        crate::remote_cases::with_case_sync_locks(&sync_dirs, async {
+            let saved = tauri::async_runtime::spawn_blocking(move || {
+                if read_all(&dirs)? != before || case_save_input_snapshot(&dirs, &fields)? != forcing_before {
+                    return Err("case data changed while validating; reload before saving".into());
+                }
+                set_fields_with_forcing(
+                    dirs,
+                    fields,
+                    &remove_fields,
+                    kernel_dir,
+                    Some(&commit_contexts),
+                    forcing.as_ref(),
+                )
             }).await.map_err(|error| error.to_string())??;
-            if remote_owner.is_some() {
-                crate::remote_cases::sync_case(&app, &dir)
+            for dir in &sync_dirs {
+                crate::remote_cases::sync_saved_case_unlocked(&app, dir)
                     .await
                     .map_err(|error| {
                         format!("本地配置已保存，服务器同步失败，请重试保存：{error}")
                     })?;
             }
-        }
-        Ok(saved)
+            Ok(saved)
+        }).await
     }
     .await;
     let _ = tauri::async_runtime::spawn_blocking(move || {

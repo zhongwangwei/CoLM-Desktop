@@ -19,6 +19,12 @@ pub struct SlotGuess {
     pub optional: bool,
     /// 猜不到是 `None` —— JSON 里是 `null`。
     pub guessed: Option<String>,
+    #[serde(default)]
+    pub units_inferred: bool,
+    #[serde(default)]
+    pub review: Vec<String>,
+    #[serde(default)]
+    pub height: Option<f64>,
     /// 猜到的变量在源文件里的单位，读不到也是 `None`。
     pub units: Option<String>,
     /// CoLM 期望的单位，与 `units` 对照着看。
@@ -29,6 +35,8 @@ pub struct SlotGuess {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Probe {
     pub variables: Vec<String>,
+    #[serde(default)]
+    pub columns: Vec<TableColumn>,
     /// 变量形状由 sidecar 返回。边界层高度开关会用它确认 POINT 数据确实
     /// 是 `(time, 1, 1)`，而不是误把区域网格的第一个像元当成站点。
     #[serde(default)]
@@ -78,10 +86,33 @@ pub struct DimensionShape {
 pub struct TableColumn {
     pub name: String,
     pub units: Option<String>,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub median: Option<f64>,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub samples: Vec<Option<f64>>,
+    #[serde(default)]
+    pub min_row: Option<usize>,
+    #[serde(default)]
+    pub max_row: Option<usize>,
+    #[serde(default)]
+    pub missing: usize,
+    #[serde(default)]
+    pub invalid: usize,
+    #[serde(default)]
+    pub first_invalid: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scale_groups: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TableSite {
+    pub safe_site: Option<String>,
     pub id: String,
     pub rows: usize,
     pub latitude: Option<f64>,
@@ -100,12 +131,22 @@ pub struct TableSlot {
     pub optional: bool,
     pub column: Option<String>,
     pub units: Option<String>,
+    #[serde(default)]
+    pub units_inferred: bool,
+    #[serde(default)]
+    pub review: Vec<String>,
+    #[serde(default)]
+    pub height: Option<f64>,
     pub wants: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TableProbe {
+    #[serde(default)]
+    pub site_error: Option<String>,
     pub delimiter: String,
+    #[serde(default)]
+    pub preview: Vec<Vec<String>>,
     pub columns: Vec<TableColumn>,
     pub rows: usize,
     pub site_column: Option<String>,
@@ -139,6 +180,8 @@ pub struct ImportedTableSite {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TableImportOptions {
+    #[serde(default)]
+    pub external_slots: Vec<usize>,
     pub time_column: String,
     pub site_column: Option<String>,
     pub latitude_column: Option<String>,
@@ -203,14 +246,18 @@ pub async fn probe_forcing(app: tauri::AppHandle, path: String) -> Result<Probe,
 pub async fn probe_forcing_table(
     app: tauri::AppHandle,
     path: String,
+    preview: Option<bool>,
 ) -> Result<TableProbe, String> {
-    let json = crate::sidecar::capture_async(vec![
+    let mut args = vec![
         "forcing-table-probe".into(),
         path,
         "--json".into(),
         "1".into(),
-    ])
-    .await?;
+    ];
+    if preview == Some(true) {
+        args.extend(["--preview".into(), "1".into()]);
+    }
+    let json = crate::sidecar::capture_async(args).await?;
     let mut probe: TableProbe = serde_json::from_str(&json).map_err(|error| {
         format!("colm-cli forcing-table-probe 的输出解析不了（两边的字段可能已经对不上）：{error}")
     })?;
@@ -323,6 +370,9 @@ fn build_table_convert_args(
         args.push("--land-cover-scheme".into());
         args.push(scheme.into());
     }
+    for index in &options.external_slots {
+        args.extend(["--external-slot".into(), index.to_string()]);
+    }
     for slot in slots {
         let mut spec = format!("{}={}:{}", slot.index, slot.name, slot.units);
         for extra in &slot.also_add {
@@ -341,18 +391,39 @@ fn build_table_convert_args(
     args
 }
 
+fn append_humidity_fallback(
+    args: &mut Vec<String>,
+    fallback: Option<[String; 2]>,
+) -> Result<(), String> {
+    if let Some([name, unit]) = fallback {
+        if name.starts_with("--")
+            || [&name, &unit]
+                .iter()
+                .any(|s| s.trim().is_empty() || s.contains([':', '+']))
+        {
+            return Err(
+                "请指定一个有效的备用湿度列和单位 / Invalid humidity fallback NAME:UNIT".into(),
+            );
+        }
+        args.extend(["--humidity-fallback".into(), format!("{name}:{unit}")]);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn convert_forcing_table(
     src: String,
     dst: String,
     slots: Vec<SlotChoice>,
     options: TableImportOptions,
+    humidity_fallback: Option<[String; 2]>,
 ) -> Result<Vec<ImportedTableSite>, String> {
     if slots.is_empty() {
-        return Err("CSV/TXT 至少要确认一个强迫场变量槽位".into());
+        return Err("请映射实测气象列，缺少的必需变量可逐项选择外部驱动 / Map observed forcing columns first".into());
     }
+    let mut args = build_table_convert_args(&src, &dst, &slots, &options);
+    append_humidity_fallback(&mut args, humidity_fallback)?;
     std::fs::create_dir_all(&dst).map_err(|error| format!("产物目录 {dst} 无法创建：{error}"))?;
-    let args = build_table_convert_args(&src, &dst, &slots, &options);
     let json = crate::sidecar::capture_preparation_async(args).await?;
     serde_json::from_str(&json).map_err(|error| {
         format!(
@@ -411,6 +482,27 @@ fn reject_same_dir(src: &std::path::Path, dst: &std::path::Path) -> Result<(), S
     Ok(())
 }
 
+/// Keep incomplete data in the private staging directory until repair succeeds.
+#[tauri::command]
+pub async fn stage_station_forcing(
+    src: String,
+    slots: Vec<SlotChoice>,
+    heights: Option<[f64; 3]>,
+    humidity_fallback: Option<[String; 2]>,
+) -> Result<String, String> {
+    let dst = crate::station_table::station_staging_dir()?.join("station_Met.nc");
+    let dst = dst.display().to_string();
+    let mut args = build_convert_args(&src, &dst, &slots, heights);
+    args[0] = "forcing-stage".into();
+    if humidity_fallback.is_some() {
+        append_humidity_fallback(&mut args, humidity_fallback)?;
+    } else {
+        args.extend(["--humidity-fallback".into(), "off".into()]);
+    }
+    crate::sidecar::capture_preparation_async(args).await?;
+    Ok(dst)
+}
+
 /// 转换一份强迫场文件：按用户确认过的槽位映射与（可选的）观测高度，
 /// 写出一份 CoLM 认的标准文件。
 ///
@@ -428,11 +520,14 @@ pub async fn convert_forcing(
     refuse_existing(&dst, overwrite)?;
     let args = build_convert_args(&src, &dst, &slots, heights);
     crate::sidecar::capture_preparation_async(args).await?;
+    crate::sitedata::remember_prepared_file(&dst, false)?;
     Ok(dst)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GapVariable {
+    #[serde(default)]
+    pub methods: Vec<serde_json::Value>,
     pub slot: usize,
     pub variable: String,
     pub missing: usize,
@@ -440,9 +535,30 @@ pub struct GapVariable {
     pub short_missing: usize,
     pub long_missing: usize,
     pub longest_gap: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_gap: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filled_precip_mm: Option<f64>,
     pub interpolated: usize,
+    #[serde(default)]
+    pub nearby: usize,
     pub era5_corrected: usize,
+    #[serde(default)]
+    pub external: usize,
+    #[serde(default)]
+    pub derived: usize,
+    #[serde(default)]
+    pub upstream: usize,
     pub unresolved: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HumidityLimit {
+    pub count: usize,
+    pub first_step: usize,
+    pub first_utc: i64,
+    pub qair: f64,
+    pub saturation: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -460,11 +576,20 @@ pub struct GapReport {
     pub missing: usize,
     pub unresolved: usize,
     pub needs_era5: bool,
+    #[serde(default, skip_serializing)]
+    pub era5_inputs: Vec<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub humidity_limit: Option<HumidityLimit>,
     pub variables: Vec<GapVariable>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GapOptions {
+    #[serde(default)]
+    pub adaptive: bool,
+    pub rain_reference: Option<String>,
+    #[serde(default)]
+    pub external_slots: Vec<usize>,
     pub short_gap: usize,
     pub utc_offset: Option<f64>,
     pub latitude: Option<f64>,
@@ -483,6 +608,9 @@ fn build_gap_args(
     let mut args = vec![command.to_string(), src.to_string()];
     if let Some(dst) = dst {
         args.push(dst.to_string());
+        for index in &options.external_slots {
+            args.extend(["--external-slot".into(), index.to_string()]);
+        }
     }
     for slot in slots {
         let mut spec = format!("{}={}:{}", slot.index, slot.name, slot.units);
@@ -492,6 +620,16 @@ fn build_gap_args(
         }
         args.push("--slot".into());
         args.push(spec);
+    }
+    if options.adaptive {
+        args.extend(["--adaptive".into(), "1".into()]);
+    }
+    if let Some(path) = options
+        .rain_reference
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+    {
+        args.extend(["--rain-reference".into(), path.into()]);
     }
     args.push("--short-gap".into());
     args.push(options.short_gap.to_string());
@@ -549,9 +687,13 @@ pub async fn repair_forcing(
     refuse_existing(&dst, overwrite)?;
     let args = build_gap_args("forcing-repair", &src, Some(&dst), &slots, &options);
     let json = crate::sidecar::capture_preparation_async(args).await?;
-    serde_json::from_str(&json).map_err(|error| {
+    let report: GapReport = serde_json::from_str(&json).map_err(|error| {
         format!("colm-cli forcing-repair 的输出解析不了（两边的字段可能已经对不上）：{error}")
-    })
+    })?;
+    if report.unresolved == 0 {
+        crate::sitedata::remember_prepared_file(&dst, false)?;
+    }
+    Ok(report)
 }
 
 #[tauri::command]

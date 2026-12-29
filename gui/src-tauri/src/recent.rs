@@ -81,11 +81,19 @@ mod recent_tests;
 /// 起始目录用上次记住的那个：选路径这件事十有八九是在同一棵树里换个位置。
 #[tauri::command]
 pub async fn pick_folder(app: tauri::AppHandle, key: String) -> Option<String> {
+    let picked = choose_folder(app, &key).await;
+    if key == "prep-dataset" {
+        crate::sitedata::select_dataset_root(picked.as_deref());
+    }
+    picked
+}
+
+async fn choose_folder(app: tauri::AppHandle, key: &str) -> Option<String> {
     #[cfg(feature = "e2e-driver")]
     if let Some(path) = crate::e2e_driver::take_pick() {
         return Some(path);
     }
-    let start = load_recent(app.clone()).get(&key).cloned();
+    let start = load_recent(app.clone()).get(key).cloned();
     let mut d = rfd::AsyncFileDialog::new();
     if let Some(s) = start.filter(|s| std::path::Path::new(s).is_dir()) {
         d = d.set_directory(s);
@@ -94,7 +102,7 @@ pub async fn pick_folder(app: tauri::AppHandle, key: String) -> Option<String> {
         .pick_folder()
         .await
         .map(|h| h.path().display().to_string());
-    remember_pick(&app, &key, picked.as_deref());
+    remember_pick(&app, key, picked.as_deref());
     picked
 }
 

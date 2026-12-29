@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   caseDirectory,
+  canRedirectOutput,
   requiredNumber,
   isCaseField,
   versionMode,
@@ -36,6 +37,12 @@ describe('case data boundary', () => {
     assert.equal(isCaseField(field('DEF_TUNING_CSOILC', '生态与生地化')), true);
     assert.equal(isCaseField(field('DEF_file_SoilInit', '初始场')), true);
     assert.equal(isCaseField(field('DEF_simulation_time%spinup_year', '时间与预热')), true);
+  });
+  it('allows mixed Windows separators only for the case output directory', () => {
+    assert.ok(canRedirectOutput('C:\\cases\\A\\', 'c:/cases/A/out/'));
+    assert.ok(canRedirectOutput('C:/cases/A', 'C:\\cases\\A\\out'));
+    assert.ok(!canRedirectOutput('C:/cases/A', 'C:\\other\\out'));
+    assert.ok(!canRedirectOutput('', ''));
   });
   it('rejects empty coordinates rather than guessing zero', () => {
     assert.throws(() => requiredNumber('', 'longitude'));

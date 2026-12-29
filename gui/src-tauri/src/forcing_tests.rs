@@ -134,6 +134,9 @@ fn gap_repair_args_keep_science_options_explicit_and_auditable() {
         also_add: vec!["Snowf".into()],
     }];
     let options = GapOptions {
+        adaptive: true,
+        rain_reference: Some("/nearby.nc".into()),
+        external_slots: vec![3],
         short_gap: 3,
         utc_offset: Some(9.5),
         latitude: Some(-37.73),
@@ -150,7 +153,10 @@ fn gap_repair_args_keep_science_options_explicit_and_auditable() {
     );
     for pair in [
         ["--slot", "4=Rainf:kg/m2/s+Snowf"],
+        ["--external-slot", "3"],
         ["--short-gap", "3"],
+        ["--adaptive", "1"],
+        ["--rain-reference", "/nearby.nc"],
         ["--utc-offset", "9.5"],
         ["--lat", "-37.73"],
         ["--lon", "145.01"],
@@ -168,6 +174,7 @@ fn gap_repair_args_keep_science_options_explicit_and_auditable() {
 #[test]
 fn table_import_args_preserve_station_columns_timezones_and_slot_units() {
     let options = super::TableImportOptions {
+        external_slots: vec![8],
         time_column: "timestamp".into(),
         site_column: Some("station".into()),
         latitude_column: Some("lat".into()),
@@ -189,6 +196,7 @@ fn table_import_args_preserve_station_columns_timezones_and_slot_units() {
     }];
     let args = super::build_table_convert_args("raw.csv", "Forcing", &slots, &options);
     assert_eq!(args[0], "forcing-table-convert");
+    assert!(args.windows(2).any(|pair| pair == ["--external-slot", "8"]));
     assert!(args.windows(2).any(|pair| pair == ["--time", "timestamp"]));
     assert!(args.windows(2).any(|pair| pair == ["--site", "station"]));
     assert!(args
@@ -207,6 +215,7 @@ fn table_import_args_preserve_station_columns_timezones_and_slot_units() {
 fn probe_with_shape(name: &str, dimensions: &[(&str, usize)]) -> Probe {
     Probe {
         variables: vec![name.into()],
+        columns: vec![],
         shapes: vec![VariableShape {
             name: name.into(),
             dimensions: dimensions
@@ -433,4 +442,57 @@ fn cbl_configuration_commits_both_files_or_neither() {
         assert_eq!(fs::read_to_string(&other_header).unwrap(), original_forcing);
         fs::remove_dir_all(&root).unwrap();
     }
+}
+
+#[test]
+fn station_probe_forwards_samples_and_review_and_accepts_old_json() {
+    let old_column: TableColumn = serde_json::from_str(r#"{"name":"TA","units":"K"}"#).unwrap();
+    assert!(old_column.samples.is_empty());
+    let mut json = serde_json::to_value(probe_with_shape("TA", &[("time", 10)])).unwrap();
+    json.as_object_mut().unwrap().remove("columns");
+    json["slots"] = serde_json::json!([{
+        "index":1, "optional":false, "meaning":"air temperature", "guessed":"TA",
+        "units":"K", "wants":"K"
+    }]);
+    let old: Probe = serde_json::from_value(json.clone()).unwrap();
+    assert!(old.columns.is_empty() && old.slots[0].review.is_empty());
+    json["columns"] = serde_json::json!([{
+        "name":"TA","units":null,"min":14.0,"max":273.0,"median":143.5,"count":4,
+        "samples":[272.0,null,273.0,14.0,15.0],
+        "min_row":4, "max_row":3, "missing":0, "invalid":1, "first_invalid":2,
+        "scale_groups":[{"slot":1,"unit":"K","count":2,"row":1,"value":272.0},
+                        {"slot":1,"unit":"degC","count":2,"row":4,"value":14.0}]
+    }]);
+    let slot = &mut json["slots"][0];
+    slot["units_inferred"] = serde_json::json!(true);
+    slot["height"] = serde_json::json!(2.0);
+    slot["review"] = serde_json::json!(["range"]);
+    let current: Probe = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&current).unwrap(), json);
+    let mut table_slot = json["slots"][0].clone();
+    table_slot["column"] = table_slot
+        .as_object_mut()
+        .unwrap()
+        .remove("guessed")
+        .unwrap();
+    let parsed: TableSlot = serde_json::from_value(table_slot.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), table_slot);
+}
+
+#[test]
+fn humidity_fallback_only_adds_one_valid_column_and_unit() {
+    let mut args = vec!["forcing-stage".to_owned()];
+    append_humidity_fallback(&mut args, None).unwrap();
+    for [name, unit] in [
+        ["", "%"],
+        ["RH", " "],
+        ["RH:VPD", "%"],
+        ["RH", "%+VPD"],
+        ["--slot", "%"],
+    ] {
+        assert!(append_humidity_fallback(&mut args, Some([name.into(), unit.into()])).is_err());
+    }
+    assert_eq!(args, ["forcing-stage"]);
+    append_humidity_fallback(&mut args, Some(["VPD 2m".into(), "kPa".into()])).unwrap();
+    assert_eq!(args, ["forcing-stage", "--humidity-fallback", "VPD 2m:kPa"]);
 }

@@ -40,7 +40,7 @@ import type { AppState } from './lib/types';
 const ProjectPage = lazy(() => import('./features/projects/ProjectPage'));
 const CasesPage = lazy(() => import('./features/cases/CasesPage'));
 const NewCasePage = lazy(() => import('./features/cases/NewCasePage'));
-const PreparationPage = lazy(() => import('./features/cases/PreparationPage'));
+const PreparationPage = lazy(() => import('./features/cases/StationPreparationPage'));
 const VersionsPage = lazy(() => import('./features/versions/VersionsPage'));
 const ResourcesPage = lazy(() => import('./features/resources/ResourcesPage'));
 const HistoryPage = lazy(() => import('./features/history/HistoryPage'));

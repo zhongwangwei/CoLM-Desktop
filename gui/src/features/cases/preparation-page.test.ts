@@ -759,8 +759,10 @@ test('short-gap and min-overlap must be whole numbers before submit', () => {
   assert.equal(num('min_overlap'), 8);
   form.min_overlap = '3.5';
   assert.throws(() => num('min_overlap'), /必须是整数/);
+  form.min_overlap = '0';
+  assert.throws(() => num('min_overlap'), /须在 1 到 1000000 之间/);
   form.min_overlap = '2000000';
-  assert.throws(() => num('min_overlap'), /须在 0 到 1000000 之间/);
+  assert.throws(() => num('min_overlap'), /须在 1 到 1000000 之间/);
 });
 
 for (const picked of ['/dataset-B', null]) {

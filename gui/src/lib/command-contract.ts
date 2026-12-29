@@ -884,6 +884,10 @@ export const commandContract = {
     "path": {
       "required": true,
       "rust_type": "String"
+    },
+    "preview": {
+      "required": false,
+      "rust_type": "Option<bool>"
     }
   },
   "convert_forcing_table": {
@@ -902,6 +906,28 @@ export const commandContract = {
     "options": {
       "required": true,
       "rust_type": "TableImportOptions"
+    },
+    "humidityFallback": {
+      "required": false,
+      "rust_type": "Option<[String; 2]>"
+    }
+  },
+  "stage_station_forcing": {
+    "src": {
+      "required": true,
+      "rust_type": "String"
+    },
+    "slots": {
+      "required": true,
+      "rust_type": "Vec<SlotChoice>"
+    },
+    "heights": {
+      "required": false,
+      "rust_type": "Option<[f64; 3]>"
+    },
+    "humidityFallback": {
+      "required": false,
+      "rust_type": "Option<[String; 2]>"
     }
   },
   "convert_forcing": {
@@ -1012,6 +1038,20 @@ export const commandContract = {
       "rust_type": "Option<String>"
     }
   },
+  "station_gap_preview": {
+    "path": {
+      "required": true,
+      "rust_type": "String"
+    },
+    "variable": {
+      "required": true,
+      "rust_type": "String"
+    },
+    "focus": {
+      "required": false,
+      "rust_type": "Option<usize>"
+    }
+  },
   "history_list": {
     "filter": {
       "required": false,
@@ -1038,10 +1078,6 @@ export const commandContract = {
     "format": {
       "required": true,
       "rust_type": "String"
-    },
-    "out": {
-      "required": false,
-      "rust_type": "Option<String>"
     }
   },
   "history_replay": {
@@ -1550,6 +1586,10 @@ export const commandContract = {
     "path": {
       "required": true,
       "rust_type": "String"
+    },
+    "columnsOnly": {
+      "required": false,
+      "rust_type": "Option<bool>"
     }
   },
   "convert_observation_table": {
@@ -2969,22 +3009,22 @@ export const commandContract = {
       "rust_type": "Option<bool>"
     }
   },
-  "install_prepared_pair": {
-    "siteStaged": {
+  "publish_station": {
+    "root": {
       "required": true,
       "rust_type": "String"
     },
-    "siteFinal": {
+    "id": {
       "required": true,
       "rust_type": "String"
     },
-    "forcingStaged": {
+    "source": {
       "required": true,
       "rust_type": "String"
     },
-    "forcingFinal": {
+    "options": {
       "required": true,
-      "rust_type": "String"
+      "rust_type": "StationPublishOptions"
     }
   },
   "install_prepared_file": {
@@ -3024,6 +3064,47 @@ export const commandContract = {
     "value": {
       "required": false,
       "rust_type": "Option<String>"
+    }
+  },
+  "station_staging_dir": {},
+  "snapshot_station_source": {
+    "path": {
+      "required": true,
+      "rust_type": "String"
+    }
+  },
+  "prepare_station_table": {
+    "path": {
+      "required": true,
+      "rust_type": "String"
+    },
+    "sheet": {
+      "required": false,
+      "rust_type": "Option<String>"
+    },
+    "headerRow": {
+      "required": false,
+      "rust_type": "Option<usize>"
+    },
+    "delimiter": {
+      "required": false,
+      "rust_type": "Option<String>"
+    },
+    "encoding": {
+      "required": false,
+      "rust_type": "Option<String>"
+    },
+    "unitsRow": {
+      "required": false,
+      "rust_type": "Option<usize>"
+    },
+    "sitePath": {
+      "required": false,
+      "rust_type": "Option<String>"
+    },
+    "appendPaths": {
+      "required": false,
+      "rust_type": "Option<Vec<String>>"
     }
   },
   "workspace_create": {
@@ -3311,22 +3392,9 @@ export const commandContract = {
     "caseDir": {
       "required": true,
       "rust_type": "String"
-    },
-    "outPath": {
-      "required": false,
-      "rust_type": "Option<String>"
     }
   },
-  "import_yaml_config": {
-    "yamlPath": {
-      "required": false,
-      "rust_type": "Option<String>"
-    },
-    "outDir": {
-      "required": false,
-      "rust_type": "Option<String>"
-    }
-  },
+  "import_yaml_config": {},
   "validate_yaml_config": {
     "yamlPath": {
       "required": true,
@@ -3341,10 +3409,6 @@ export const commandContract = {
     "kind": {
       "required": true,
       "rust_type": "String"
-    },
-    "outPath": {
-      "required": false,
-      "rust_type": "Option<String>"
     }
   }
 } as const;

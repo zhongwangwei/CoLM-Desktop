@@ -1,6 +1,14 @@
 use super::*;
 
 #[test]
+fn run_history_distinguishes_signal_failure_from_explicit_cancellation() {
+    assert_eq!(run_history_status(&Ok((-1, false))), "failed");
+    assert_eq!(run_history_status(&Ok((143, true))), "cancelled");
+    assert_eq!(run_history_status(&Ok((-1, true))), "cancelled");
+    assert_eq!(run_history_status(&Ok((0, false))), "succeeded");
+}
+
+#[test]
 fn run_arguments_forward_plain_mpi_rank_count() {
     let args = run_args("/case", "/kernel", false, None, 8, None, None).expect("args");
     assert_eq!(

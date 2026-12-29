@@ -24,6 +24,23 @@ test('writes to a running case are refused whatever the directory argument is ca
   await assert.rejects(
     invoke('set_field_batch', { dirs: ['/p/running'], path: 'DEF_USE_BGC', value: '.true.' }),
   );
+  await assert.rejects(
+    invoke('cdr_save_config', { caseDir: '/p/running', configJson: '{}' }),
+    /正在运行|is running/,
+  );
+  await assert.rejects(
+    invoke('history_export', { format: 'json', out: '/tmp/out' }),
+    /unexpected argument/,
+  );
+  await assert.rejects(
+    invoke('export_case_yaml', { caseDir: '/p/idle', outPath: '/tmp/out' }),
+    /unexpected argument/,
+  );
+  await assert.rejects(
+    invoke('init_yaml_template', { kind: 'latlon', outPath: '/tmp/out' }),
+    /unexpected argument/,
+  );
+  await assert.rejects(invoke('import_yaml_config', { outDir: '/tmp/out' }), /unexpected argument/);
   await invoke('set_case_run_host', { dir: '/p/idle', host: null });
   assert.deepEqual(calls, ['set_case_run_host']);
 });
