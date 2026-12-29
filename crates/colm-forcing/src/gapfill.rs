@@ -11,6 +11,18 @@ use anyhow::{bail, Context, Result};
 pub const QC_OBSERVED: u8 = 0;
 pub const QC_INTERPOLATED: u8 = 1;
 pub const QC_ERA5_CORRECTED: u8 = 2;
+pub const QC_EXTERNAL: u8 = 3;
+pub const QC_DERIVED: u8 = 4;
+pub const QC_UPSTREAM: u8 = 5;
+pub const QC_NEARBY: u8 = 6;
+pub(crate) const QC_MEANINGS: &str = "observed local_fill era5_land_corrected external_uncorrected derived_from_humidity upstream_filled nearby_gauge unresolved";
+
+#[path = "gapfill_adaptive.rs"]
+mod adaptive;
+#[path = "gapfill_rain.rs"]
+mod rain;
+pub use adaptive::{MethodSummary, RainValidation};
+
 pub const QC_UNRESOLVED: u8 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -484,7 +496,9 @@ fn parse_utc_offset(raw: &str) -> Result<f64> {
     };
     let (hours, minutes) = match number.split_once(':') {
         Some((h, m)) => (h.parse::<f64>()?, m.parse::<f64>()?),
-        None if number.len() == 4 => (number[..2].parse::<f64>()?, number[2..].parse::<f64>()?),
+        None if number.len() == 4 && number.bytes().all(|b| b.is_ascii_digit()) => {
+            (number[..2].parse::<f64>()?, number[2..].parse::<f64>()?)
+        }
         None => (number.parse::<f64>()?, 0.0),
     };
     if !(0.0..60.0).contains(&minutes) {
@@ -575,6 +589,14 @@ pub fn correction(
                 .zip(era.is_finite().then_some(*era))
         })
         .collect::<Vec<_>>();
+    pair_correction(&pairs, kind, min_overlap)
+}
+
+fn pair_correction(
+    pairs: &[(f64, f64)],
+    kind: CorrectionKind,
+    min_overlap: usize,
+) -> Result<BiasCorrection> {
     if pairs.len() < min_overlap {
         bail!(
             "bias correction needs at least {min_overlap} overlapping samples, found {}",
@@ -614,6 +636,8 @@ pub struct RepairSlot {
 
 #[derive(Debug, Clone)]
 pub struct RepairPlan {
+    pub adaptive: bool,
+    pub rain_reference: Option<PathBuf>,
     pub slots: Vec<RepairSlot>,
     pub short_gap_max: usize,
     pub manual_utc_offset: Option<f64>,
@@ -624,6 +648,10 @@ pub struct RepairPlan {
 }
 
 fn validate_repair_plan(plan: &RepairPlan) -> Result<()> {
+    if plan.rain_reference.is_some() && (!plan.adaptive || !plan.slots.iter().any(|s| s.index == 4))
+    {
+        bail!("a nearby gauge requires adaptive filling of a precipitation series");
+    }
     if plan.min_overlap == 0 {
         bail!("minimum ERA5-Land overlap must be at least one sample");
     }
@@ -668,16 +696,37 @@ fn validate_repair_plan(plan: &RepairPlan) -> Result<()> {
 
 #[derive(Debug, Clone)]
 pub struct VariableRepairSummary {
+    pub methods: Vec<MethodSummary>,
+    /// New precipitation only, excluding input values and previous repairs.
+    pub filled_precip_mm: Option<f64>,
     pub slot: usize,
     pub variable: String,
     pub missing: usize,
+    /// First missing or rejected input in this pass, indexed from zero.
+    pub first_gap: Option<usize>,
     pub quality_rejected: usize,
     pub short_missing: usize,
     pub long_missing: usize,
     pub longest_gap: usize,
     pub interpolated: usize,
+    pub nearby: usize,
     pub era5_corrected: usize,
+    pub external: usize,
+    pub derived: usize,
+    /// Valid upstream fills retained in the series, excluded from donor calibration.
+    pub upstream: usize,
     pub unresolved: usize,
+}
+
+/// POINT checks saturation after time interpolation. This diagnostic evaluates
+/// the station timestamps only, leaving the supplied Qair and QC untouched.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HumidityLimit {
+    pub count: usize,
+    pub first_step: usize,
+    pub first_utc: i64,
+    pub qair: f64,
+    pub saturation: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -687,6 +736,8 @@ pub struct RepairSummary {
     pub longitude: f64,
     pub start_utc: i64,
     pub end_utc: i64,
+    pub humidity_limit: Option<HumidityLimit>,
+    pub era5_inputs: Vec<PathBuf>,
     pub variables: Vec<VariableRepairSummary>,
 }
 
@@ -705,84 +756,11 @@ impl RepairSummary {
     pub fn needs_era5(&self) -> bool {
         self.variables
             .iter()
-            .any(|variable| variable.long_missing > variable.era5_corrected)
+            .any(|variable| variable.long_missing > variable.era5_corrected + variable.external)
     }
 }
 
-/// 读取被选槽位并报告缺口，不改文件，也不要求 ERA5-Land 已经下载。
-pub fn diagnose_file(src: &Path, plan: &RepairPlan) -> Result<RepairSummary> {
-    validate_repair_plan(plan)?;
-    let file = netcdf::open(src).with_context(|| format!("cannot open {}", src.display()))?;
-    let (source_local_times, _) = file_times(&file, "time", 0.0)?;
-    let step_seconds = source_step_seconds(&source_local_times)? as f64;
-    let steps = source_local_times.len();
-    let (latitude, longitude) = site_coordinates(&file, plan.latitude, plan.longitude)?;
-    let timezone = file_timezone(&file, src, plan, &source_local_times, longitude, steps)?;
-    let offset_seconds = (timezone.offset_hours * 3600.0).round() as i64;
-    let mut variables = Vec::with_capacity(plan.slots.len());
-    for slot in &plan.slots {
-        let mut values = combined_canonical(&file, src, slot, &plan.slots, steps, step_seconds)?;
-        let scalar_wind =
-            slot.index == 6 && !plan.slots.iter().any(|candidate| candidate.index == 5);
-        let quality_rejected = apply_basic_qc(&mut values, slot.index, scalar_wind)?;
-        let gap = analyze_gaps(&values, plan.short_gap_max);
-        let qc = fill_short_gaps(&mut values, plan.short_gap_max, variable_kind(slot.index)?);
-        let locally_fillable = qc.iter().filter(|value| **value == QC_INTERPOLATED).count();
-        variables.push(VariableRepairSummary {
-            slot: slot.index,
-            variable: slot.source_name.clone(),
-            missing: gap.missing,
-            quality_rejected,
-            short_missing: locally_fillable,
-            long_missing: gap.missing - locally_fillable,
-            longest_gap: gap.longest_gap,
-            interpolated: 0,
-            era5_corrected: 0,
-            unresolved: gap.missing,
-        });
-    }
-    Ok(RepairSummary {
-        timezone,
-        latitude,
-        longitude,
-        start_utc: source_local_times[0] - offset_seconds,
-        end_utc: source_local_times[steps - 1] - offset_seconds,
-        variables,
-    })
-}
-
-/// 生成新的已修复中间文件。原始文件只读；任何长缺口无法经偏差订正的
-/// ERA5-Land donor 解决时，函数在写产物前失败。
-pub fn repair_file(src: &Path, dst: &Path, plan: &RepairPlan) -> Result<RepairSummary> {
-    if crate::same_existing_file(src, dst) {
-        bail!("gap repair destination must differ from its source");
-    }
-    validate_repair_plan(plan)?;
-    let file = netcdf::open(src).with_context(|| format!("cannot open {}", src.display()))?;
-    let (source_local_times, time_units) = file_times(&file, "time", 0.0)?;
-    let steps = source_local_times.len();
-    let step_seconds = source_step_seconds(&source_local_times)? as f64;
-    let (latitude, longitude) = site_coordinates(&file, plan.latitude, plan.longitude)?;
-    let timezone = file_timezone(&file, src, plan, &source_local_times, longitude, steps)?;
-    let offset_seconds = (timezone.offset_hours * 3600.0).round() as i64;
-    let source_utc_times = source_local_times
-        .iter()
-        .map(|time| time - offset_seconds)
-        .collect::<Vec<_>>();
-    let months = source_local_times
-        .iter()
-        .map(|time| month_from_unix(*time))
-        .collect::<Vec<_>>();
-
-    let donor = plan
-        .era5
-        .as_deref()
-        .map(|path| Era5Catalog::open(path, latitude, longitude))
-        .transpose()?;
-    let mut replacements = BTreeMap::<String, Vec<f64>>::new();
-    let mut quality = BTreeMap::<String, Vec<u8>>::new();
-    let mut summaries = Vec::with_capacity(plan.slots.len());
-    let mut repaired_canonical = BTreeMap::<usize, Vec<f64>>::new();
+fn ordered_slots(plan: &RepairPlan) -> Vec<&RepairSlot> {
     let mut ordered_slots = plan.slots.iter().collect::<Vec<_>>();
     // Specific humidity derived from RH/VPD needs the repaired T and pressure
     // series when it is converted back to the source representation.
@@ -794,62 +772,640 @@ pub fn repair_file(src: &Path, dst: &Path, plan: &RepairPlan) -> Result<RepairSu
         }
     });
 
-    for slot in ordered_slots {
-        let mut values = if slot.index == 2 {
-            let temperature = repaired_canonical
-                .get(&1)
-                .context("humidity repair needs the repaired air-temperature slot")?;
-            let pressure = repaired_canonical
-                .get(&3)
-                .context("humidity repair needs the repaired surface-pressure slot")?;
-            combined_humidity_canonical_with_support(
-                &file,
-                src,
-                slot,
-                steps,
-                step_seconds,
-                temperature,
-                pressure,
-            )?
-        } else {
-            combined_canonical(&file, src, slot, &plan.slots, steps, step_seconds)?
-        };
-        let scalar_wind =
-            slot.index == 6 && !plan.slots.iter().any(|candidate| candidate.index == 5);
-        let quality_rejected = apply_basic_qc(&mut values, slot.index, scalar_wind)?;
-        let gap = analyze_gaps(&values, plan.short_gap_max);
-        let kind = variable_kind(slot.index)?;
-        let mut qc = fill_short_gaps(&mut values, plan.short_gap_max, kind);
+    ordered_slots
+}
 
-        if qc.contains(&QC_UNRESOLVED) {
-            let catalog = donor.as_ref().with_context(|| {
+#[derive(Default)]
+struct HumiditySupport {
+    canonical: BTreeMap<usize, Vec<f64>>,
+    changed: Vec<bool>,
+    not_measured: Vec<bool>,
+    limit: Option<HumidityLimit>,
+}
+
+impl HumiditySupport {
+    fn retain(&mut self, slot: usize, values: Vec<f64>, qc: &[u8], prior: &[u8], utc: &[i64]) {
+        if matches!(slot, 1 | 3) {
+            self.changed.resize(qc.len(), false);
+            self.not_measured.resize(qc.len(), false);
+            for (i, &code) in qc.iter().enumerate() {
+                self.changed[i] |= code != QC_OBSERVED;
+                self.not_measured[i] |= self.changed[i] || prior[i] != QC_OBSERVED;
+            }
+            self.canonical.insert(slot, values);
+        } else if slot == 2 {
+            // Even intact Qair can exceed the limit after Tair or Psurf is filled.
+            let temperature = &self.canonical[&1];
+            let pressure = &self.canonical[&3];
+            for (i, &qair) in values.iter().enumerate() {
+                let Ok(state) =
+                    colm_core::saturation_specific_humidity(temperature[i], pressure[i])
+                else {
+                    continue; // The probe may still need an external temperature or pressure.
+                };
+                if qair > state.specific_humidity {
+                    let limit = self.limit.get_or_insert(HumidityLimit {
+                        count: 0,
+                        first_step: i,
+                        first_utc: utc[i],
+                        qair,
+                        saturation: state.specific_humidity,
+                    });
+                    limit.count += 1;
+                }
+            }
+        }
+    }
+}
+
+struct LocalRepair {
+    values: Vec<f64>,
+    qc: Vec<u8>,
+    gap: GapReport,
+    quality_rejected: usize,
+    scalar_wind: bool,
+    derived: usize,
+    upstream: usize,
+    prior: Vec<u8>,
+    used_repaired_support: Vec<bool>,
+    saturation: Vec<f64>,
+}
+
+impl LocalRepair {
+    fn measured(&self, i: usize) -> bool {
+        self.qc[i] == QC_OBSERVED
+            && self.prior[i] == QC_OBSERVED
+            && !self.used_repaired_support.get(i).copied().unwrap_or(false)
+    }
+}
+
+// Diagnosis and repair must try the same support-dependent derivations before
+// deciding that a station needs a donor.
+fn prepare_local(
+    file: &netcdf::File,
+    src: &Path,
+    plan: &RepairPlan,
+    slot: &RepairSlot,
+    (steps, step_seconds): (usize, f64),
+    support: &HumiditySupport,
+    external: bool,
+) -> Result<LocalRepair> {
+    let mut values = combined_canonical(file, src, slot, &support.canonical, steps, step_seconds)?;
+    let humidity = (slot.index == 2)
+        .then(|| file.variable(&slot.source_name))
+        .flatten();
+    let humidity_source = humidity
+        .as_ref()
+        .and_then(|v| variable_string_attribute(v, "tabular_humidity_source"));
+    let fallback = humidity
+        .as_ref()
+        .and_then(|v| variable_string_attribute(v, "gapfill_humidity_fallback"));
+    if let Some(name) = fallback.as_deref() {
+        if !matches!(name, "aux_RH" | "aux_VPD")
+            || humidity_source.is_some()
+            || slot.source_name != "Qair"
+            || external
+            || !slot.also_add.is_empty()
+            || slot.source_units != "kg/kg"
+        {
+            bail!(
+                "invalid humidity fallback {name:?} for {}",
+                slot.source_name
+            );
+        }
+    }
+    let from_humidity = slot.index == 2
+        && (humidity_source.is_some()
+            || crate::units::humidity_input_kind(&slot.source_name, &slot.source_units)
+                != (false, false));
+    if humidity_source.is_some() {
+        // A plausible Qair can still be stale when it was calculated using
+        // physically impossible (but finite) temperature or pressure.
+        for (value, changed) in values.iter_mut().zip(&support.changed) {
+            if *changed {
+                *value = f64::NAN;
+            }
+        }
+    }
+    let mut prior = vec![QC_OBSERVED; steps];
+    for name in std::iter::once(&slot.source_name).chain(&slot.also_add) {
+        if let Some(flags) = file.variable(&format!("{name}_gapfill_qc")) {
+            crate::convert::validate_point_series(&flags)?;
+            let codes = flags.get_values::<u8, _>(..)?;
+            if codes.len() != steps {
+                bail!("invalid {name} gapfill QC length");
+            }
+            for (i, code) in codes.into_iter().enumerate() {
+                match code {
+                    QC_OBSERVED => (),
+                    QC_INTERPOLATED | QC_ERA5_CORRECTED | QC_EXTERNAL | QC_DERIVED
+                    | QC_UPSTREAM | QC_NEARBY => {
+                        if prior[i] == QC_OBSERVED || code == QC_UPSTREAM {
+                            prior[i] = code;
+                        }
+                    }
+                    QC_UNRESOLVED => values[i] = f64::NAN,
+                    _ => bail!("invalid gap-fill QC code {code} for {name}"),
+                }
+            }
+        }
+    }
+    let scalar_wind = slot.index == 6 && !plan.slots.iter().any(|candidate| candidate.index == 5);
+    let quality_rejected = apply_basic_qc(&mut values, slot.index, scalar_wind)?;
+    let upstream = prior
+        .iter()
+        .zip(&values)
+        .filter(|(code, value)| **code == QC_UPSTREAM && value.is_finite())
+        .count();
+    let gap = analyze_gaps(&values, plan.short_gap_max);
+    if external && (gap.missing != steps || quality_rejected != 0) {
+        bail!(
+            "cannot replace {} with external data: the source must be entirely missing",
+            slot.source_name
+        );
+    }
+    // POINT limits Qair over ice below freezing. Also keep the water-based RH/VPD conversion valid.
+    let saturation: Vec<f64> = if slot.index == 2 && gap.missing > 0 {
+        support.canonical[&1]
+            .iter()
+            .zip(&support.canonical[&3])
+            .map(|(&t, &p)| {
+                colm_core::saturation_specific_humidity(t, p)
+                    .map(|state| state.specific_humidity.min(specific_humidity(t, p)))
+                    .unwrap_or(f64::NAN)
+            })
+            .collect()
+    } else {
+        vec![]
+    };
+    // Recompute only missing Qair after its temperature and pressure are repaired.
+    let mut derived_indices = Vec::new();
+    if slot.index == 2 && gap.missing != 0 {
+        // Direct Qair is independent of temperature/pressure, even when a fallback is present.
+        if let Some(source) = humidity_source.as_ref().or(fallback.as_ref()) {
+            if external
+                || slot.source_units != "kg/kg"
+                || !slot.also_add.is_empty()
+                || (humidity_source.is_some() && !matches!(source.as_str(), "RH" | "VPD"))
+            {
+                bail!(
+                    "invalid tabular humidity source {source} for {}",
+                    slot.source_name
+                );
+            }
+            let units = file
+                .variable(source)
+                .and_then(|v| variable_string_attribute(&v, "units"))
+                .with_context(|| {
+                    format!("missing tabular humidity variable or units for {source}")
+                })?;
+            let mut raw = variable_values(file, src, source, steps)?;
+            normalize_declared_missing(file, source, &mut raw);
+            if file.variable(&format!("{source}_gapfill_qc")).is_some() {
+                let flags = variable_values(file, src, &format!("{source}_gapfill_qc"), steps)?;
+                for (value, flag) in raw.iter_mut().zip(flags) {
+                    if flag != 0. {
+                        *value = f64::NAN;
+                    }
+                }
+            }
+            let mut derived = crate::units::humidity_to_specific(
+                source,
+                &units,
+                &raw,
+                support
+                    .canonical
+                    .get(&1)
+                    .context("humidity derivation needs temperature")?,
+                support
+                    .canonical
+                    .get(&3)
+                    .context("humidity derivation needs pressure")?,
+            )?
+            .context("unsupported tabular humidity source")?;
+            apply_basic_qc(&mut derived, 2, false)?;
+            for (i, value) in derived.into_iter().enumerate() {
+                if !values[i].is_finite() && value.is_finite() && value <= saturation[i] + 1e-12 {
+                    values[i] = value;
+                    derived_indices.push(i);
+                }
+            }
+        }
+    }
+    let kind = variable_kind(slot.index)?;
+    // Adaptive selection compares all methods against the same untouched observations.
+    let limit = if plan.adaptive { 0 } else { plan.short_gap_max };
+    let mut qc = fill_short_gaps(&mut values, limit, kind);
+    let derived = derived_indices.len();
+    for i in derived_indices {
+        qc[i] = QC_DERIVED;
+    }
+
+    // Leave impossible interpolations open for donor data, including during diagnosis.
+    for (i, &max) in saturation.iter().enumerate() {
+        if qc[i] == QC_INTERPOLATED && (!max.is_finite() || values[i] > max + 1e-12) {
+            values[i] = f64::NAN;
+            qc[i] = QC_UNRESOLVED;
+        }
+    }
+    Ok(LocalRepair {
+        used_repaired_support: if from_humidity {
+            support.not_measured.clone()
+        } else {
+            vec![]
+        },
+        saturation,
+        values,
+        qc,
+        gap,
+        quality_rejected,
+        scalar_wind,
+        derived,
+        upstream,
+        prior,
+    })
+}
+
+fn repair_clock<'a>(
+    file: &netcdf::File,
+    src: &Path,
+    local: &[i64],
+    utc: &'a [i64],
+    (lat, lon): (f64, f64),
+) -> Result<adaptive::Clock<'a>> {
+    // Table staging normalizes the time axis to UTC. Recover local calendar months.
+    let offset = numeric_attribute(file, "tabular_source_utc_offset_hours")
+        .context(
+            "invalid source UTC offset: tabular_source_utc_offset_hours must be a single number",
+        )?
+        .unwrap_or(0.0);
+    if !(-24.0..=24.0).contains(&offset) {
+        bail!("invalid source UTC offset");
+    }
+    let offset = (offset * 3600.).round() as i64;
+    // The uniform axis was checked by source_step_seconds. Include the start
+    // of the first interval so end-labelled fluxes can use the same calendar.
+    let previous = local[0]
+        .checked_sub(local[1] - local[0])
+        .context("station interval start overflows")?;
+    let months_with_previous = std::iter::once(previous)
+        .chain(local.iter().copied())
+        .map(|t| {
+            t.checked_add(offset)
+                .map(month_from_unix)
+                .context("station month overflows")
+        })
+        .collect::<Result<_>>()?;
+    Ok(adaptive::Clock {
+        utc,
+        months_with_previous,
+        lat,
+        lon,
+        start_label: interval_start(file, src)?,
+    })
+}
+
+/// 读取被选槽位并报告缺口，不改文件，也不要求 ERA5-Land 已经下载。
+pub fn diagnose_file(src: &Path, plan: &RepairPlan) -> Result<RepairSummary> {
+    validate_repair_plan(plan)?;
+    if plan
+        .rain_reference
+        .as_deref()
+        .is_some_and(|path| crate::same_existing_file(path, src))
+    {
+        bail!("nearby rain reference must differ from the source station");
+    }
+    let file = netcdf::open(src).with_context(|| format!("cannot open {}", src.display()))?;
+    let (source_local_times, _) = file_times(&file, "time", 0.0)?;
+    let step_seconds = source_step_seconds(&source_local_times)? as f64;
+    let steps = source_local_times.len();
+    let (latitude, longitude) = site_coordinates(&file, plan.latitude, plan.longitude)?;
+    let timezone = file_timezone(&file, src, plan, &source_local_times, longitude, steps)?;
+    let offset_seconds = (timezone.offset_hours * 3600.0).round() as i64;
+    let source_utc_times = source_local_times
+        .iter()
+        .map(|time| time - offset_seconds)
+        .collect::<Vec<_>>();
+    let clock = repair_clock(
+        &file,
+        src,
+        &source_local_times,
+        &source_utc_times,
+        (latitude, longitude),
+    )?;
+    let mut variables = Vec::with_capacity(plan.slots.len());
+    let mut support = HumiditySupport::default();
+    for slot in ordered_slots(plan) {
+        let mut local = prepare_local(
+            &file,
+            src,
+            plan,
+            slot,
+            (steps, step_seconds),
+            &support,
+            false,
+        )?;
+        let methods = if plan.adaptive && local.gap.missing > 0 {
+            adaptive::select(&mut local, plan, slot.index, &clock, None)?.methods
+        } else {
+            vec![]
+        };
+        let LocalRepair {
+            values,
+            qc,
+            gap,
+            quality_rejected,
+            derived,
+            upstream,
+            prior,
+            ..
+        } = local;
+        support.retain(slot.index, values, &qc, &prior, &source_utc_times);
+        let locally_fillable = qc
+            .iter()
+            .filter(|value| matches!(**value, QC_INTERPOLATED | QC_NEARBY))
+            .count();
+        variables.push(VariableRepairSummary {
+            methods,
+            filled_precip_mm: None,
+            slot: slot.index,
+            variable: slot.source_name.clone(),
+            missing: gap.missing,
+            first_gap: gap.runs.first().map(|r| r.start),
+            quality_rejected,
+            short_missing: locally_fillable,
+            long_missing: gap.missing - locally_fillable - derived,
+            longest_gap: gap.longest_gap,
+            interpolated: 0,
+            nearby: 0,
+            era5_corrected: 0,
+            external: 0,
+            derived,
+            upstream,
+            unresolved: gap.missing,
+        });
+    }
+    variables.sort_by_key(|variable| variable.slot);
+    Ok(RepairSummary {
+        timezone,
+        latitude,
+        longitude,
+        start_utc: source_local_times[0] - offset_seconds,
+        end_utc: source_local_times[steps - 1] - offset_seconds,
+        humidity_limit: support.limit,
+        era5_inputs: Vec::new(),
+        variables,
+    })
+}
+
+/// 生成新的已修复中间文件。原始文件只读；任何长缺口无法经偏差订正的
+/// ERA5-Land donor 解决时，函数在写产物前失败。
+pub fn repair_file(src: &Path, dst: &Path, plan: &RepairPlan) -> Result<RepairSummary> {
+    repair_file_with_external(src, dst, plan, &[])
+}
+
+/// An explicitly selected, entirely absent series can use an uncorrected donor.
+/// These values must never be tagged as observations or station-calibrated.
+pub fn repair_file_with_external(
+    src: &Path,
+    dst: &Path,
+    plan: &RepairPlan,
+    external_slots: &[usize],
+) -> Result<RepairSummary> {
+    if let Some(path) = &plan.rain_reference {
+        if crate::same_existing_file(path, dst) {
+            bail!("cannot overwrite the nearby rain reference");
+        }
+        if external_slots.contains(&4) {
+            bail!("nearby rain reference cannot calibrate an entirely external series");
+        }
+    }
+    for index in external_slots {
+        if !plan.slots.iter().any(|slot| slot.index == *index) {
+            bail!("external forcing slot {index} is not in the repair plan");
+        }
+    }
+    if crate::same_existing_file(src, dst) {
+        bail!("gap repair destination must differ from its source");
+    }
+    if plan
+        .era5
+        .as_deref()
+        .is_some_and(|path| crate::same_existing_file(path, dst))
+    {
+        bail!("不能覆盖 ERA5-Land 输入文件 / cannot overwrite the ERA5-Land input");
+    }
+    validate_repair_plan(plan)?;
+    if plan
+        .rain_reference
+        .as_deref()
+        .is_some_and(|path| crate::same_existing_file(path, src))
+    {
+        bail!("nearby rain reference must differ from the source station");
+    }
+    let file = netcdf::open(src).with_context(|| format!("cannot open {}", src.display()))?;
+    let (source_local_times, time_units) = file_times(&file, "time", 0.0)?;
+    let steps = source_local_times.len();
+    let step_seconds = source_step_seconds(&source_local_times)? as f64;
+    let (latitude, longitude) = site_coordinates(&file, plan.latitude, plan.longitude)?;
+    let timezone = file_timezone(&file, src, plan, &source_local_times, longitude, steps)?;
+    let offset_seconds = (timezone.offset_hours * 3600.0).round() as i64;
+    let source_utc_times = source_local_times
+        .iter()
+        .map(|time| time - offset_seconds)
+        .collect::<Vec<_>>();
+    let clock = repair_clock(
+        &file,
+        src,
+        &source_local_times,
+        &source_utc_times,
+        (latitude, longitude),
+    )?;
+    let mut donor = plan
+        .era5
+        .as_deref()
+        .map(|path| Era5Catalog::open(path, latitude, longitude))
+        .transpose()?;
+    let mut replacements = BTreeMap::<String, Vec<f64>>::new();
+    let mut quality = BTreeMap::new();
+    let mut summaries = Vec::with_capacity(plan.slots.len());
+    let mut support = HumiditySupport::default();
+    for slot in ordered_slots(plan) {
+        let external = external_slots.contains(&slot.index);
+        if external
+            && (!slot.also_add.is_empty()
+                || slot.source_units != crate::convert::canonical_units(slot.index))
+        {
+            bail!(
+                "external slot {} needs one placeholder in canonical units",
+                slot.index
+            );
+        }
+        let mut local = prepare_local(
+            &file,
+            src,
+            plan,
+            slot,
+            (steps, step_seconds),
+            &support,
+            external,
+        )?;
+        let mut fit = None;
+        let mut outcome = None;
+        let mut donor_values = None;
+        let mut donor_error = None;
+        let unresolved = local.qc.contains(&QC_UNRESOLVED);
+        let check_dry = slot.index == 4 && local.qc.contains(&QC_INTERPOLATED);
+        if let Some(catalog) = donor.as_mut().filter(|_| unresolved || check_dry) {
+            // ERA5-Land rates are labelled at the end of each interval. Keep
+            // station timestamps unchanged and shift only the rate lookup.
+            let ends;
+            let targets = if matches!(slot.index, 4 | 7 | 8) && clock.start_label {
+                ends = source_utc_times
+                    .iter()
+                    .map(|time| {
+                        time.checked_add(step_seconds as i64)
+                            .context("station interval end overflows")
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                &ends
+            } else {
+                &source_utc_times
+            };
+            match catalog.series(slot.index, local.scalar_wind, targets, latitude, longitude) {
+                Ok(series) => {
+                    // Reopen provisional dry fills where the selected cache indicates rain.
+                    if check_dry {
+                        for (i, &rate) in series.iter().enumerate() {
+                            if local.qc[i] == QC_INTERPOLATED && rate > 0. {
+                                local.qc[i] = QC_UNRESOLVED;
+                                local.values[i] = f64::NAN;
+                            }
+                        }
+                    }
+                    donor_values = Some(series);
+                }
+                Err(error)
+                    if (plan.adaptive || !unresolved)
+                        && !external
+                        && error.is::<MissingDonorVariable>() =>
+                {
+                    donor_error = Some(error)
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if plan.adaptive && !external && local.gap.missing > 0 {
+            outcome = Some(adaptive::select(
+                &mut local,
+                plan,
+                slot.index,
+                &clock,
+                donor_values.as_deref(),
+            )?);
+        } else if local.qc.contains(&QC_UNRESOLVED) {
+            let mut donor_values = donor_values.with_context(|| {
                 format!(
-                    "slot {} ({}) has long or edge gaps; choose/download an ERA5-Land cache",
+                    "slot {} ({}) still has gaps after local checks. Choose or download an ERA5-Land cache",
                     slot.index, slot.source_name
                 )
             })?;
-            let donor_values = catalog.series(
-                slot.index,
-                scalar_wind,
-                &source_utc_times,
-                latitude,
-                longitude,
-            )?;
-            fill_from_donor(
-                &mut values,
-                &donor_values,
-                &months,
-                &mut qc,
-                slot.index,
-                scalar_wind,
-                plan.min_overlap,
-            )?;
+            if external {
+                let (low, high) = physical_range(slot.index, local.scalar_wind)?;
+                for (index, value) in donor_values.into_iter().enumerate() {
+                    if (low..=high).contains(&value) {
+                        local.values[index] = value;
+                        local.qc[index] = QC_EXTERNAL;
+                    }
+                }
+                if plan.adaptive {
+                    outcome = Some(adaptive::external(&local.qc));
+                }
+            } else {
+                for (i, value) in donor_values.iter_mut().enumerate() {
+                    if local.qc[i] == QC_OBSERVED && !local.measured(i) {
+                        *value = f64::NAN;
+                    }
+                }
+                fit = Some(fill_from_donor(
+                    &mut local.values,
+                    &donor_values,
+                    clock.months(slot.index),
+                    &mut local.qc,
+                    slot.index,
+                    local.scalar_wind,
+                    plan.min_overlap,
+                )?);
+            }
         }
-
+        // Adaptive candidates already enforce darkness. Apply the same interval
+        // midpoint rule to basic and external fills, never to observations.
+        if slot.index == 7 && (!plan.adaptive || external) && local.gap.missing > 0 {
+            for (i, sun) in clock.sun(step_seconds as i64).into_iter().enumerate() {
+                if sun <= 0. && local.qc[i] != QC_OBSERVED && local.values[i].is_finite() {
+                    local.values[i] = 0.;
+                }
+            }
+        }
+        for (i, &limit) in local.saturation.iter().enumerate() {
+            if local.qc[i] != QC_OBSERVED && local.values[i] > limit + 1e-12 {
+                bail!(
+                    "第 {0} 步补出的比湿 {1:.4} g/kg 超过饱和上限 {2:.4} g/kg。请核对该时步的气温、气压和湿度单位。Humidity repair exceeds saturation at step {0} ({1:.4} > {2:.4} g/kg). Check temperature, pressure and humidity units",
+                    i + 1, local.values[i] * 1000., limit * 1000.
+                );
+            }
+        }
+        let LocalRepair {
+            values,
+            mut qc,
+            gap,
+            quality_rejected,
+            derived,
+            upstream,
+            prior,
+            ..
+        } = local;
+        let (mut trace, methods) = if let Some(result) = outcome {
+            fit = result.fit;
+            (Some(result.trace), result.methods)
+        } else if gap.missing > 0
+            && ["method", "samples", "confidence"].iter().any(|suffix| {
+                file.variable(&format!("{}_gapfill_{suffix}", slot.source_name))
+                    .is_some()
+            })
+        {
+            (Some(adaptive::Trace::basic(slot.index, &qc)), vec![])
+        } else {
+            (None, vec![])
+        };
+        if let Some(trace) = &mut trace {
+            trace.keep_history(&file, &slot.source_name, &prior)?;
+        }
         let unresolved = qc.iter().filter(|value| **value == QC_UNRESOLVED).count();
         if unresolved > 0 {
+            if let Some(err) = donor_error {
+                return Err(err).context(format!("cannot repair {}", slot.source_name));
+            }
+            if let Some((first, &limit)) = local
+                .saturation
+                .iter()
+                .enumerate()
+                .find(|(i, _)| qc[*i] == QC_UNRESOLVED)
+                .filter(|(_, limit)| limit.is_finite())
+            {
+                bail!(
+                    "比湿（{0}）仍缺 {unresolved} 步。首个缺口在第 {1} 步，饱和上限为 {2:.4} g/kg。请核对该步气温、气压、湿度单位及辅助数据覆盖范围。Slot 2 ({0}) still has {unresolved} unresolved value(s). First at step {1}, saturation limit {2:.4} g/kg. Check temperature, pressure, humidity units and reference coverage",
+                    slot.source_name, first + 1, limit * 1000.
+                );
+            }
+            if slot.index == 4 && !external {
+                bail!(
+                    "slot 4 ({}) still has {unresolved} unresolved precipitation value(s). Check reference coverage, UTC offset and interval labels. Rain correction needs sufficient overlap and simultaneous rain",
+                    slot.source_name
+                );
+            }
             bail!(
-                "slot {} ({}) still has {unresolved} unresolved value(s) after repair",
+                "slot {} ({}) still has {unresolved} unresolved value(s) after repair. Check ERA5-Land coverage, station overlap and QC",
                 slot.index,
                 slot.source_name
             );
@@ -859,10 +1415,12 @@ pub fn repair_file(src: &Path, dst: &Path, plan: &RepairPlan) -> Result<RepairSu
         // 这样后续 forcing-convert 的总和精确等于修复后的槽位值，同时所有原始
         // 完整时刻仍逐位保留。
         let source_values = if slot.index == 2 {
-            let temperature = repaired_canonical
+            let temperature = support
+                .canonical
                 .get(&1)
                 .context("humidity repair needs the repaired air-temperature slot")?;
-            let pressure = repaired_canonical
+            let pressure = support
+                .canonical
                 .get(&3)
                 .context("humidity repair needs the repaired surface-pressure slot")?;
             match crate::units::humidity_from_specific(
@@ -888,56 +1446,109 @@ pub fn repair_file(src: &Path, dst: &Path, plan: &RepairPlan) -> Result<RepairSu
                 Some(step_seconds),
             )?
         };
-        let mut primary = variable_values(&file, src, &slot.source_name, steps)?;
-        for (index, code) in qc.iter().enumerate() {
-            if *code != QC_OBSERVED {
-                primary[index] = source_values[index];
-            }
-        }
-        replacements.insert(slot.source_name.clone(), primary);
-        for extra in &slot.also_add {
-            let mut extra_values = variable_values(&file, src, extra, steps)?;
+        if gap.missing > 0 {
+            let mut primary = variable_values(&file, src, &slot.source_name, steps)?;
             for (index, code) in qc.iter().enumerate() {
                 if *code != QC_OBSERVED {
-                    extra_values[index] = 0.0;
+                    primary[index] = source_values[index];
                 }
             }
-            replacements.insert(extra.clone(), extra_values);
+            replacements.insert(slot.source_name.clone(), primary);
+            for extra in &slot.also_add {
+                let mut extra_values = variable_values(&file, src, extra, steps)?;
+                for (index, code) in qc.iter().enumerate() {
+                    if *code != QC_OBSERVED {
+                        extra_values[index] = 0.0;
+                    }
+                }
+                replacements.insert(extra.clone(), extra_values);
+            }
         }
-        quality.insert(slot.source_name.clone(), qc.clone());
-        repaired_canonical.insert(slot.index, values);
+        let nearby = qc.iter().filter(|v| **v == QC_NEARBY).count();
+        let interpolated = qc.iter().filter(|value| **value == QC_INTERPOLATED).count();
+        let era5_corrected = qc
+            .iter()
+            .filter(|value| **value == QC_ERA5_CORRECTED)
+            .count();
+        let external = qc.iter().filter(|value| **value == QC_EXTERNAL).count();
+        let filled_precip_mm = (slot.index == 4 && gap.missing > 0).then(|| {
+            gap.runs
+                .iter()
+                .map(|run| values[run.start..run.start + run.len].iter().sum::<f64>())
+                .sum::<f64>()
+                * step_seconds
+        });
+        support.retain(slot.index, values, &qc, &prior, &source_utc_times);
+        // Restore previous provenance only after counting and writing new repairs.
+        for (code, original) in qc.iter_mut().zip(prior) {
+            if *code == QC_OBSERVED {
+                *code = original;
+            }
+        }
+        if gap.missing != 0
+            || file
+                .variable(&format!("{}_gapfill_qc", slot.source_name))
+                .is_none()
+        {
+            quality.insert(
+                slot.source_name.clone(),
+                RepairQuality {
+                    qc,
+                    fit,
+                    trace,
+                    nearby,
+                },
+            );
+        }
         summaries.push(VariableRepairSummary {
+            methods,
+            filled_precip_mm,
             slot: slot.index,
             variable: slot.source_name.clone(),
             missing: gap.missing,
+            first_gap: gap.runs.first().map(|r| r.start),
             quality_rejected,
-            short_missing: qc.iter().filter(|value| **value == QC_INTERPOLATED).count(),
-            long_missing: qc
-                .iter()
-                .filter(|value| **value == QC_ERA5_CORRECTED)
-                .count(),
+            short_missing: interpolated + nearby,
+            long_missing: era5_corrected + external,
             longest_gap: gap.longest_gap,
-            interpolated: qc.iter().filter(|value| **value == QC_INTERPOLATED).count(),
-            era5_corrected: qc
-                .iter()
-                .filter(|value| **value == QC_ERA5_CORRECTED)
-                .count(),
+            interpolated,
+            nearby,
+            era5_corrected,
+            external,
+            derived,
+            upstream,
             unresolved,
         });
     }
     summaries.sort_by_key(|summary| summary.slot);
-    drop(file);
 
+    let era5_inputs = donor
+        .as_mut()
+        .map(|catalog| {
+            std::mem::take(&mut catalog.inputs)
+                .into_iter()
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if era5_inputs
+        .iter()
+        .any(|path| crate::same_existing_file(path, dst))
+    {
+        bail!("不能覆盖 ERA5-Land 输入文件 / cannot overwrite the ERA5-Land input");
+    }
     write_repaired(
-        src,
+        &file,
         dst,
-        &replacements,
+        replacements,
         &quality,
         plan,
         timezone,
         latitude,
         longitude,
-        donor.as_ref().map(|catalog| catalog.label.as_str()),
+        donor
+            .as_ref()
+            .filter(|_| summaries.iter().any(|v| v.era5_corrected + v.external > 0))
+            .map(|catalog| catalog.label.as_str()),
         &time_units,
     )?;
     Ok(RepairSummary {
@@ -946,6 +1557,8 @@ pub fn repair_file(src: &Path, dst: &Path, plan: &RepairPlan) -> Result<RepairSu
         longitude,
         start_utc: source_utc_times[0],
         end_utc: source_utc_times[steps - 1],
+        humidity_limit: support.limit,
+        era5_inputs,
         variables: summaries,
     })
 }
@@ -973,7 +1586,7 @@ fn apply_basic_qc(values: &mut [f64], slot: usize, scalar_wind: bool) -> Result<
     Ok(rejected)
 }
 
-fn physical_range(slot: usize, scalar_wind: bool) -> Result<(f64, f64)> {
+pub(crate) fn physical_range(slot: usize, scalar_wind: bool) -> Result<(f64, f64)> {
     Ok(match slot {
         1 => (180.0, 350.0),        // K
         2 => (0.0, 0.1),            // kg/kg
@@ -988,12 +1601,30 @@ fn physical_range(slot: usize, scalar_wind: bool) -> Result<(f64, f64)> {
     })
 }
 
-fn correction_kind(slot: usize) -> Result<CorrectionKind> {
-    match slot {
-        4 | 7 | 8 => Ok(CorrectionKind::Multiplicative),
-        1 | 2 | 3 | 5 | 6 => Ok(CorrectionKind::Additive),
+fn slot_correction(slot: usize, pairs: &[(f64, f64)], min: usize) -> Result<BiasCorrection> {
+    let kind = match slot {
+        4 | 7 | 8 => CorrectionKind::Multiplicative,
+        1 | 2 | 3 | 5 | 6 => CorrectionKind::Additive,
         _ => bail!("unknown CoLM forcing slot {slot}"),
+    };
+    if slot == 4 && pairs.len() >= min && !pairs.iter().any(|&(y, x)| y > 0. && x > 0.) {
+        bail!("precipitation correction needs simultaneous rain at the station and reference. Check interval labels, UTC offset and overlap");
     }
+    pair_correction(pairs, kind, min)
+}
+
+struct RepairQuality {
+    nearby: usize,
+    trace: Option<adaptive::Trace>,
+    qc: Vec<u8>,
+    fit: Option<CorrectionFit>,
+}
+
+#[derive(Debug)]
+struct CorrectionFit {
+    global: BiasCorrection,
+    monthly: BTreeMap<u32, BiasCorrection>,
+    fallback_months: BTreeSet<u32>,
 }
 
 fn fill_from_donor(
@@ -1004,46 +1635,43 @@ fn fill_from_donor(
     slot: usize,
     scalar_wind: bool,
     min_overlap: usize,
-) -> Result<()> {
+) -> Result<CorrectionFit> {
     if values.len() != donor.len() || values.len() != months.len() || values.len() != qc.len() {
         bail!("source, ERA5-Land, month and QC axes have different lengths");
     }
     let (minimum, maximum) = physical_range(slot, scalar_wind)?;
     let valid = |value: f64| value.is_finite() && (minimum..=maximum).contains(&value);
-    let observed = values
-        .iter()
-        .zip(qc.iter())
-        .map(|(value, quality)| (*quality == QC_OBSERVED && valid(*value)).then_some(*value))
-        .collect::<Vec<_>>();
-    let donor = donor
-        .iter()
-        .map(|value| if valid(*value) { *value } else { f64::NAN })
-        .collect::<Vec<_>>();
-    let kind = correction_kind(slot)?;
-    let global = correction(&observed, &donor, kind, min_overlap)?;
-    let mut by_month = BTreeMap::<u32, BiasCorrection>::new();
-    for month in 1..=12 {
-        let mut month_obs = Vec::new();
-        let mut month_donor = Vec::new();
-        for index in 0..months.len() {
-            if months[index] == month {
-                month_obs.push(observed[index]);
-                month_donor.push(donor[index]);
-            }
-        }
-        if let Ok(value) = correction(&month_obs, &month_donor, kind, min_overlap) {
-            by_month.insert(month, value);
+    let mut all = Vec::new();
+    let mut monthly = BTreeMap::<u32, Vec<_>>::new();
+    for (i, &y) in values.iter().enumerate() {
+        let x = donor[i];
+        if qc[i] == QC_OBSERVED && valid(y) && valid(x) {
+            all.push((y, x));
+            monthly.entry(months[i]).or_default().push((y, x));
         }
     }
+    let global = slot_correction(slot, &all, min_overlap)?;
+    let by_month = monthly
+        .into_iter()
+        .filter_map(|(month, pairs)| {
+            slot_correction(slot, &pairs, min_overlap)
+                .ok()
+                .map(|fit| (month, fit))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut fallback_months = BTreeSet::new();
     for index in 0..values.len() {
         if qc[index] != QC_UNRESOLVED {
             continue;
         }
         let era = donor[index];
-        if !era.is_finite() {
+        if !valid(era) {
             continue;
         }
-        let bias = by_month.get(&months[index]).copied().unwrap_or(global);
+        let bias = by_month.get(&months[index]).copied().unwrap_or_else(|| {
+            fallback_months.insert(months[index]);
+            global
+        });
         let value = bias.apply(era);
         if matches!(
             variable_kind(slot)?,
@@ -1059,14 +1687,18 @@ fn fill_from_donor(
             qc[index] = QC_ERA5_CORRECTED;
         }
     }
-    Ok(())
+    Ok(CorrectionFit {
+        global,
+        monthly: by_month,
+        fallback_months,
+    })
 }
 
 fn combined_canonical(
     file: &netcdf::File,
     path: &Path,
     slot: &RepairSlot,
-    all_slots: &[RepairSlot],
+    support: &BTreeMap<usize, Vec<f64>>,
     steps: usize,
     step_seconds: f64,
 ) -> Result<Vec<f64>> {
@@ -1076,7 +1708,12 @@ fn combined_canonical(
         .variable(&slot.source_name)
         .and_then(|variable| variable_string_attribute(&variable, "units"))
     {
-        if actual != slot.source_units {
+        if !crate::units::source_units_match(
+            slot.index,
+            &slot.source_name,
+            &actual,
+            &slot.source_units,
+        ) {
             bail!(
                 "{} says {} uses unit {:?}, but the repair plan says {:?}; re-probe the file",
                 path.display(),
@@ -1087,93 +1724,22 @@ fn combined_canonical(
         }
     }
     let canonical = crate::convert::canonical_units(slot.index);
-    if slot.index == 2 {
-        let temperature_slot = all_slots
-            .iter()
-            .find(|candidate| candidate.index == 1)
-            .context("humidity derivation also needs forcing slot 1")?;
-        let pressure_slot = all_slots
-            .iter()
-            .find(|candidate| candidate.index == 3)
-            .context("humidity derivation also needs forcing slot 3")?;
-        let temperature =
-            combined_canonical(file, path, temperature_slot, all_slots, steps, step_seconds)?;
-        let pressure =
-            combined_canonical(file, path, pressure_slot, all_slots, steps, step_seconds)?;
-        return combined_humidity_canonical_with_support(
-            file,
-            path,
-            slot,
-            steps,
-            step_seconds,
-            &temperature,
-            &pressure,
-        );
-    }
-    let mut values = crate::units::convert_units_with_step(
-        &slot.source_units,
-        canonical,
-        &values,
-        Some(step_seconds),
-    )?;
-    for extra in &slot.also_add {
-        let mut add = variable_values(file, path, extra, steps)?;
-        normalize_declared_missing(file, extra, &mut add);
-        let units = file
-            .variable(extra)
-            .and_then(|variable| variable_string_attribute(&variable, "units"))
-            .with_context(|| {
-                format!(
-                    "{extra} has no units attribute; cannot safely add it to {}",
-                    slot.source_name
-                )
-            })?;
-        let add =
-            crate::units::convert_units_with_step(&units, canonical, &add, Some(step_seconds))?;
-        for (value, extra_value) in values.iter_mut().zip(add) {
-            if value.is_finite() && extra_value.is_finite() {
-                *value += extra_value;
-            } else {
-                *value = f64::NAN;
-            }
-        }
-    }
-    Ok(values)
-}
-
-fn combined_humidity_canonical_with_support(
-    file: &netcdf::File,
-    path: &Path,
-    slot: &RepairSlot,
-    steps: usize,
-    step_seconds: f64,
-    temperature: &[f64],
-    pressure: &[f64],
-) -> Result<Vec<f64>> {
-    let mut values = variable_values(file, path, &slot.source_name, steps)?;
-    normalize_declared_missing(file, &slot.source_name, &mut values);
-    if let Some(actual) = file
-        .variable(&slot.source_name)
-        .and_then(|variable| variable_string_attribute(&variable, "units"))
-    {
-        if actual != slot.source_units {
-            bail!(
-                "{} says {} uses unit {:?}, but the repair plan says {:?}; re-probe the file",
-                path.display(),
-                slot.source_name,
-                actual,
-                slot.source_units
-            );
-        }
-    }
-    let canonical = crate::convert::canonical_units(slot.index);
-    let mut values = match crate::units::humidity_to_specific(
-        &slot.source_name,
-        &slot.source_units,
-        &values,
-        temperature,
-        pressure,
-    )? {
+    let specific = if slot.index == 2 {
+        crate::units::humidity_to_specific(
+            &slot.source_name,
+            &slot.source_units,
+            &values,
+            support
+                .get(&1)
+                .context("humidity repair needs the repaired air-temperature slot")?,
+            support
+                .get(&3)
+                .context("humidity repair needs the repaired surface-pressure slot")?,
+        )?
+    } else {
+        None
+    };
+    let mut values = match specific {
         Some(values) => values,
         None => crate::units::convert_units_with_step(
             &slot.source_units,
@@ -1207,10 +1773,21 @@ fn combined_humidity_canonical_with_support(
     Ok(values)
 }
 
+fn reject_packed(variable: &netcdf::Variable) -> Result<()> {
+    if variable.attribute("scale_factor").is_some() || variable.attribute("add_offset").is_some() {
+        bail!(
+            "{} is packed (scale_factor/add_offset); unpack it before gap repair",
+            variable.name()
+        );
+    }
+    Ok(())
+}
+
 fn variable_values(file: &netcdf::File, path: &Path, name: &str, steps: usize) -> Result<Vec<f64>> {
     let variable = file
         .variable(name)
         .with_context(|| format!("{} has no variable {name}", path.display()))?;
+    crate::convert::validate_point_series(&variable)?;
     let values: Vec<f64> = variable
         .get_values(netcdf::Extents::All)
         .with_context(|| format!("cannot read {name} from {}", path.display()))?;
@@ -1224,47 +1801,62 @@ fn variable_values(file: &netcdf::File, path: &Path, name: &str, steps: usize) -
     Ok(values)
 }
 
-fn fill_value(file: &netcdf::File, name: &str) -> Option<f64> {
-    file.variable(name).and_then(|variable| {
-        numeric_variable_attribute(&variable, "_FillValue").or_else(|| {
-            variable
-                .fill_value::<f64>()
-                .ok()
-                .flatten()
-                .or_else(|| variable.fill_value::<f32>().ok().flatten().map(f64::from))
-        })
-    })
+fn numeric_markers(variable: &netcdf::Variable<'_>, name: &str) -> Vec<f64> {
+    use netcdf::AttributeValue::*;
+    let Some(Ok(attribute)) = variable.attribute_value(name) else {
+        return Vec::new();
+    };
+    match attribute {
+        Schar(n) => vec![f64::from(n)],
+        Uchar(n) => vec![f64::from(n)],
+        Short(n) => vec![f64::from(n)],
+        Ushort(n) => vec![f64::from(n)],
+        Int(n) => vec![f64::from(n)],
+        Uint(n) => vec![f64::from(n)],
+        Longlong(n) => vec![n as f64],
+        Ulonglong(n) => vec![n as f64],
+        Float(n) => vec![f64::from(n)],
+        Double(n) => vec![n],
+        Schars(v) => v.into_iter().map(f64::from).collect(),
+        Uchars(v) => v.into_iter().map(f64::from).collect(),
+        Shorts(v) => v.into_iter().map(f64::from).collect(),
+        Ushorts(v) => v.into_iter().map(f64::from).collect(),
+        Ints(v) => v.into_iter().map(f64::from).collect(),
+        Uints(v) => v.into_iter().map(f64::from).collect(),
+        Longlongs(v) => v.into_iter().map(|n| n as f64).collect(),
+        Ulonglongs(v) => v.into_iter().map(|n| n as f64).collect(),
+        Floats(v) => v.into_iter().map(f64::from).collect(),
+        Doubles(v) => v,
+        Str(_) | Strs(_) => Vec::new(),
+    }
 }
 
+#[cfg(test)]
 fn numeric_variable_attribute(variable: &netcdf::Variable<'_>, name: &str) -> Option<f64> {
-    variable
-        .attribute_value(name)
-        .and_then(|value| value.ok())
-        .and_then(|value| match value {
-            netcdf::AttributeValue::Double(value) => Some(value),
-            netcdf::AttributeValue::Float(value) => Some(f64::from(value)),
-            netcdf::AttributeValue::Int(value) => Some(f64::from(value)),
-            netcdf::AttributeValue::Short(value) => Some(f64::from(value)),
-            _ => None,
-        })
+    numeric_markers(variable, name).first().copied()
 }
 
-pub(crate) fn normalize_declared_missing(file: &netcdf::File, name: &str, values: &mut [f64]) {
-    normalize_missing(values, fill_value(file, name));
-    let missing = file
-        .variable(name)
-        .and_then(|variable| numeric_variable_attribute(&variable, "missing_value"));
-    normalize_missing(values, missing);
-}
-
-fn normalize_missing(values: &mut [f64], fill: Option<f64>) {
+pub fn normalize_declared_missing(file: &netcdf::File, name: &str, values: &mut [f64]) {
+    let mut markers = Vec::new();
+    if let Some(variable) = file.variable(name) {
+        markers = numeric_markers(&variable, "_FillValue");
+        if markers.is_empty() {
+            // Keep implicit floating-point fills. A byte such as 255 can be
+            // a real observation unless the source explicitly marks it missing.
+            markers.extend(
+                variable
+                    .fill_value::<f64>()
+                    .ok()
+                    .flatten()
+                    .or_else(|| variable.fill_value::<f32>().ok().flatten().map(f64::from)),
+            );
+        }
+        markers.extend(numeric_markers(&variable, "missing_value"));
+    }
     for value in values {
-        if !value.is_finite()
-            || fill.is_some_and(|missing| {
-                let tolerance = missing.abs().max(1.0) * 1e-12;
-                (*value - missing).abs() <= tolerance
-            })
-        {
+        // Compare in the original numeric scale before unit conversion. A
+        // tolerance around zero would erase small, valid precipitation rates.
+        if !value.is_finite() || markers.contains(value) {
             *value = f64::NAN;
         }
     }
@@ -1344,7 +1936,7 @@ fn file_timezone(
             file,
             path,
             slot,
-            &plan.slots,
+            &BTreeMap::new(),
             steps,
             source_step_seconds(local_times)? as f64,
         )?;
@@ -1360,6 +1952,25 @@ fn file_timezone(
         Some(longitude),
         solar,
     )
+}
+
+fn interval_start(file: &netcdf::File, path: &Path) -> Result<bool> {
+    let Some(attribute) = file.attribute("tabular_interval_label") else {
+        return Ok(false);
+    };
+    let label = match attribute.value()? {
+        netcdf::AttributeValue::Str(value) => value,
+        netcdf::AttributeValue::Strs(mut values) if values.len() == 1 => values.remove(0),
+        _ => bail!(
+            "{}: 时段标签须为单个字符串。Expected a single interval label: start or end",
+            path.display()
+        ),
+    };
+    match label.trim().to_ascii_lowercase().as_str() {
+        "start" => Ok(true),
+        "end" => Ok(false),
+        _ => bail!("{}: 无法识别时段标签 {label:?}，请核对起止时间。Unsupported interval label, use start or end", path.display()),
+    }
 }
 
 fn string_attribute(file: &netcdf::File, name: &str) -> Option<String> {
@@ -1383,7 +1994,7 @@ fn timezone_metadata(file: &netcdf::File) -> Option<String> {
         "utc_offset_hours",
         "utc_offset",
     ] {
-        if let Some(value) = numeric_attribute(file, name) {
+        if let Ok(Some(value)) = numeric_attribute(file, name) {
             return Some(format!("UTC{value:+}"));
         }
         if let Some(value) = string_attribute(file, name) {
@@ -1412,6 +2023,13 @@ fn timezone_metadata(file: &netcdf::File) -> Option<String> {
                 return Some(value);
             }
         }
+        // A CF epoch with a Z suffix explicitly uses UTC. Preserve higher
+        // priority manual and per-file offsets, including previous repairs.
+        if variable_string_attribute(&time, "units")
+            .is_some_and(|units| units.trim_end().ends_with('Z'))
+        {
+            return Some("UTC".into());
+        }
     }
     None
 }
@@ -1423,16 +2041,10 @@ fn is_local_time(value: &str) -> bool {
     )
 }
 
-fn numeric_attribute(file: &netcdf::File, name: &str) -> Option<f64> {
+fn numeric_attribute(file: &netcdf::File, name: &str) -> netcdf::Result<Option<f64>> {
     file.attribute(name)
-        .and_then(|attribute| attribute.value().ok())
-        .and_then(|value| match value {
-            netcdf::AttributeValue::Double(value) => Some(value),
-            netcdf::AttributeValue::Float(value) => Some(f64::from(value)),
-            netcdf::AttributeValue::Int(value) => Some(f64::from(value)),
-            netcdf::AttributeValue::Short(value) => Some(f64::from(value)),
-            _ => None,
-        })
+        .map(|attribute| f64::try_from(attribute.value()?))
+        .transpose()
 }
 
 fn month_from_unix(seconds: i64) -> u32 {
@@ -1444,6 +2056,11 @@ fn file_times(file: &netcdf::File, name: &str, offset_hours: f64) -> Result<(Vec
     let variable = file
         .variable(name)
         .with_context(|| format!("file has no {name} time coordinate"))?;
+    if name == "time" {
+        crate::convert::validate_point_series(&variable)?;
+    } else {
+        reject_packed(&variable)?;
+    }
     validate_cf_calendar(&variable)?;
     let units = variable
         .attribute("units")
@@ -1459,7 +2076,8 @@ fn file_times(file: &netcdf::File, name: &str, offset_hours: f64) -> Result<(Vec
     };
     let (factor, origin) = parse_cf_time_units(&units)?;
     let offset = (offset_hours * 3600.0).round() as i64;
-    let values: Vec<f64> = variable.get_values(netcdf::Extents::All)?;
+    let mut values: Vec<f64> = variable.get_values(netcdf::Extents::All)?;
+    normalize_declared_missing(file, name, &mut values);
     let times = values
         .into_iter()
         .map(|value| {
@@ -1577,8 +2195,19 @@ pub(crate) fn parse_cf_time_units(units: &str) -> Result<(f64, i64)> {
     Ok((factor, origin))
 }
 
+#[derive(Debug)]
+struct MissingDonorVariable(String);
+
+impl std::fmt::Display for MissingDonorVariable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for MissingDonorVariable {}
+
 struct Era5Catalog {
     files: Vec<PathBuf>,
+    inputs: BTreeSet<PathBuf>,
     label: String,
 }
 
@@ -1604,70 +2233,77 @@ impl Era5Catalog {
         }
         Ok(Self {
             files,
+            inputs: BTreeSet::new(),
             label: path.display().to_string(),
         })
     }
 
     fn series(
-        &self,
+        &mut self,
         slot: usize,
         scalar_wind: bool,
         target_times: &[i64],
         latitude: f64,
         longitude: f64,
     ) -> Result<Vec<f64>> {
+        let mut required = |candidates: &[&str], transform| {
+            self.variable_series(candidates, target_times, latitude, longitude, transform)?
+                .with_context(|| {
+                    MissingDonorVariable(format!(
+                        "ERA5-Land cache {} has none of: {}",
+                        self.label,
+                        candidates.join(", ")
+                    ))
+                })
+        };
         match slot {
             2 => {
-                if let Ok(q) = self.variable_series(
+                let direct = match required(
                     &["q", "Qair", "specific_humidity"],
-                    target_times,
-                    latitude,
-                    longitude,
-                    DonorTransform::Identity,
+                    DonorTransform::State("kg/kg"),
                 ) {
-                    return Ok(q);
-                }
-                let dewpoint = self.variable_series(
+                    Ok(q) if q.iter().all(|v| v.is_finite()) => return Ok(q),
+                    Ok(q) => Some(q),
+                    Err(e) if e.is::<MissingDonorVariable>() => None,
+                    Err(e) => return Err(e),
+                };
+                // Mixed caches can contain a partial q series alongside d2m and sp.
+                let fallback = required(
                     &["d2m", "2m_dewpoint_temperature"],
-                    target_times,
-                    latitude,
-                    longitude,
-                    DonorTransform::Identity,
-                )?;
-                let pressure = self.series(3, false, target_times, latitude, longitude)?;
-                Ok(dewpoint
-                    .into_iter()
-                    .zip(pressure)
-                    .map(|(dewpoint, pressure)| specific_humidity(dewpoint, pressure))
-                    .collect())
+                    DonorTransform::State("K"),
+                )
+                .and_then(|dewpoint| {
+                    self.series(3, false, target_times, latitude, longitude)
+                        .map(|pressure| (dewpoint, pressure))
+                });
+                let (dewpoint, pressure) = match fallback {
+                    Ok(pair) => pair,
+                    Err(e) if e.is::<MissingDonorVariable>() => return direct.ok_or(e),
+                    Err(e) => return Err(e),
+                };
+                let mut q = direct.unwrap_or_else(|| vec![f64::NAN; target_times.len()]);
+                for ((value, td), p) in q.iter_mut().zip(dewpoint).zip(pressure) {
+                    if !value.is_finite() {
+                        *value = specific_humidity(td, p);
+                    }
+                }
+                Ok(q)
             }
-            1 => self.variable_series(
+            1 => required(
                 &["t2m", "2m_temperature", "Tair"],
-                target_times,
-                latitude,
-                longitude,
-                DonorTransform::Identity,
+                DonorTransform::State("K"),
             ),
-            3 => self.variable_series(
+            3 => required(
                 &["sp", "surface_pressure", "PSurf", "Psurf"],
-                target_times,
-                latitude,
-                longitude,
-                DonorTransform::Identity,
+                DonorTransform::State("Pa"),
             ),
-            4 => self.variable_series(
+            4 => required(
                 &["tp", "total_precipitation", "Precip"],
-                target_times,
-                latitude,
-                longitude,
                 DonorTransform::AccumulatedWater,
             ),
-            5 => self.variable_series(
+            5 => required(
                 &["u10", "10m_u_component_of_wind", "Wind_E"],
-                target_times,
-                latitude,
-                longitude,
-                DonorTransform::Identity,
+                DonorTransform::State("m/s"),
             ),
             6 if scalar_wind => {
                 let east = self.series(5, false, target_times, latitude, longitude)?;
@@ -1679,25 +2315,16 @@ impl Era5Catalog {
                     .map(|(east, north)| east.contract(east, north * north).sqrt())
                     .collect())
             }
-            6 => self.variable_series(
+            6 => required(
                 &["v10", "10m_v_component_of_wind", "Wind_N"],
-                target_times,
-                latitude,
-                longitude,
-                DonorTransform::Identity,
+                DonorTransform::State("m/s"),
             ),
-            7 => self.variable_series(
+            7 => required(
                 &["ssrd", "surface_solar_radiation_downwards", "SWdown"],
-                target_times,
-                latitude,
-                longitude,
                 DonorTransform::AccumulatedEnergy,
             ),
-            8 => self.variable_series(
+            8 => required(
                 &["strd", "surface_thermal_radiation_downwards", "LWdown"],
-                target_times,
-                latitude,
-                longitude,
                 DonorTransform::AccumulatedEnergy,
             ),
             _ => bail!("unknown CoLM forcing slot {slot}"),
@@ -1705,13 +2332,13 @@ impl Era5Catalog {
     }
 
     fn variable_series(
-        &self,
+        &mut self,
         candidates: &[&str],
         target_times: &[i64],
         latitude: f64,
         longitude: f64,
         transform: DonorTransform,
-    ) -> Result<Vec<f64>> {
+    ) -> Result<Option<Vec<f64>>> {
         let mut merged = BTreeMap::<i64, f64>::new();
         let mut found = false;
         for path in &self.files {
@@ -1724,6 +2351,7 @@ impl Era5Catalog {
                 continue;
             };
             found = true;
+            self.inputs.insert(path.canonicalize()?);
             let time_name = if file.variable("valid_time").is_some() {
                 "valid_time"
             } else {
@@ -1734,7 +2362,10 @@ impl Era5Catalog {
                 .variable(name)
                 .context("ERA5-Land variable disappeared")?;
             let mut values = extract_grid_series(&file, &variable, time_name, latitude, longitude)?;
-            normalize_missing(&mut values, fill_value(&file, name));
+            if values.len() != times.len() {
+                bail!("ERA5-Land {name} time and value axes differ");
+            }
+            normalize_declared_missing(&file, name, &mut values);
             let units = variable
                 .attribute_value("units")
                 .and_then(|value| value.ok())
@@ -1764,19 +2395,16 @@ impl Era5Catalog {
             }
         }
         if !found {
-            bail!(
-                "ERA5-Land cache {} has none of: {}",
-                self.label,
-                candidates.join(", ")
-            );
+            return Ok(None);
         }
         let (times, values): (Vec<_>, Vec<_>) = merged.into_iter().unzip();
         sample_donor(
             &times,
             &values,
             target_times,
-            transform != DonorTransform::Identity,
+            !matches!(transform, DonorTransform::State(_)),
         )
+        .map(Some)
     }
 }
 
@@ -1864,7 +2492,7 @@ pub fn era5_point_cache_name(latitude: f64, longitude: f64) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DonorTransform {
-    Identity,
+    State(&'static str),
     AccumulatedWater,
     AccumulatedEnergy,
 }
@@ -1894,6 +2522,7 @@ fn extract_grid_series(
         .iter()
         .find(|name| file.variable(name).is_some())
         .copied();
+    reject_packed(variable)?;
     let (lat_index, lon_index) = match (lat_name, lon_name) {
         (Some(lat_name), Some(lon_name)) => {
             let lats: Vec<f64> = file
@@ -1918,50 +2547,40 @@ fn extract_grid_series(
                     lons[lon]
                 );
             }
-            (Some((lat_name, lat)), Some((lon_name, lon)))
+            for (name, size) in [(lat_name, lats.len()), (lon_name, lons.len())] {
+                if dims.iter().find(|d| d.name()==name).map_or(1, |d| d.len())!=size {
+                    bail!("ERA5-Land {} has incompatible {name} coordinates",variable.name());
+                }
+            }
+            ((lat_name, lat), (lon_name, lon))
         }
         _ => bail!(
             "ERA5-Land donor {} must include latitude and longitude coordinates so the site grid point can be verified",
             variable.name()
         ),
     };
-    let raw: Vec<f64> = variable.get_values(netcdf::Extents::All)?;
-    let shape = dims
-        .iter()
-        .map(|dimension| dimension.len())
-        .collect::<Vec<_>>();
-    let time_len = shape[time_dim];
-    let mut output = Vec::with_capacity(time_len);
-    for time in 0..time_len {
-        let mut flat = 0;
-        for (axis, dimension) in dims.iter().enumerate() {
-            let index = if axis == time_dim {
-                time
-            } else if lat_index
-                .as_ref()
-                .is_some_and(|(name, _)| dimension.name() == *name)
-            {
-                lat_index.unwrap().1
-            } else if lon_index
-                .as_ref()
-                .is_some_and(|(name, _)| dimension.name() == *name)
-            {
-                lon_index.unwrap().1
-            } else if dimension.len() == 1 {
-                0
-            } else {
-                bail!(
-                    "ERA5-Land variable {} has unsupported non-singleton dimension {}={}",
-                    variable.name(),
-                    dimension.name(),
-                    dimension.len()
-                );
-            };
-            flat = flat * shape[axis] + index;
-        }
-        output.push(raw[flat]);
+    // Read only the selected point even when the donor is a whole grid.
+    let mut ranges = Vec::with_capacity(dims.len());
+    for (axis, dimension) in dims.iter().enumerate() {
+        let range = if axis == time_dim {
+            0..dimension.len()
+        } else if dimension.name() == lat_index.0 {
+            lat_index.1..lat_index.1 + 1
+        } else if dimension.name() == lon_index.0 {
+            lon_index.1..lon_index.1 + 1
+        } else if dimension.len() == 1 {
+            0..1
+        } else {
+            bail!(
+                "ERA5-Land variable {} has unsupported non-singleton dimension {}={}",
+                variable.name(),
+                dimension.name(),
+                dimension.len()
+            );
+        };
+        ranges.push(range);
     }
-    Ok(output)
+    Ok(variable.get_values(netcdf::Extents::from(&ranges[..]))?)
 }
 
 fn apply_donor_transform(
@@ -1971,58 +2590,76 @@ fn apply_donor_transform(
     transform: DonorTransform,
     interval_amounts: bool,
 ) -> Result<()> {
-    if transform == DonorTransform::Identity {
-        return Ok(());
-    }
     if times.len() != values.len() {
         bail!("ERA5-Land time and value axes differ");
     }
-    let step = source_step_seconds(times)? as f64;
-    // Legacy ERA5-Land grid downloads are cumulative within the forecast day;
-    // the point time-series API already returns interval amounts.
+    // A rate needs no previous sample. De-accumulating it would lose the first hour.
+    let canonical = match transform {
+        DonorTransform::AccumulatedWater => "kg/m2/s",
+        DonorTransform::AccumulatedEnergy => "W/m2",
+        DonorTransform::State(unit) => {
+            let converted = crate::units::convert_units(units.trim(), unit, values)
+                .with_context(|| format!("unsupported ERA5-Land unit {units:?} for {unit}"))?;
+            values.copy_from_slice(&converted);
+            return Ok(());
+        }
+    };
+    if let Ok(converted) = crate::units::convert_units(units, canonical, values) {
+        values.copy_from_slice(&converted);
+        return Ok(());
+    }
+    let step = source_step_seconds(times)?;
+    if !interval_amounts && (step != 3600 || times[0].rem_euclid(3600) != 0) {
+        bail!("cumulative ERA5-Land grid amounts require hourly data aligned to UTC hours");
+    }
+    let scale = match (transform, units.trim()) {
+        (DonorTransform::AccumulatedWater, "m") => 1000.0,
+        (DonorTransform::AccumulatedWater, "mm" | "kg/m2" | "kg m-2" | "kg m^-2" | "kg m**-2") => {
+            1.0
+        }
+        (
+            DonorTransform::AccumulatedEnergy,
+            "J/m2" | "J m-2" | "J m^-2" | "J m**-2" | "J/m²" | "J/m^2",
+        ) => 1.0,
+        _ => bail!("unsupported ERA5-Land unit {units:?} for {canonical}"),
+    };
+    if interval_amounts {
+        // CDS point files can contain tiny negative amounts after GRIB unpacking.
+        // Bound the correction in physical units: 0.0001 mm or 0.001 W/m².
+        let noise = match transform {
+            DonorTransform::AccumulatedWater => 1e-4,
+            DonorTransform::AccumulatedEnergy => 1e-3 * step as f64,
+            DonorTransform::State(_) => unreachable!(),
+        };
+        for value in values {
+            let amount = *value * scale;
+            *value = if amount.is_finite() && amount >= -noise {
+                amount.max(0.0) / step as f64
+            } else {
+                f64::NAN
+            };
+        }
+        return Ok(());
+    }
+    // Legacy ERA5-Land grid downloads are cumulative within the forecast day.
     let original = values.to_vec();
     for index in 0..values.len() {
-        if !original[index].is_finite() {
-            values[index] = f64::NAN;
-            continue;
-        }
-        let hour = times[index].rem_euclid(86400) / 3600;
-        let amount = if interval_amounts || hour == 1 {
-            original[index]
-        } else if index > 0 && original[index - 1].is_finite() {
-            original[index] - original[index - 1]
+        // Each forecast day starts at 01 UTC. A decrease anywhere else
+        // is not evidence of a dry interval. Allow only roundoff near zero.
+        let current = original[index];
+        let previous = if times[index].rem_euclid(86400) == 3600 {
+            0.0
         } else {
-            f64::NAN
+            index.checked_sub(1).map_or(f64::NAN, |i| original[i])
         };
-        values[index] = if amount.is_finite() {
-            match transform {
-                DonorTransform::AccumulatedWater => {
-                    let normalized = units.to_ascii_lowercase().replace(' ', "");
-                    if normalized.contains("/s") || normalized.contains("s-1") {
-                        original[index].max(0.0)
-                    } else if units.eq_ignore_ascii_case("m") {
-                        amount.max(0.0) * 1000.0 / step
-                    } else if units.contains("kg") || units.contains("mm") {
-                        amount.max(0.0) / step
-                    } else {
-                        bail!("unsupported ERA5-Land precipitation unit {units:?}");
-                    }
-                }
-                DonorTransform::AccumulatedEnergy => {
-                    if units.contains('J') || units.contains('j') {
-                        amount.max(0.0) / step
-                    } else if units.contains('W') || units.contains('w') {
-                        // Some pre-normalized cache files already contain a rate.
-                        original[index].max(0.0)
-                    } else {
-                        bail!("unsupported ERA5-Land radiation unit {units:?}");
-                    }
-                }
-                DonorTransform::Identity => unreachable!(),
-            }
-        } else {
-            f64::NAN
-        };
+        let amount = current - previous;
+        let tolerance = 8.0 * f64::EPSILON * current.abs().max(previous.abs());
+        values[index] =
+            if amount.is_finite() && previous >= 0.0 && current >= 0.0 && amount >= -tolerance {
+                amount.max(0.0) * scale / step as f64
+            } else {
+                f64::NAN
+            };
     }
     Ok(())
 }
@@ -2044,7 +2681,43 @@ fn sample_donor(
         .map(|pair| pair[1] - pair[0])
         .min()
         .unwrap_or(1)
-        .max(1);
+        .clamp(1, 3600);
+    if interval_rate {
+        // ERA5-Land interval values are end-labelled. Integrate (t-step,t]
+        // without extending a finite record across a missing donor interval.
+        let width = if targets.len() > 1 {
+            source_step_seconds(targets)?
+        } else {
+            cadence
+        };
+        return Ok(targets
+            .iter()
+            .map(|&end| {
+                let Some(start) = end.checked_sub(width) else {
+                    return f64::NAN;
+                };
+                let mut cursor = start;
+                let mut index = times.partition_point(|&t| t <= start);
+                let mut integral = 0.;
+                while cursor < end {
+                    if index == times.len()
+                        || times[index].saturating_sub(cursor) > cadence
+                        || !values[index].is_finite()
+                    {
+                        return f64::NAN;
+                    }
+                    let next = end.min(times[index]);
+                    if cursor == start && next == end {
+                        return values[index];
+                    }
+                    integral += values[index] * (next - cursor) as f64;
+                    cursor = next;
+                    index += 1;
+                }
+                integral / width as f64
+            })
+            .collect());
+    }
     let mut output = Vec::with_capacity(targets.len());
     for target in targets {
         match times.binary_search(target) {
@@ -2054,8 +2727,6 @@ fn sample_donor(
                 let left_distance = target - times[left];
                 if times[right] - times[left] > cadence {
                     output.push(f64::NAN);
-                } else if interval_rate {
-                    output.push(values[right]);
                 } else if values[left].is_finite() && values[right].is_finite() {
                     let fraction = left_distance as f64 / (times[right] - times[left]) as f64;
                     output.push(values[left] + (values[right] - values[left]) * fraction);
@@ -2078,12 +2749,93 @@ fn specific_humidity(dewpoint_kelvin: f64, pressure_pa: f64) -> f64 {
     (0.622 * vapor_pressure / (pressure_pa - 0.378 * vapor_pressure)).max(0.0)
 }
 
+// NetCDF casts fractional writes into integer variables by truncation. Keep
+// the original file layout whenever possible, rebuilding only for promotion.
+fn copy_for_repair(
+    source: &netcdf::File,
+    temp: &Path,
+    replacements: &mut BTreeMap<String, Vec<f64>>,
+) -> Result<()> {
+    use netcdf::types::{IntType, NcVariableType};
+    let mut promote = BTreeSet::new();
+    for (name, values) in replacements.iter() {
+        let var = source.variable(name).context("missing repair variable")?;
+        let NcVariableType::Int(kind) = var.vartype() else {
+            continue;
+        };
+        let fill = numeric_markers(&var, "_FillValue");
+        let missing = numeric_markers(&var, "missing_value");
+        if values
+            .iter()
+            .any(|x| fill.contains(x) || missing.contains(x))
+        {
+            bail!("repair of {name} would write a declared missing value; change the missing marker before repair");
+        }
+        let fractional = values.iter().any(|x| x.fract() != 0.);
+        let unsafe_integer = |x: &f64| x.abs() >= (1u64 << 53) as f64;
+        if matches!(kind, IntType::I64 | IntType::U64)
+            && (values.iter().any(unsafe_integer)
+                || (fractional && fill.iter().any(unsafe_integer)))
+        {
+            bail!("cannot safely preserve 64-bit integers in {name} through floating-point repair");
+        }
+        if fractional {
+            promote.insert(name.clone());
+        }
+    }
+    if promote.is_empty() {
+        let src = source.path()?;
+        std::fs::copy(&src, temp).with_context(|| {
+            format!(
+                "cannot copy original forcing {} to temporary repair file {}",
+                src.display(),
+                temp.display()
+            )
+        })?;
+        return Ok(());
+    }
+    if source.root().is_some()
+        && (source.groups()?.next().is_some() || source.types()?.next().is_some())
+    {
+        bail!("cannot safely preserve NetCDF groups or user-defined types while promoting integer forcing variables; convert them to floating point before repair");
+    }
+    let mut output = netcdf::create(temp)?;
+    for dim in source.dimensions() {
+        output.add_dimension(&dim.name(), if dim.is_unlimited() { 0 } else { dim.len() })?;
+    }
+    for attr in source.attributes() {
+        output.add_attribute(attr.name(), attr.value()?)?;
+    }
+    for var in source.variables() {
+        let name = var.name();
+        if !promote.contains(&name) {
+            crate::convert::copy_variable(&var, &mut output, &name)?;
+            continue;
+        }
+        let dims: Vec<_> = var.dimensions().iter().map(|d| d.name()).collect();
+        let refs: Vec<_> = dims.iter().map(String::as_str).collect();
+        let mut target = output.add_variable::<f64>(&name, &refs)?;
+        if var.attribute("_FillValue").is_some() {
+            let fill = numeric_markers(&var, "_FillValue");
+            target.set_fill_value(*fill.first().context("invalid integer _FillValue")?)?;
+        }
+        crate::convert::copy_non_fill_attributes(&var, &mut target)?;
+        let shape: Vec<_> = var.dimensions().iter().map(|d| d.len()).collect();
+        let values = replacements
+            .remove(&name)
+            .context("missing repair values")?;
+        target.put_values(&values, (vec![0; shape.len()], shape))?;
+    }
+    output.close()?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_repaired(
-    src: &Path,
+    source: &netcdf::File,
     dst: &Path,
-    replacements: &BTreeMap<String, Vec<f64>>,
-    quality: &BTreeMap<String, Vec<u8>>,
+    mut replacements: BTreeMap<String, Vec<f64>>,
+    quality: &BTreeMap<String, RepairQuality>,
     plan: &RepairPlan,
     timezone: TimezoneDecision,
     latitude: f64,
@@ -2098,24 +2850,19 @@ fn write_repaired(
         .context("gap repair destination has no filename")?;
     let temp = dst.with_file_name(format!(".{file_name}.gapfill-{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&temp);
-    std::fs::copy(src, &temp).with_context(|| {
-        format!(
-            "cannot copy original forcing {} to temporary repair file {}",
-            src.display(),
-            temp.display()
+    let result = copy_for_repair(source, &temp, &mut replacements).and_then(|_| {
+        update_repaired_file(
+            &temp,
+            &replacements,
+            quality,
+            plan,
+            timezone,
+            latitude,
+            longitude,
+            era5_source,
+            time_units,
         )
-    })?;
-    let result = update_repaired_file(
-        &temp,
-        replacements,
-        quality,
-        plan,
-        timezone,
-        latitude,
-        longitude,
-        era5_source,
-        time_units,
-    );
+    });
     if let Err(error) = result {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
@@ -2127,7 +2874,7 @@ fn write_repaired(
 fn update_repaired_file(
     path: &Path,
     replacements: &BTreeMap<String, Vec<f64>>,
-    quality: &BTreeMap<String, Vec<u8>>,
+    quality: &BTreeMap<String, RepairQuality>,
     plan: &RepairPlan,
     timezone: TimezoneDecision,
     latitude: f64,
@@ -2139,10 +2886,51 @@ fn update_repaired_file(
         netcdf::append(path).with_context(|| format!("cannot update {}", path.display()))?;
 
     output.redef()?;
-    for name in replacements.keys() {
+    // Preserve an explicit RH interpretation of an otherwise ambiguous unit "1".
+    if let Some(slot) = plan
+        .slots
+        .iter()
+        .find(|s| s.index == 2 && s.source_units == "fraction")
+    {
+        output
+            .variable_mut(&slot.source_name)
+            .context("humidity source disappeared")?
+            .put_attribute("units", "fraction")?;
+    }
+    for (name, report) in quality {
         let mut variable = output
             .variable_mut(name)
             .with_context(|| format!("source variable {name} disappeared"))?;
+        if let Some(fit) = &report.fit {
+            let kind = match fit.global.kind {
+                CorrectionKind::Additive => "additive",
+                CorrectionKind::Multiplicative => "multiplicative",
+            };
+            variable.put_attribute("gapfill_correction_kind", kind)?;
+            variable.put_attribute("gapfill_correction_global", fit.global.parameter)?;
+            variable.put_attribute(
+                "gapfill_correction_overlap",
+                i32::try_from(fit.global.overlap)?,
+            )?;
+            let monthly = fit
+                .monthly
+                .iter()
+                .map(|(m, b)| format!("{m}:{}", b.parameter))
+                .collect::<Vec<_>>()
+                .join(" ");
+            variable.put_attribute("gapfill_correction_monthly", monthly)?;
+            variable.put_attribute(
+                "gapfill_correction_fallback_months",
+                fit.fallback_months
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )?;
+        } else if report.qc.contains(&QC_EXTERNAL) {
+            variable.put_attribute("gapfill_correction_kind", "external_uncorrected")?;
+            variable.put_attribute("gapfill_correction_overlap", 0_i32)?;
+        }
         variable.put_attribute(
             "gapfill_note",
             "missing or basic-QC-rejected values repaired by CoLM Desktop; see paired *_gapfill_qc",
@@ -2157,6 +2945,9 @@ fn update_repaired_file(
             .map(|dimension| dimension.name())
             .collect::<Vec<_>>();
         let refs = dimensions.iter().map(String::as_str).collect::<Vec<_>>();
+        if let Some(trace) = &quality[name].trace {
+            trace.define(&mut output, name, &refs)?;
+        }
         let quality_name = format!("{name}_gapfill_qc");
         let mut variable = match output.variable_mut(&quality_name) {
             Some(variable) => variable,
@@ -2166,11 +2957,16 @@ fn update_repaired_file(
             },
         };
         variable.put_attribute("long_name", format!("gap-fill provenance for {name}"))?;
-        variable.put_attribute(
-            "flag_meanings",
-            "observed short_gap_interpolation era5_land_bias_corrected unresolved",
-        )?;
-        variable.put_attribute("flag_values", "0 1 2 9")?;
+        variable.put_attribute("flag_meanings", QC_MEANINGS)?;
+        match variable.vartype() {
+            netcdf::types::NcVariableType::Int(netcdf::types::IntType::I16) => {
+                variable.put_attribute("flag_values", vec![0i16, 1, 2, 3, 4, 5, 6, 9])?;
+            }
+            netcdf::types::NcVariableType::Int(netcdf::types::IntType::U8) => {
+                variable.put_attribute("flag_values", vec![0u8, 1, 2, 3, 4, 5, 6, 9])?;
+            }
+            _ => bail!("unsupported gap-fill QC type for {name}"),
+        }
     }
     output.add_attribute("colm_gapfill_version", env!("CARGO_PKG_VERSION"))?;
     output.add_attribute(
@@ -2209,10 +3005,34 @@ fn update_repaired_file(
     )?;
     output.add_attribute(
         "colm_gapfill_correction",
-        "monthly additive for state variables; monthly multiplicative for precipitation/radiation; global fallback",
+        if plan.adaptive {"adaptive selection by gap length and held-out RMSE; rain by seasonal or pooled window total MAE, then RMSE; see *_gapfill_method"} else {
+        "monthly additive for state variables; monthly multiplicative for precipitation/radiation; global fallback"},
     )?;
+    if let Some(rain) = plan
+        .slots
+        .iter()
+        .find(|s| s.index == 4)
+        .and_then(|s| quality.get(&s.source_name))
+    {
+        const SOURCE: &str = "colm_gapfill_rain_reference";
+        let total = rain.qc.iter().filter(|&&qc| qc == QC_NEARBY).count();
+        if total == 0 && output.attribute(SOURCE).is_some() {
+            output.add_attribute(SOURCE, "")?;
+        } else if let Some(path) = plan.rain_reference.as_ref().filter(|_| rain.nearby > 0) {
+            // The restored QC can include earlier fills made with another station.
+            let path = path.to_string_lossy();
+            let previous = string_attribute(&output, SOURCE).unwrap_or_default();
+            let mut sources: Vec<_> = previous.lines().filter(|_| total > rain.nearby).collect();
+            if !sources.contains(&path.as_ref()) {
+                sources.push(&path);
+            }
+            output.add_attribute(SOURCE, sources.join("\n"))?;
+        }
+    }
     output.add_attribute("colm_gapfill_time_units", time_units)?;
-    output.add_attribute("colm_gapfill_era5_source", era5_source.unwrap_or(""))?;
+    if era5_source.is_some() || output.attribute("colm_gapfill_era5_source").is_none() {
+        output.add_attribute("colm_gapfill_era5_source", era5_source.unwrap_or(""))?;
+    }
     output.enddef()?;
 
     for (name, values) in replacements {
@@ -2221,7 +3041,16 @@ fn update_repaired_file(
             .with_context(|| format!("source variable {name} disappeared"))?;
         variable.put_values(values, netcdf::Extents::All)?;
     }
-    for (name, values) in quality {
+    for (name, report) in quality {
+        if let Some(trace) = &report.trace {
+            for (suffix, data) in trace.fields() {
+                output
+                    .variable_mut(&format!("{name}_gapfill_{suffix}"))
+                    .context("gap-fill trace disappeared")?
+                    .put_values(data, ..)?;
+            }
+        }
+        let values = &report.qc;
         let quality_name = format!("{name}_gapfill_qc");
         let mut variable = output
             .variable_mut(&quality_name)

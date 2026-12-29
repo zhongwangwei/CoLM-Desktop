@@ -233,3 +233,130 @@ fn molar_units_of_different_species_do_not_convert() {
         );
     }
 }
+
+#[test]
+fn compact_rh_aliases_are_not_treated_as_specific_humidity() {
+    for name in ["RHF", "rhfmds", "RH_F_MDS", "相对湿度"] {
+        let q = super::humidity_to_specific(name, "1", &[0.05], &[293.15], &[100000.])
+            .unwrap()
+            .unwrap();
+        assert!((q[0] - 0.000727).abs() < 0.000001);
+    }
+}
+
+#[test]
+fn custom_humidity_units_round_trip_without_reinterpreting_named_columns() {
+    let t = [293.15];
+    let p = [100000.];
+    let expected = super::humidity_to_specific("RH", "%", &[50.], &t, &p)
+        .unwrap()
+        .unwrap()[0];
+    let deficit = 0.5 * 611.2 * (17.67_f64 * 20. / (293.15 - 29.65)).exp();
+    for (name, unit, value) in [
+        ("Humidity", "%", 50.),
+        ("sensor", "percentage", 50.),
+        ("sensor", "fraction", 0.5),
+        ("RH2m", "1", 0.5),
+        ("RH_2m", "1", 0.5),
+        ("sensor", "Pa", deficit),
+        ("sensor", "hPa", deficit / 100.),
+        ("sensor", "kPa", deficit / 1000.),
+    ] {
+        let q = super::humidity_to_specific(name, unit, &[value], &t, &p)
+            .unwrap()
+            .unwrap();
+        assert!((q[0] - expected).abs() < 1e-12, "{name} [{unit}]");
+        let back = super::humidity_from_specific(name, unit, &q, &t, &p)
+            .unwrap()
+            .unwrap();
+        assert!((back[0] - value).abs() < 1e-10);
+    }
+    for (name, unit) in [
+        ("Humidity", "1"),
+        ("sensor", "g/kg"),
+        ("Qair", "%"),
+        ("QA_F", "hPa"),
+        ("比湿", "fraction"),
+        ("specific_humidity", "Pa"),
+    ] {
+        assert!(
+            super::humidity_to_specific(name, unit, &[0.1], &t, &p)
+                .unwrap()
+                .is_none(),
+            "{name} [{unit}]"
+        );
+    }
+    for (name, unit) in [("RH", "kPa"), ("RH", "kg/kg"), ("VPD", "%")] {
+        assert!(super::humidity_to_specific(name, unit, &[0.1], &t, &p).is_err());
+    }
+}
+
+#[test]
+fn station_temperature_aliases_round_trip_without_loosening_other_units() {
+    for unit in ["k", "K", "kelvin", "Kelvin", "开尔文"] {
+        assert_eq!(
+            super::convert_units(unit, "K", &[293.15]).unwrap(),
+            [293.15]
+        );
+        assert_eq!(
+            super::from_canonical("K", unit, &[293.15]).unwrap(),
+            [293.15]
+        );
+        assert!(super::source_units_match(1, "Tair", unit, "K"));
+        assert!(!super::source_units_match(1, "Tair", unit, "degC"));
+        assert!(super::convert_units(unit, "Pa", &[293.15]).is_err());
+    }
+    for unit in ["°C", "℃", "degC", "c", "C", "摄氏度"] {
+        assert_eq!(super::convert_units(unit, "K", &[20.]).unwrap(), [293.15]);
+        assert!(super::source_units_match(1, "Tair", unit, "degC"));
+    }
+}
+
+#[test]
+fn station_pressure_scales_apply_to_import_and_repair() {
+    for (unit, value) in [
+        ("pa", 101325.),
+        ("hpa", 1013.25),
+        ("百帕", 1013.25),
+        ("mb", 1013.25),
+        ("mbar", 1013.25),
+        ("毫巴", 1013.25),
+        ("KPa", 101.325),
+        ("千帕", 101.325),
+        ("bar", 1.01325),
+        ("atm", 1.),
+        ("mmHg", 760.),
+    ] {
+        let pa = super::convert_units(unit, "Pa", &[value]).unwrap();
+        assert!((pa[0] - 101325.).abs() < 0.03, "{unit} {:?}", pa);
+        assert!((super::from_canonical("Pa", unit, &pa).unwrap()[0] - value).abs() < 1e-8);
+    }
+    assert!(super::source_units_match(3, "PA", "mbar", "hPa"));
+    assert!(!super::source_units_match(3, "PA", "hPa", "kPa"));
+    assert!(super::convert_units("MPa", "Pa", &[1.]).is_err());
+}
+
+#[test]
+fn humidity_fallback_rejects_a_second_specific_series_or_incompatible_scale() {
+    for (name, unit, aux) in [
+        ("RH", "1", "aux_RH"),
+        ("Humidity", "%", "aux_RH"),
+        ("VPD", "kPa", "aux_VPD"),
+        ("probe", "fraction", "aux_RH"),
+    ] {
+        assert_eq!(
+            super::humidity_fallback_name("Qair", "g/kg", name, unit).unwrap(),
+            aux
+        );
+    }
+    for (primary, punit, name, unit) in [
+        ("RH", "%", "VPD", "Pa"),
+        ("Qair", "%", "RH", "%"),
+        ("Qair", "kg/kg", "Q", "%"),
+        ("Qair", "kg/kg", "RH", "kg/kg"),
+        ("Qair", "kg/kg", "VPD", "%"),
+        ("H", "1", "H", "fraction"),
+    ] {
+        assert!(super::humidity_fallback_name(primary, punit, name, unit).is_err());
+    }
+}

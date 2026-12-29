@@ -36,7 +36,7 @@ pub fn summarize(file: &Path) -> Result<MetSummary> {
         other => bail!("time units is not a string: {other:?}"),
     };
 
-    let t: Vec<f64> = time.get_values(netcdf::Extents::All)?;
+    let mut t: Vec<f64> = time.get_values(netcdf::Extents::All)?;
     if t.is_empty() {
         bail!("{} has an empty time axis", file.display());
     }
@@ -46,6 +46,7 @@ pub fn summarize(file: &Path) -> Result<MetSummary> {
             file.display()
         );
     }
+    unix_seconds(&time_units, &mut t)?;
     let step_seconds = if t.len() > 1 { t[1] - t[0] } else { 0.0 };
     let step_uniform = t
         .windows(2)
@@ -72,8 +73,17 @@ pub fn summarize(file: &Path) -> Result<MetSummary> {
     // source-specific reference heights still win.
     let measurement_height = scalar("measurement_height_above_ground");
 
+    let start = Stamp {
+        year: 1970,
+        month: 1,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+    }
+    .plus_seconds(t[0] as i64);
     Ok(MetSummary {
-        start: parse_units_start(&time_units)?,
+        start,
         time_units,
         steps: t.len(),
         step_seconds,
@@ -92,30 +102,23 @@ pub fn summarize(file: &Path) -> Result<MetSummary> {
     })
 }
 
-/// 按 CoLM 的方式解析起点：固定字符位置，不做通用解析。
-///
-/// 刻意与 `MOD_Forcing.F90:1253-1255` 一致 —— 这里要回答的是「CoLM 会读到
-/// 什么」，而不是「这个字符串按 CF 约定是什么意思」。两者在畸形输入上会分歧，
-/// 而分歧的那一侧正是要报告的。
-fn parse_units_start(u: &str) -> Result<Stamp> {
-    let b = u.as_bytes();
-    if b.len() < 33 {
-        bail!("time units {u:?} is too short for CoLM's fixed-position parse");
+/// The probe accepts CF units for import. Direct model input still needs
+/// the fixed `seconds since ...` format checked by check_series.
+pub(crate) fn unix_seconds(units: &str, times: &mut [f64]) -> Result<()> {
+    let (factor, origin) = crate::gapfill::parse_cf_time_units(units)?;
+    let first = crate::days_from_civil(1, 1, 1) as f64 * 86400.;
+    let end = crate::days_from_civil(10000, 1, 1) as f64 * 86400.;
+    for value in times {
+        let seconds = *value * factor;
+        if (seconds - seconds.round()).abs() > 1e-6 {
+            bail!("time offset {value} in {units:?} is not a whole second");
+        }
+        *value = origin as f64 + seconds.round();
+        if !(first..end).contains(value) {
+            bail!("forcing time is outside years 1..9999");
+        }
     }
-    let num = |a: usize, z: usize| -> Result<u32> {
-        std::str::from_utf8(&b[a - 1..z])
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .with_context(|| format!("time units {u:?} has no number at characters {a}..={z}"))
-    };
-    Ok(Stamp {
-        year: num(15, 18)? as i32,
-        month: num(20, 21)?,
-        day: num(23, 24)?,
-        hour: num(26, 27)?,
-        minute: num(29, 30)?,
-        second: num(32, 33)?,
-    })
+    Ok(())
 }
 
 #[cfg(test)]

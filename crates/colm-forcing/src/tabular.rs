@@ -15,6 +15,10 @@ use crate::convert::{canonical_units, Heights};
 use crate::gapfill::decide_timezone_with_solar;
 use crate::slots::SLOTS;
 
+#[path = "station_match.rs"]
+mod station_match;
+pub use station_match::{guess_slots, ColumnScan, ColumnStats};
+
 const MAX_SITE_STEPS: usize = 10_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,20 +74,25 @@ pub struct TabularSiteProbe {
     pub inserted_steps: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TabularSlotGuess {
+    pub review: Vec<String>,
+    pub height: Option<f64>,
     pub index: usize,
     pub meaning: &'static str,
     pub optional: bool,
     pub column: Option<String>,
     pub units: Option<String>,
+    pub units_inferred: bool,
     pub wants: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TabularProbe {
+    pub stats: Vec<ColumnStats>,
     pub delimiter: &'static str,
     pub columns: Vec<TabularColumn>,
+    pub preview: Vec<Vec<String>>,
     pub rows: usize,
     pub site_column: Option<String>,
     pub time_column: Option<String>,
@@ -91,6 +100,7 @@ pub struct TabularProbe {
     pub longitude_column: Option<String>,
     pub landtype_column: Option<String>,
     pub utc_offset_column: Option<String>,
+    pub site_error: Option<String>,
     pub sites: Vec<TabularSiteProbe>,
     pub slots: Vec<TabularSlotGuess>,
 }
@@ -155,7 +165,7 @@ pub struct ImportedTableSite {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Delimiter {
+pub enum Delimiter {
     Comma,
     Tab,
     Semicolon,
@@ -163,7 +173,7 @@ enum Delimiter {
 }
 
 impl Delimiter {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Comma => "comma",
             Self::Tab => "tab",
@@ -183,39 +193,92 @@ impl Delimiter {
 }
 
 #[derive(Debug, Clone)]
-struct Row {
-    line: usize,
-    cells: Vec<String>,
+pub struct Row {
+    pub line: usize,
+    pub cells: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
-struct Table {
-    delimiter: Delimiter,
-    columns: Vec<TabularColumn>,
-    rows: Vec<Row>,
+pub struct Table {
+    pub delimiter: Delimiter,
+    pub columns: Vec<TabularColumn>,
+    pub rows: Vec<Row>,
 }
 
+pub const SITE_ALIASES: &[&str] = &[
+    "site_id",
+    "station_id",
+    "站号",
+    "站点编号",
+    "站点ID",
+    "站点代码",
+    "站点编码",
+    "测站编号",
+    "site",
+    "station",
+    "站点",
+    "站名",
+    "站点名称",
+    "site_name",
+];
+
 pub fn probe_table(path: &Path) -> Result<TabularProbe> {
+    probe_table_impl(path, false)
+}
+
+/// Keep the column picker available when inferred site/time columns are wrong.
+pub fn preview_table(path: &Path) -> Result<TabularProbe> {
+    probe_table_impl(path, true)
+}
+
+fn probe_table_impl(path: &Path, preview: bool) -> Result<TabularProbe> {
     let table = read_table(path)?;
     let names = table
         .columns
         .iter()
         .map(|column| column.name.clone())
         .collect::<Vec<_>>();
-    let site_column = guess_column(&names, &["site", "site_id", "station", "station_id"]);
+    let site_column = guess_column(&names, SITE_ALIASES);
     let time_column = guess_column(
         &names,
         &[
+            "TIMESTAMP_START",
             "time",
             "timestamp",
-            "TIMESTAMP_START",
             "datetime",
             "date_time",
+            "日期时间",
+            "观测时间",
+            "时间戳",
+            "时间",
+            "TIMESTAMP_END",
             "date",
+            "日期",
         ],
     );
-    let latitude_column = guess_column(&names, &["latitude", "lat", "site_latitude"]);
-    let longitude_column = guess_column(&names, &["longitude", "lon", "lng", "site_longitude"]);
+    let latitude_column = guess_column(
+        &names,
+        &[
+            "latitude",
+            "lat",
+            "site_latitude",
+            "纬度",
+            "站点纬度",
+            "北纬",
+        ],
+    );
+    let longitude_column = guess_column(
+        &names,
+        &[
+            "longitude",
+            "lon",
+            "lng",
+            "site_longitude",
+            "经度",
+            "站点经度",
+            "东经",
+        ],
+    );
     let landtype_column = guess_column(
         &names,
         &[
@@ -226,6 +289,12 @@ pub fn probe_table(path: &Path) -> Result<TabularProbe> {
             "igbp",
             "usgs",
             "classification",
+            "地类",
+            "地类编号",
+            "土地覆盖",
+            "土地覆盖类型",
+            "地表覆盖",
+            "地表类型",
         ],
     );
     let utc_offset_column = guess_column(
@@ -235,9 +304,13 @@ pub fn probe_table(path: &Path) -> Result<TabularProbe> {
             "utc_offset_hours",
             "timezone_offset",
             "tz_offset",
+            "时区",
+            "UTC偏移",
+            "UTC偏移小时",
+            "时区偏移",
         ],
     );
-    let sites = probe_sites(
+    let (sites, site_error) = match probe_sites(
         path,
         &table,
         ProbeSiteColumns {
@@ -248,35 +321,45 @@ pub fn probe_table(path: &Path) -> Result<TabularProbe> {
             longitude: longitude_column.as_deref(),
             landtype: landtype_column.as_deref(),
         },
-    )?;
-    let slots = SLOTS
-        .iter()
-        .map(|slot| {
-            let column = slot_aliases(slot.index)
-                .iter()
-                .find_map(|candidate| guess_column(&names, &[*candidate]));
-            let units = column.as_deref().and_then(|name| {
-                table
-                    .columns
-                    .iter()
-                    .find(|candidate| candidate.name == name)
-                    .and_then(|candidate| candidate.units.clone())
-                    .or_else(|| inferred_units(name))
-            });
-            TabularSlotGuess {
-                index: slot.index,
-                meaning: slot.meaning,
-                optional: slot.optional,
-                column,
-                units,
-                wants: canonical_units(slot.index),
+    ) {
+        Ok(sites) => (sites, None),
+        Err(error) if preview => (vec![], Some(format!("{error:#}"))),
+        Err(error) => return Err(error),
+    };
+    let stats = (0..table.columns.len())
+        .map(|i| {
+            let mut scan = ColumnScan::default();
+            for row in &table.rows {
+                let raw = row.cells[i].trim();
+                scan.push(if is_missing(raw) {
+                    Some(f64::NAN)
+                } else {
+                    raw.parse::<f64>().ok().filter(|v| v.is_finite())
+                });
             }
+            scan.finish()
         })
-        .collect();
-
+        .collect::<Vec<_>>();
+    let mut slots = guess_slots(&table.columns, &stats);
+    if sites.len() == 1 {
+        station_match::check_sun(
+            &table,
+            &sites[0],
+            time_column.as_deref(),
+            utc_offset_column.as_deref(),
+            &mut slots,
+        );
+    }
     Ok(TabularProbe {
+        stats,
         delimiter: table.delimiter.name(),
         columns: table.columns,
+        preview: table
+            .rows
+            .iter()
+            .take(5)
+            .map(|row| row.cells.clone())
+            .collect(),
         rows: table.rows.len(),
         site_column,
         time_column,
@@ -284,6 +367,7 @@ pub fn probe_table(path: &Path) -> Result<TabularProbe> {
         longitude_column,
         landtype_column,
         utc_offset_column,
+        site_error,
         sites,
         slots,
     })
@@ -294,8 +378,29 @@ pub fn import_table(
     destination: &Path,
     plan: &TabularPlan,
 ) -> Result<Vec<ImportedTableSite>> {
+    import_table_with_external(path, destination, plan, &[])
+}
+
+/// Missing required variables are only staged when the caller explicitly requests an external source.
+pub fn import_table_with_external(
+    path: &Path,
+    destination: &Path,
+    plan: &TabularPlan,
+    external_slots: &[usize],
+) -> Result<Vec<ImportedTableSite>> {
+    import_table_with_fallback(path, destination, plan, external_slots, None)
+}
+
+/// Keep a second, measured RH or VPD series for subsequent Qair gap repair.
+pub fn import_table_with_fallback(
+    path: &Path,
+    destination: &Path,
+    plan: &TabularPlan,
+    external_slots: &[usize],
+    fallback: Option<(&str, &str)>,
+) -> Result<Vec<ImportedTableSite>> {
     let table = read_table(path)?;
-    validate_plan(&table, plan)?;
+    validate_plan(&table, plan, external_slots)?;
     let time_index = column_index(&table, &plan.time_column)?;
     let site_index = plan
         .site_column
@@ -322,6 +427,34 @@ pub fn import_table(
         .as_deref()
         .map(|name| column_index(&table, name))
         .transpose()?;
+    let fallback = if let Some((name, units)) = fallback {
+        let q = plan
+            .slots
+            .iter()
+            .find(|s| s.index == 2 && s.also_add.is_empty())
+            .context("humidity fallback requires a direct Qair source")?;
+        let index = column_index(&table, name)?;
+        if [
+            Some(time_index),
+            site_index,
+            latitude_index,
+            longitude_index,
+            landtype_index,
+            offset_index,
+        ]
+        .contains(&Some(index))
+            || plan
+                .slots
+                .iter()
+                .any(|s| s.column == name || s.also_add.iter().any(|n| n == name))
+        {
+            bail!("humidity fallback {name:?} is already used by another mapping");
+        }
+        let aux = crate::units::humidity_fallback_name(&q.column, &q.source_units, name, units)?;
+        Some((index, units, aux))
+    } else {
+        None
+    };
     let swdown_index = plan
         .slots
         .iter()
@@ -347,7 +480,8 @@ pub fn import_table(
     if groups.is_empty() {
         bail!("{} contains no data rows", path.display());
     }
-    if groups.len() > 1 && (latitude_index.is_none() || longitude_index.is_none()) {
+    let single_site = groups.len() == 1;
+    if !single_site && (latitude_index.is_none() || longitude_index.is_none()) {
         bail!(
             "a table with multiple sites must provide latitude and longitude columns; one fallback coordinate cannot safely describe every site"
         );
@@ -361,22 +495,32 @@ pub fn import_table(
         }
     }
 
-    let staging = destination.join(".colm-tabular");
-    std::fs::create_dir_all(&staging)
+    // Pending repairs from a previous import must keep reading that import's exact inputs.
+    let root = destination.join(".colm-tabular");
+    std::fs::create_dir_all(&root)?;
+    if std::fs::symlink_metadata(&root)?.is_symlink() {
+        bail!(
+            "staging directory cannot be a symbolic link: {}",
+            root.display()
+        );
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let staging = root.join(format!("{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&staging)
         .with_context(|| format!("cannot create {}", staging.display()))?;
-    std::fs::create_dir_all(destination)
-        .with_context(|| format!("cannot create {}", destination.display()))?;
 
     let mut imported = Vec::with_capacity(groups.len());
     for (site, rows) in groups {
         let safe_site = safe_site_name(&site)?;
         let latitude = consistent_number(&rows, latitude_index, "latitude")?
-            .or(plan.latitude)
+            .or(plan.latitude.filter(|_| single_site))
             .with_context(|| {
                 format!("site {site:?} has no latitude column or fallback latitude")
             })?;
         let longitude = consistent_number(&rows, longitude_index, "longitude")?
-            .or(plan.longitude)
+            .or(plan.longitude.filter(|_| single_site))
             .with_context(|| {
                 format!("site {site:?} has no longitude column or fallback longitude")
             })?;
@@ -392,6 +536,12 @@ pub fn import_table(
                 "a land-cover column needs the selected scheme (IGBP/USGS/PFT/PC/Urban)",
             )?;
             scheme.validate(&site, value)?;
+        }
+        let interval = paired_interval(&table, time_index, &rows)?;
+        if let (Some(actual), Some(requested)) = (interval, plan.step_seconds) {
+            if actual != requested {
+                bail!("site {site:?} TIMESTAMP_START/END interval is {actual}s but the requested step is {requested}s");
+            }
         }
         let mut records = Vec::with_capacity(rows.len());
         let mut resolved_row_offsets = Vec::new();
@@ -484,11 +634,13 @@ pub fn import_table(
             bail!("site {site:?} needs at least two timestamps");
         }
         let observed_times = by_time.keys().copied().collect::<Vec<_>>();
-        let step = match plan.step_seconds {
-            Some(value) => validate_step(value)?,
-            None => infer_step(&observed_times)
-                .with_context(|| format!("cannot infer a uniform time step for site {site:?}"))?,
-        };
+        let step =
+            match interval.or(plan.step_seconds) {
+                Some(value) => validate_step(value)?,
+                None => validate_step(infer_step(&observed_times).with_context(|| {
+                    format!("cannot infer a uniform time step for site {site:?}")
+                })?)?,
+            };
         for pair in observed_times.windows(2) {
             let difference = pair[1] - pair[0];
             if difference <= 0 || difference % step != 0 {
@@ -503,9 +655,11 @@ pub fn import_table(
         let inserted_steps = steps - by_time.len();
         let staged_path = staging.join(format!("{safe_site}_Met.nc"));
         let final_path = destination.join(format!("{safe_site}_Met.nc"));
-        let resolved_offset = explicit_common_offset(&resolved_row_offsets)
-            .or(plan.manual_utc_offset)
-            .or_else(|| (!all_explicit).then_some(fallback_offset as f64 / 3600.0));
+        let resolved_offset = if all_explicit {
+            explicit_common_offset(&resolved_row_offsets)
+        } else {
+            Some(fallback_offset as f64 / 3600.0)
+        };
         write_site_file(
             path,
             &table,
@@ -519,6 +673,8 @@ pub fn import_table(
             steps,
             &by_time,
             plan,
+            external_slots,
+            fallback,
             &timezone_source,
             resolved_offset,
             timezone_confidence,
@@ -543,7 +699,7 @@ pub fn import_table(
     Ok(imported)
 }
 
-fn read_table(path: &Path) -> Result<Table> {
+pub fn read_table(path: &Path) -> Result<Table> {
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("cannot read {} as UTF-8 text", path.display()))?;
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
@@ -674,11 +830,25 @@ fn split_line(line: &str, delimiter: Delimiter) -> Result<Vec<String>> {
 
 fn split_header_units(cell: &str) -> TabularColumn {
     let text = cell.trim();
-    for (open, close) in [('[', ']'), ('(', ')')] {
+    for (open, close) in [('[', ']'), ('(', ')'), ('（', '）'), ('【', '】')] {
         if text.ends_with(close) {
             if let Some(index) = text.rfind(open) {
                 let name = text[..index].trim();
-                let units = text[index + 1..text.len() - 1].trim();
+                let units = text[index + open.len_utf8()..text.len() - close.len_utf8()].trim();
+                let units = match units {
+                    "℃" | "°C" | "摄氏度" => "degC",
+                    "％" | "百分比" => "%",
+                    "帕" | "帕斯卡" => "Pa",
+                    "百帕" => "hPa",
+                    "千帕" => "kPa",
+                    "毫米" => "mm",
+                    "毫米/小时" => "mm/h",
+                    "米/秒" => "m/s",
+                    "瓦/平方米" => "W/m2",
+                    "克/千克" => "g/kg",
+                    "千克/千克" => "kg/kg",
+                    other => other,
+                };
                 if !name.is_empty() && !units.is_empty() {
                     return TabularColumn {
                         name: name.to_string(),
@@ -697,7 +867,7 @@ fn split_header_units(cell: &str) -> TabularColumn {
 fn normalize(value: &str) -> String {
     value
         .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric())
+        .filter(|ch| ch.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -715,57 +885,153 @@ fn guess_column(columns: &[String], aliases: &[&str]) -> Option<String> {
 fn inferred_units(name: &str) -> Option<String> {
     let n = normalize(name);
     let unit = match n.as_str() {
-        "taf" | "ta" => "degC",
-        "rhf" | "rh" => "%",
-        "vpdf" | "vpd" => "hPa",
-        "paf" | "pa" => "kPa",
-        "pf" | "p" => "mm",
-        "wsf" | "ws" => "m s-1",
-        "swinf" | "swin" | "lwinf" | "lwin" => "W m-2",
+        "taf" | "tafmds" => "degC",
+        "rhf" | "rhfmds" => "%",
+        "vpdf" | "vpdfmds" => "hPa",
+        "paf" | "pafmds" => "kPa",
+        "pf" | "pfmds" => "mm",
+        "wsf" | "wsfmds" => "m s-1",
+        "swinf" | "swinfmds" | "lwinf" | "lwinfmds" => "W m-2",
         _ => return None,
     };
     Some(unit.to_string())
 }
 
+const EAST_WIND: &[&str] = &[
+    "Wind_E",
+    "U",
+    "U10",
+    "eastward_wind",
+    "wind_east",
+    "东向风",
+    "东西风分量",
+];
+const NORTH_WIND: &[&str] = &[
+    "Wind_N",
+    "V",
+    "V10",
+    "northward_wind",
+    "wind_north",
+    "北向风",
+    "南北风分量",
+];
+const SCALAR_WIND: &[&str] = &[
+    "Wind",
+    "WS_F",
+    "WS_F_MDS",
+    "WS",
+    "wind_speed",
+    "WSPD",
+    "wind_velocity",
+    "风速",
+    "平均风速",
+];
+
 fn slot_aliases(index: usize) -> &'static [&'static str] {
     match index {
-        1 => &["Tair", "TA_F", "TA", "air_temperature", "temperature"],
+        1 => &[
+            "Tair",
+            "TA_F",
+            "TA_F_MDS",
+            "TA",
+            "air_temperature",
+            "temperature",
+            "Temp",
+            "T",
+            "气温",
+            "空气温度",
+            "温度",
+            "2米气温",
+            "近地面气温",
+        ],
         2 => &[
             "Qair",
             "QA_F",
+            "QA_F_MDS",
+            "Q",
             "QA",
             "VPD_F",
+            "VPD_F_MDS",
             "VPD",
             "RH_F",
+            "RH_F_MDS",
             "RH",
             "specific_humidity",
+            "relative_humidity",
+            "vapour_pressure_deficit",
+            "vapor_pressure_deficit",
+            "湿度",
             "humidity",
+            "比湿",
+            "相对湿度",
+            "水汽压亏缺",
+            "饱和水汽压差",
+            "饱和水汽压亏缺",
         ],
         3 => &[
             "Psurf",
             "PSurf",
             "PA_F",
+            "PA_F_MDS",
             "PA",
             "surface_pressure",
+            "surface_air_pressure",
+            "barometric_pressure",
+            "station_pressure",
+            "PRES",
+            "BP",
             "pressure",
+            "气压",
+            "地面气压",
+            "大气压",
+            "本站气压",
+            "大气压力",
         ],
-        4 => &["Precip", "Rainf", "P_F", "P", "precipitation", "rainfall"],
-        5 => &["Wind_E", "U", "U10", "eastward_wind", "wind_east"],
-        6 => &[
-            "Wind_N",
-            "Wind",
-            "WS_F",
-            "WS",
-            "wind_speed",
-            "northward_wind",
+        4 => &[
+            "Precip",
+            "Rainf",
+            "P_F",
+            "P_F_MDS",
+            "Rain",
+            "precipitation",
+            "rainfall",
+            "总降水",
+            "降水量",
+            "降雨量",
+            "降水",
+            "雨量",
+            "降水率",
         ],
-        7 => &["SWdown", "SW_IN_F", "SW_IN", "shortwave", "solar_radiation"],
+        7 => &[
+            "SWdown",
+            "SW_IN_F",
+            "SW_IN_F_MDS",
+            "SW_IN",
+            "shortwave",
+            "solar_radiation",
+            "Rg",
+            "Kdown",
+            "global_radiation",
+            "surface_downwelling_shortwave_flux_in_air",
+            "向下短波辐射",
+            "下行短波辐射",
+            "短波入射辐射",
+            "入射短波辐射",
+            "太阳总辐射",
+        ],
         8 => &[
             "LWdown",
             "LW_IN_F",
+            "LW_IN_F_MDS",
+            "向下长波辐射",
+            "下行长波辐射",
+            "大气长波辐射",
+            "入射长波辐射",
             "LW_IN",
             "longwave",
             "thermal_radiation",
+            "Ldown",
+            "surface_downwelling_longwave_flux_in_air",
         ],
         _ => &[],
     }
@@ -841,10 +1107,11 @@ fn probe_sites(
     groups
         .into_iter()
         .map(|(id, rows)| {
+            let interval = time_index.map(|index| paired_interval(table, index, &rows)).transpose()?.flatten();
             let times = if let Some(index) = time_index {
                 rows.iter()
                     .map(|row| {
-                        let stamp = parse_timestamp(&row.cells[index])?;
+                        let stamp = parse_timestamp(&row.cells[index]).with_context(|| format!("site {id:?} line {} has invalid timestamp {:?}", row.line, row.cells[index]))?;
                         let column_offset = offset_index
                             .map(|offset| parse_offset_cell(row, offset))
                             .transpose()?
@@ -860,7 +1127,7 @@ fn probe_sites(
                             }
                         }
                         let offset = stamp.offset_seconds.or(column_offset);
-                        Ok((stamp.local_seconds, offset, row.cells[index].clone()))
+                        Ok((stamp.local_seconds, offset, row.cells[index].as_str(), row.line))
                     })
                     .collect::<Result<Vec<_>>>()?
             } else {
@@ -872,27 +1139,38 @@ fn probe_sites(
             }
             let mut normalized = times
                 .iter()
-                .map(|(local, offset, raw)| (local - offset.unwrap_or(0), raw.clone()))
+                .map(|&(local, offset, raw, line)| (local - offset.unwrap_or(0), raw, line))
                 .collect::<Vec<_>>();
             normalized.sort_unstable_by_key(|item| item.0);
             let seconds = normalized.iter().map(|item| item.0).collect::<Vec<_>>();
-            let step_seconds = infer_step(&seconds).ok();
-            let inserted_steps = step_seconds
-                .filter(|_| normalized.len() >= 2)
-                .and_then(|step| {
-                    checked_step_count(seconds[0], seconds[seconds.len() - 1], step, seconds.len())
-                        .ok()
-                })
-                .map(|steps| steps.saturating_sub(normalized.len()))
-                .unwrap_or(0);
+            for pair in normalized.windows(2) {
+                if pair[0].0 == pair[1].0 {
+                    bail!("site {id:?} has duplicate timestamp at lines {} and {} after UTC normalization; check the station and time columns", pair[0].2, pair[1].2);
+                }
+            }
+            let (step_seconds, inserted_steps) = if seconds.len() < 2 {
+                (interval, 0)
+            } else {
+                let step = match interval {
+                    Some(step) => step,
+                    None => infer_step(&seconds).with_context(|| format!("cannot infer time step for site {id:?}"))?,
+                };
+                for pair in normalized.windows(2) {
+                    if (pair[1].0 - pair[0].0) % step != 0 {
+                        bail!("site {id:?} timestamps at lines {} and {} are off the inferred {step}s cadence", pair[0].2, pair[1].2);
+                    }
+                }
+                let steps = checked_step_count(seconds[0], seconds[seconds.len()-1], step, seconds.len())?;
+                (Some(step), steps - seconds.len())
+            };
             Ok(TabularSiteProbe {
                 id,
                 rows: rows.len(),
                 latitude: consistent_number(&rows, lat_index, "latitude")?,
                 longitude: consistent_number(&rows, lon_index, "longitude")?,
                 landtype: consistent_integer(&rows, landtype_index, "landtype")?,
-                start: normalized.first().map(|item| item.1.clone()),
-                end: normalized.last().map(|item| item.1.clone()),
+                start: normalized.first().map(|item| item.1.to_owned()),
+                end: normalized.last().map(|item| item.1.to_owned()),
                 step_seconds,
                 inserted_steps,
             })
@@ -900,7 +1178,7 @@ fn probe_sites(
         .collect()
 }
 
-fn validate_plan(table: &Table, plan: &TabularPlan) -> Result<()> {
+fn validate_plan(table: &Table, plan: &TabularPlan, external_slots: &[usize]) -> Result<()> {
     column_index(table, &plan.time_column)?;
     let mut indexes = BTreeSet::new();
     for slot in &plan.slots {
@@ -933,7 +1211,40 @@ fn validate_plan(table: &Table, plan: &TabularPlan) -> Result<()> {
             bail!("slot {} has no source units", slot.index);
         }
     }
-    for required in [1, 2, 3, 4, 6, 7, 8] {
+    let wind = |index| {
+        plan.slots
+            .iter()
+            .find(|s| s.index == index)
+            .map(|s| normalize(&s.column))
+    };
+    let known = |name: &str, aliases: &[&str]| aliases.iter().any(|alias| normalize(alias) == name);
+    if let Some(east) = wind(5) {
+        if known(&east, SCALAR_WIND) || known(&east, NORTH_WIND) {
+            bail!("slot 5 requires an eastward wind component, not scalar speed or northward wind");
+        }
+        if let Some(north) = wind(6) {
+            if north == east || known(&north, SCALAR_WIND) || known(&north, EAST_WIND) {
+                bail!("slot 6 must be a distinct northward component when slot 5 is mapped; do not combine scalar speed with eastward wind");
+            }
+        }
+    } else if let Some(name) = wind(6) {
+        if name != "windn" && (known(&name, NORTH_WIND) || known(&name, EAST_WIND)) {
+            bail!("wind component {name} needs a paired component; use scalar wind speed when slot 5 is empty");
+        }
+    }
+    const REQUIRED: [usize; 7] = [1, 2, 3, 4, 6, 7, 8];
+    for &index in external_slots {
+        if !REQUIRED.contains(&index) {
+            bail!("unsupported external forcing slot {index}");
+        }
+        if !indexes.insert(index) {
+            bail!("external forcing slot {index} is already mapped or requested twice");
+        }
+        if index == 6 && indexes.contains(&5) {
+            bail!("external scalar wind cannot be combined with an eastward wind component");
+        }
+    }
+    for required in REQUIRED {
         if !indexes.contains(&required) {
             bail!("required CoLM forcing slot {required} is not mapped");
         }
@@ -988,14 +1299,28 @@ fn parse_value(row: &Row, index: usize, label: &str) -> Result<f64> {
     if is_missing(raw) {
         return Ok(f64::NAN);
     }
-    raw.parse::<f64>()
-        .with_context(|| format!("line {} {label} value {raw:?} is not numeric", row.line))
+    let value = raw
+        .parse::<f64>()
+        .with_context(|| format!("line {} {label} value {raw:?} is not numeric", row.line))?;
+    if !value.is_finite() {
+        bail!("line {} {label} value {raw:?} is not finite", row.line);
+    }
+    Ok(value)
 }
 
-fn parse_offset_cell(row: &Row, index: usize) -> Result<Option<i64>> {
-    let raw = row.cells[index].trim();
+pub fn parse_offset_cell(row: &Row, index: usize) -> Result<Option<i64>> {
+    let raw = row
+        .cells
+        .get(index)
+        .context("UTC offset column out of range")?
+        .trim();
     if is_missing(raw) {
         return Ok(None);
+    }
+    if raw.starts_with(['+', '-']) && raw.contains(':') {
+        return parse_offset(raw)
+            .map(Some)
+            .with_context(|| format!("line {} invalid UTC offset", row.line));
     }
     let hours = raw
         .parse::<f64>()
@@ -1016,24 +1341,23 @@ fn parse_offset_cell(row: &Row, index: usize) -> Result<Option<i64>> {
     Ok(Some(minutes * 60))
 }
 
-fn is_missing(raw: &str) -> bool {
+pub fn is_missing(raw: &str) -> bool {
     let normalized = raw.trim().to_ascii_lowercase();
     normalized.is_empty()
         || matches!(
             normalized.as_str(),
             "na" | "n/a" | "nan" | "null" | "missing"
         )
-        || normalized == "-9999"
-        || normalized == "-9999.0"
+        || (normalized.starts_with('-') && normalized.parse::<f64>() == Ok(-9999.0))
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ParsedTimestamp {
-    local_seconds: i64,
-    offset_seconds: Option<i64>,
+pub struct ParsedTimestamp {
+    pub local_seconds: i64,
+    pub offset_seconds: Option<i64>,
 }
 
-fn parse_timestamp(raw: &str) -> Result<ParsedTimestamp> {
+pub fn parse_timestamp(raw: &str) -> Result<ParsedTimestamp> {
     let mut text = raw.trim().to_string();
     if text.is_empty() {
         bail!("timestamp is empty");
@@ -1157,6 +1481,46 @@ fn parse_offset(raw: &str) -> Result<i64> {
     Ok(seconds)
 }
 
+// FLUXNET timestamps label the start and end of one averaging interval.
+// Keep the selected label, using the pair only to determine its duration.
+fn paired_interval(table: &Table, selected: usize, rows: &[&Row]) -> Result<Option<i64>> {
+    if !matches!(
+        normalize(&table.columns[selected].name).as_str(),
+        "timestampstart" | "timestampend"
+    ) {
+        return Ok(None);
+    }
+    let find = |name| {
+        table
+            .columns
+            .iter()
+            .position(|c| normalize(&c.name) == name)
+    };
+    let (Some(start), Some(end)) = (find("timestampstart"), find("timestampend")) else {
+        return Ok(None);
+    };
+    let mut interval = None;
+    for row in rows {
+        let parse = |i: usize| {
+            parse_timestamp(&row.cells[i])
+                .with_context(|| format!("line {} invalid {}", row.line, table.columns[i].name))
+        };
+        let a = parse(start)?;
+        let b = parse(end)?;
+        if a.offset_seconds.is_some() != b.offset_seconds.is_some() {
+            bail!("line {} TIMESTAMP_START and TIMESTAMP_END must both include offsets or both omit them", row.line);
+        }
+        let duration = (b.local_seconds - b.offset_seconds.unwrap_or(0))
+            - (a.local_seconds - a.offset_seconds.unwrap_or(0));
+        if duration <= 0 || interval.is_some_and(|prior| prior != duration) {
+            bail!("line {} TIMESTAMP_START/END interval must be positive and constant; got {duration}s", row.line);
+        }
+        interval = Some(duration);
+    }
+    Ok(interval)
+}
+
+// Coarser observations may still be exported as validation data. Only forcing import enforces the model cadence.
 fn infer_step(times: &[i64]) -> Result<i64> {
     if times.len() < 2 {
         bail!("at least two timestamps are required");
@@ -1171,6 +1535,19 @@ fn infer_step(times: &[i64]) -> Result<i64> {
         }
     }
 
+    // Prefer the largest exact interval. A shorter divisor creates spurious
+    // gaps and changes the rate derived from per-record precipitation.
+    let step = differences.iter().copied().fold(0_i64, gcd);
+    if differences == [1] {
+        bail!("a single 1s interval may be timestamp jitter; specify the intended time step");
+    }
+    if step >= 60
+        || (step > 1 && differences.contains(&step))
+        || differences.iter().all(|&d| d == 1)
+    {
+        return Ok(step);
+    }
+
     // Common station cadences, longest first. A one-second typo in an otherwise
     // half-hourly file must not turn a decade into hundreds of millions of rows.
     const CADENCES: &[i64] = &[
@@ -1182,16 +1559,12 @@ fn infer_step(times: &[i64]) -> Result<i64> {
             remainder <= 1 || candidate - remainder <= 1
         })
     }) {
-        return validate_step(step);
+        return Ok(step);
     }
 
-    let step = differences.iter().copied().fold(0_i64, gcd);
-    if step < 60 {
-        bail!(
-            "timestamp differences imply an implausible {step}s cadence; correct timestamp jitter or specify the intended time step"
-        );
-    }
-    validate_step(step)
+    bail!(
+        "timestamp differences imply an implausible {step}s cadence; correct timestamp jitter or specify the intended time step"
+    )
 }
 
 fn validate_step(step: i64) -> Result<i64> {
@@ -1230,12 +1603,15 @@ pub(crate) fn checked_step_count(start: i64, end: i64, step: i64, rows: usize) -
     Ok(steps)
 }
 
-fn safe_site_name(site: &str) -> Result<String> {
+pub fn safe_site_name(site: &str) -> Result<String> {
     let mut output = String::new();
     let mut separator = false;
     for ch in site.trim().chars() {
         if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
             output.push(ch);
+            separator = false;
+        } else if ch.is_alphanumeric() {
+            output.push_str(&format!("u{:x}", ch as u32));
             separator = false;
         } else if !separator && !output.is_empty() {
             output.push('-');
@@ -1245,7 +1621,7 @@ fn safe_site_name(site: &str) -> Result<String> {
     while output.ends_with('-') {
         output.pop();
     }
-    if output.is_empty() {
+    if output.is_empty() || output == "." || output == ".." {
         bail!("site name {site:?} has no filename-safe characters");
     }
     Ok(output)
@@ -1265,6 +1641,8 @@ fn write_site_file(
     steps: usize,
     rows: &BTreeMap<i64, &Row>,
     plan: &TabularPlan,
+    external_slots: &[usize],
+    fallback: Option<(usize, &str, &str)>,
     timezone_source: &str,
     timezone_offset_hours: Option<f64>,
     timezone_confidence: &str,
@@ -1290,6 +1668,15 @@ fn write_site_file(
         file.add_attribute("source_path", source.display().to_string().as_str())?;
         file.add_attribute("site_id", site)?;
         file.add_attribute("time_shown_in", "UTC")?;
+        match normalize(&plan.time_column).as_str() {
+            "timestampstart" => {
+                file.add_attribute("tabular_interval_label", "start")?;
+            }
+            "timestampend" => {
+                file.add_attribute("tabular_interval_label", "end")?;
+            }
+            _ => (),
+        }
         file.add_attribute("tabular_timezone_source", timezone_source)?;
         file.add_attribute("tabular_timezone_confidence", timezone_confidence)?;
         file.add_attribute("tabular_timezone_conflict", i32::from(timezone_conflict))?;
@@ -1297,6 +1684,10 @@ fn write_site_file(
             file.add_attribute("tabular_source_utc_offset_hours", offset)?;
         }
         file.add_dimension("time", steps)?;
+        // The Fortran POINT reader addresses a single grid cell at each time.
+        file.add_dimension("y", 1)?;
+        file.add_dimension("x", 1)?;
+        let field_dims = &["time", "y", "x"];
         let mut time = file.add_variable::<f64>("time", &["time"])?;
         time.put_attribute("units", "seconds since 1970-01-01 00:00:00")?;
         time.put_attribute("calendar", "gregorian")?;
@@ -1349,6 +1740,33 @@ fn write_site_file(
             )?;
         }
 
+        if let Some((index, units, aux)) = fallback {
+            let mut quality = None;
+            let name = &table.columns[index].name;
+            let mut raw = read_series(table, rows, start, step, steps, index, &mut quality)?;
+            // Paired gap flags otherwise take precedence. Auxiliary observations need both flags clear.
+            if matches!(name.as_str(), "VPD_F" | "VPD_F_MDS")
+                && matches!(step, 1800 | 3600)
+                && column_index(table, &format!("{name}_gapfill_qc")).is_ok()
+            {
+                if let Ok(qc) = column_index(table, &format!("{name}_QC")) {
+                    for (&stamp, row) in rows {
+                        if parse_value(row, qc, &table.columns[qc].name)? != 0. {
+                            raw[((stamp - start) / step) as usize] = f64::NAN;
+                        }
+                    }
+                }
+            }
+            crate::convert::write_humidity_fallback(&mut file, aux, name, units, raw, quality)?;
+        }
+        for &index in external_slots {
+            let mut variable =
+                file.add_variable::<f64>(SLOTS[index - 1].candidates[0], field_dims)?;
+            variable.set_fill_value(f64::NAN)?;
+            variable.put_attribute("units", canonical_units(index))?;
+            variable.put_attribute("source", "external forcing requested")?;
+            variable.put_values(&vec![f64::NAN; steps], ..)?;
+        }
         for slot in &plan.slots {
             let definition = SLOTS
                 .iter()
@@ -1361,34 +1779,36 @@ fn write_site_file(
                 .iter()
                 .map(|name| column_index(table, name))
                 .collect::<Result<Vec<_>>>()?;
-            let mut raw = Vec::with_capacity(steps);
-            for index in 0..steps {
-                let timestamp = start + index as i64 * step;
-                let Some(row) = rows.get(&timestamp) else {
-                    raw.push(f64::NAN);
-                    continue;
-                };
-                raw.push(parse_value(row, primary_index, &slot.column)?);
-            }
+            let mut quality = None;
+            let raw = read_series(table, rows, start, step, steps, primary_index, &mut quality)?;
             let units = canonical_units(slot.index);
-            let mut converted = if slot.index == 2 {
-                let temperature = tabular_support_values(table, rows, start, step, steps, plan, 1)?;
-                let pressure = tabular_support_values(table, rows, start, step, steps, plan, 3)?;
-                match crate::units::humidity_to_specific(
-                    &slot.column,
+            let humidity = match (
+                slot.index,
+                crate::units::humidity_input_kind(&slot.column, &slot.source_units),
+            ) {
+                (2, (true, _)) => Some("RH"),
+                (2, (false, true)) => Some("VPD"),
+                _ => None,
+            };
+            let mut converted = if let Some(name) = humidity {
+                // Keep observed humidity so repaired T/P can recover Qair at the affected times.
+                let mut auxiliary = file.add_variable::<f64>(name, field_dims)?;
+                auxiliary.set_fill_value(f64::NAN)?;
+                auxiliary.put_attribute("units", slot.source_units.as_str())?;
+                auxiliary.put_attribute("source", slot.column.as_str())?;
+                auxiliary.put_values(&raw, ..)?;
+                let temperature =
+                    tabular_support_values(table, rows, start, step, steps, plan, 1, &mut quality)?;
+                let pressure =
+                    tabular_support_values(table, rows, start, step, steps, plan, 3, &mut quality)?;
+                crate::units::humidity_to_specific(
+                    name,
                     &slot.source_units,
                     &raw,
                     &temperature,
                     &pressure,
-                )? {
-                    Some(values) => values,
-                    None => crate::units::convert_units_with_step(
-                        &slot.source_units,
-                        units,
-                        &raw,
-                        Some(step as f64),
-                    )?,
-                }
+                )?
+                .context("unrecognized humidity source")?
             } else {
                 crate::units::convert_units_with_step(
                     &slot.source_units,
@@ -1407,14 +1827,8 @@ fn write_site_file(
                             slot.column
                         )
                     })?;
-                let raw_extra = (0..steps)
-                    .map(|index| {
-                        let timestamp = start + index as i64 * step;
-                        rows.get(&timestamp).map_or(Ok(f64::NAN), |row| {
-                            parse_value(row, *extra_index, extra_name)
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let raw_extra =
+                    read_series(table, rows, start, step, steps, *extra_index, &mut quality)?;
                 let extra = crate::units::convert_units_with_step(
                     source_units,
                     units,
@@ -1434,9 +1848,16 @@ fn write_site_file(
                 .into_iter()
                 .map(|value| if value.is_finite() { value } else { fill })
                 .collect::<Vec<_>>();
-            let mut variable = file.add_variable::<f64>(canonical, &["time"])?;
+            let mut variable = file.add_variable::<f64>(canonical, field_dims)?;
             variable.set_fill_value(fill)?;
             variable.put_attribute("units", units)?;
+            if let Some(name) = humidity {
+                variable.put_attribute("tabular_humidity_source", name)?;
+            } else if slot.index == 2 {
+                if let Some((_, _, aux)) = fallback {
+                    variable.put_attribute("gapfill_humidity_fallback", aux)?;
+                }
+            }
             let source_note = if slot.also_add.is_empty() {
                 format!("tabular column {:?} ({})", slot.column, slot.source_units)
             } else {
@@ -1446,7 +1867,25 @@ fn write_site_file(
                 )
             };
             variable.put_attribute("source", source_note.as_str())?;
+            if let Some(header) = table.columns[primary_index].units.as_deref() {
+                if header != slot.source_units {
+                    variable.put_attribute("tabular_original_units", header)?;
+                    variable.put_attribute("tabular_selected_units", slot.source_units.as_str())?;
+                }
+            }
             variable.put_values(&values, ..)?;
+            if let Some(mut codes) = quality {
+                for (code, value) in codes.iter_mut().zip(&values) {
+                    if *value == fill {
+                        *code = i16::from(crate::gapfill::QC_UNRESOLVED);
+                    }
+                }
+                let mut flags =
+                    file.add_variable::<i16>(&format!("{canonical}_gapfill_qc"), field_dims)?;
+                flags.put_attribute("flag_values", vec![0i16, 1, 2, 3, 4, 5, 6, 9])?;
+                flags.put_attribute("flag_meanings", crate::gapfill::QC_MEANINGS)?;
+                flags.put_values(&codes, ..)?;
+            }
         }
         file.close()
             .with_context(|| format!("cannot close {}", tmp.display()))?;
@@ -1460,6 +1899,87 @@ fn write_site_file(
     Ok(())
 }
 
+// Only the HH flags in FLUXNET2015 FULLSET have this meaning. Daily products
+// use fractions, and generic *_QC fields can be instrument quality flags.
+// https://fluxnet.org/data/fluxnet2015-dataset/fullset-data-product/
+pub(crate) fn fullset_upstream_codes(name: &str) -> &'static [u8] {
+    // FULLSET uses different allowed codes for MDS, merged and ERA-only fields.
+    match name {
+        "TA_F_MDS" | "SW_IN_F_MDS" | "LW_IN_F_MDS" | "VPD_F_MDS" => &[1, 2, 3],
+        "TA_F" | "SW_IN_F" | "LW_IN_F" | "VPD_F" => &[1, 2],
+        "PA_F" | "P_F" | "WS_F" => &[2],
+        _ => &[],
+    }
+}
+
+pub(crate) fn source_quality_code(paired: bool, upstream: &[u8], flag: f64) -> Option<u8> {
+    match (paired, flag) {
+        (_, 0.0) => Some(0),
+        (false, value) if upstream.iter().any(|&code| value == f64::from(code)) => {
+            Some(crate::gapfill::QC_UPSTREAM)
+        }
+        (true, 1.0 | 2.0 | 3.0 | 4.0 | 5.0 | 6.0 | 9.0) => Some(flag as u8),
+        _ => None,
+    }
+}
+
+fn read_series(
+    table: &Table,
+    rows: &BTreeMap<i64, &Row>,
+    start: i64,
+    step: i64,
+    steps: usize,
+    column: usize,
+    quality: &mut Option<Vec<i16>>,
+) -> Result<Vec<f64>> {
+    use crate::gapfill::{QC_UNRESOLVED, QC_UPSTREAM};
+    let name = &table.columns[column].name;
+    let paired = column_index(table, &format!("{name}_gapfill_qc")).ok();
+    let upstream = fullset_upstream_codes(name);
+    let qc = paired.or_else(|| {
+        if matches!(step, 1800 | 3600) && !upstream.is_empty() {
+            column_index(table, &format!("{name}_QC")).ok()
+        } else {
+            None
+        }
+    });
+    let mut values = vec![f64::NAN; steps];
+    if qc.is_some() && quality.is_none() {
+        *quality = Some(vec![0; steps]);
+    }
+    for (position, value) in values.iter_mut().enumerate() {
+        let timestamp = start + position as i64 * step;
+        let Some(row) = rows.get(&timestamp) else {
+            continue;
+        };
+        *value = parse_value(row, column, name)?;
+        let Some(index) = qc else { continue };
+        let label = &table.columns[index].name;
+        let flag = parse_value(row, index, label)?;
+        if flag.is_nan() && value.is_nan() {
+            continue;
+        }
+        let Some(code) = source_quality_code(paired.is_some(), upstream, flag) else {
+            bail!(
+                "line {} {label} invalid gap-fill flag {:?}",
+                row.line,
+                row.cells[index]
+            );
+        };
+        if code == QC_UNRESOLVED {
+            *value = f64::NAN;
+        }
+        if let Some(codes) = quality {
+            // Upstream fills take precedence in sums, as in gap repair.
+            if codes[position] == 0 || code == QC_UPSTREAM {
+                codes[position] = i16::from(code);
+            }
+        }
+    }
+    Ok(values)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn tabular_support_values(
     table: &Table,
     rows: &BTreeMap<i64, &Row>,
@@ -1468,20 +1988,23 @@ fn tabular_support_values(
     steps: usize,
     plan: &TabularPlan,
     index: usize,
+    quality: &mut Option<Vec<i16>>,
 ) -> Result<Vec<f64>> {
-    let slot = plan
-        .slots
-        .iter()
-        .find(|slot| slot.index == index)
-        .with_context(|| format!("humidity derivation also needs forcing slot {index}"))?;
+    let Some(slot) = plan.slots.iter().find(|slot| slot.index == index) else {
+        // validate_plan has already checked that this is an explicit external input.
+        return Ok(vec![f64::NAN; steps]);
+    };
     let column = column_index(table, &slot.column)?;
-    let raw = (0..steps)
-        .map(|position| {
-            let timestamp = start + position as i64 * step;
-            rows.get(&timestamp)
-                .map_or(Ok(f64::NAN), |row| parse_value(row, column, &slot.column))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut support = None;
+    let raw = read_series(table, rows, start, step, steps, column, &mut support)?;
+    if let Some(flags) = support {
+        let codes = quality.get_or_insert_with(|| vec![0; steps]);
+        for (code, flag) in codes.iter_mut().zip(flags) {
+            if *code == 0 && flag != 0 {
+                *code = i16::from(crate::gapfill::QC_DERIVED);
+            }
+        }
+    }
     crate::units::convert_units_with_step(
         &slot.source_units,
         canonical_units(index),

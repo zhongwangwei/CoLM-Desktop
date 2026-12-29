@@ -4,9 +4,7 @@
 //! 错误的数跑完，而界面上什么都看不出来 —— 那正是这个项目反复要避免的
 //! 「跑得完却给出错误结果」。
 //!
-//! 换算表按 `(from, to)` 精确匹配，不做别名归一化 —— `degC` 与 `celsius`
-//! 是两条独立的表项。名字的模糊匹配放在调用方（界面上让人确认），
-//! 这里只做确定的算术。
+//! 换算表按 `(from, to)` 精确匹配。温度与气压别名只在相应量纲内归一化。
 
 use anyhow::{bail, Context, Result};
 
@@ -14,12 +12,12 @@ use anyhow::{bail, Context, Result};
 const TABLE: &[(&str, &str, f64, f64)] = &[
     // 温度
     ("degC", "K", 1.0, 273.15),
-    ("celsius", "K", 1.0, 273.15),
-    ("C", "K", 1.0, 273.15),
-    ("degree_Celsius", "K", 1.0, 273.15),
     // 气压
     ("hPa", "Pa", 100.0, 0.0),
-    ("mb", "Pa", 100.0, 0.0),
+    ("bar", "Pa", 100000., 0.0),
+    ("atm", "Pa", 101325., 0.0),
+    // Conventional mmHg, NIST SP 811 Appendix B.8.
+    ("mmHg", "Pa", 133.3224, 0.0),
     ("kPa", "Pa", 1000.0, 0.0),
     // 降水：**CoLM 用 `kg/m2/s`**。实测 PLUMBER2 的 90 个站与
     // Urban-PLUMBER 的 21 个站全是它，黄金回归那条直读路径上 CoLM
@@ -42,6 +40,10 @@ const TABLE: &[(&str, &str, f64, f64)] = &[
     ("mm/day", "mm/s", 1.0 / 86400.0, 0.0),
     // 比湿：无量纲与 g/kg
     ("g/kg", "kg/kg", 0.001, 0.0),
+    ("g kg-1", "kg/kg", 0.001, 0.0),
+    ("g kg^-1", "kg/kg", 0.001, 0.0),
+    ("g kg**-1", "kg/kg", 0.001, 0.0),
+    ("kg kg**-1", "kg/kg", 1.0, 0.0),
     ("1", "kg/kg", 1.0, 0.0),
     ("kg kg-1", "kg/kg", 1.0, 0.0),
     ("kg kg^-1", "kg/kg", 1.0, 0.0),
@@ -107,6 +109,29 @@ const TABLE: &[(&str, &str, f64, f64)] = &[
     ("nmol CH₄ m^-2 s^-1", "nmol CH4/m2/s", 1.0, 0.0),
 ];
 
+pub(crate) fn pressure_unit(unit: &str) -> Option<&'static str> {
+    match unit.trim() {
+        "Pa" | "pa" | "PA" | "帕" | "帕斯卡" => Some("Pa"),
+        "hPa" | "hpa" | "HPA" | "HPa" | "mb" | "mbar" | "millibar" | "百帕" | "毫巴" => {
+            Some("hPa")
+        }
+        "kPa" | "kpa" | "KPA" | "KPa" | "千帕" => Some("kPa"),
+        "bar" | "巴" => Some("bar"),
+        "atm" | "标准大气压" => Some("atm"),
+        "mmHg" | "mmhg" | "mm Hg" | "毫米汞柱" => Some("mmHg"),
+        _ => None,
+    }
+}
+
+fn temperature_unit(unit: &str) -> &str {
+    match unit.trim() {
+        "k" | "K" | "kelvin" | "Kelvin" | "KELVIN" | "开尔文" => "K",
+        "C" | "c" | "°C" | "°c" | "℃" | "degC" | "degc" | "celsius" | "Celsius"
+        | "degree_Celsius" | "摄氏度" => "degC",
+        _ => unit,
+    }
+}
+
 /// 把 `values` 从 `from` 换算成 `to`。
 ///
 /// `from == to` 时**原样返回**，不做 `* 1.0 + 0.0` —— 那会让
@@ -124,6 +149,11 @@ pub fn convert_units_with_step(
     values: &[f64],
     step_seconds: Option<f64>,
 ) -> Result<Vec<f64>> {
+    let from = match to {
+        "K" => temperature_unit(from),
+        "Pa" => pressure_unit(from).unwrap_or(from),
+        _ => from,
+    };
     if from == to {
         return Ok(values.to_vec());
     }
@@ -153,6 +183,32 @@ pub fn convert_units_with_step(
     }
 }
 
+/// Auxiliary humidity can fill gaps in direct Qair, never replace it or be added to it.
+pub(crate) fn humidity_fallback_name(
+    primary_name: &str,
+    primary_units: &str,
+    name: &str,
+    units: &str,
+) -> Result<&'static str> {
+    if name.trim().is_empty()
+        || name == primary_name
+        || humidity_input_kind(primary_name, primary_units) != (false, false)
+    {
+        bail!(
+            "humidity fallback requires direct specific humidity and a separate RH or VPD column"
+        );
+    }
+    convert_units(primary_units, "kg/kg", &[])
+        .context("humidity fallback needs specific humidity as the primary variable")?;
+    let aux = match humidity_input_kind(name, units) {
+        (true, _) => "aux_RH",
+        (_, true) => "aux_VPD",
+        _ => bail!("humidity fallback {name:?} must contain RH or VPD"),
+    };
+    humidity_to_specific(name, units, &[], &[], &[])?;
+    Ok(aux)
+}
+
 /// Convert relative humidity or vapour-pressure deficit to CoLM specific
 /// humidity. Temperature and pressure must already be in K and Pa.
 pub fn humidity_to_specific(
@@ -165,13 +221,15 @@ pub fn humidity_to_specific(
     if values.len() != temperature.len() || values.len() != pressure.len() {
         bail!("humidity, temperature, and pressure series must have the same length");
     }
-    let (relative, deficit) = humidity_source_kind(source_name);
+    let (relative, deficit) = humidity_input_kind(source_name, source_units);
     if !relative && !deficit {
         return Ok(None);
     }
     let humidity = if relative {
         match source_units.trim() {
-            "%" | "percent" | "percentage" => values.iter().map(|value| value / 100.0).collect(),
+            "%" | "％" | "百分比" | "percent" | "percentage" => {
+                values.iter().map(|value| value / 100.0).collect()
+            }
             "1" | "fraction" => values.to_vec(),
             other => bail!("relative humidity unit {other:?} is not % or a 0..1 fraction"),
         }
@@ -221,7 +279,7 @@ pub fn humidity_from_specific(
     if values.len() != temperature.len() || values.len() != pressure.len() {
         bail!("humidity, temperature, and pressure series must have the same length");
     }
-    let (relative, deficit) = humidity_source_kind(source_name);
+    let (relative, deficit) = humidity_input_kind(source_name, source_units);
     if !relative && !deficit {
         return Ok(None);
     }
@@ -244,7 +302,7 @@ pub fn humidity_from_specific(
         .collect::<Vec<_>>();
     if relative {
         match source_units.trim() {
-            "%" | "percent" | "percentage" => Ok(Some(
+            "%" | "％" | "百分比" | "percent" | "percentage" => Ok(Some(
                 pascals.into_iter().map(|value| value * 100.0).collect(),
             )),
             "1" | "fraction" => Ok(Some(pascals)),
@@ -255,7 +313,19 @@ pub fn humidity_from_specific(
     }
 }
 
-fn humidity_source_kind(source_name: &str) -> (bool, bool) {
+pub fn humidity_source_kind(source_name: &str) -> (bool, bool) {
+    humidity_input_kind(source_name, "")
+}
+
+/// Return (relative humidity, vapour-pressure deficit) for a column already
+/// mapped to humidity. Explicit names take precedence over unit suggestions.
+pub fn humidity_input_kind(source_name: &str, source_units: &str) -> (bool, bool) {
+    if source_name.contains("相对湿度") {
+        return (true, false);
+    }
+    if source_name.contains("水汽压亏缺") || source_name.contains("饱和水汽压差") {
+        return (false, true);
+    }
     let name = source_name
         .chars()
         .map(|ch| {
@@ -267,14 +337,50 @@ fn humidity_source_kind(source_name: &str) -> (bool, bool) {
         })
         .collect::<String>();
     let compact = name.replace('_', "");
+    if source_name.contains("比湿")
+        || compact.contains("specifichumidity")
+        || compact.starts_with("qair")
+        || matches!(compact.as_str(), "q" | "qa" | "qaf" | "qafmds")
+        || compact
+            .strip_prefix('q')
+            .and_then(|s| s.strip_suffix('m'))
+            .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return (false, false);
+    }
     let relative = compact.contains("relativehumidity")
-        || name == "rh"
+        || compact
+            .strip_prefix("rh")
+            .and_then(|s| s.strip_suffix('m'))
+            .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_digit()))
+        || matches!(compact.as_str(), "rh" | "rhf" | "rhfmds")
         || name.starts_with("rh_")
         || name.ends_with("_rh");
     let deficit = name.contains("vpd")
         || compact.contains("vaporpressuredeficit")
         || compact.contains("vapourpressuredeficit");
-    (relative, deficit)
+    if relative || deficit {
+        return (relative, deficit);
+    }
+    match source_units.trim() {
+        "%" | "％" | "百分比" | "percent" | "percentage" | "fraction" => (true, false),
+        unit if pressure_unit(unit).is_some() => (false, true),
+        _ => (false, false),
+    }
+}
+
+// A dimensionless NetCDF variable can be explicitly designated as 0–1 RH.
+// Never accept a change of scale or reinterpret a named specific humidity.
+pub(crate) fn source_units_match(index: usize, name: &str, actual: &str, selected: &str) -> bool {
+    actual == selected
+        || (index == 1 && temperature_unit(actual) == temperature_unit(selected))
+        || (matches!(index, 2 | 3)
+            && pressure_unit(actual).is_some()
+            && pressure_unit(actual) == pressure_unit(selected))
+        || (index == 2
+            && actual == "1"
+            && selected == "fraction"
+            && humidity_input_kind(name, selected) == (true, false))
 }
 
 /// 把规范槽位单位换回源文件单位。缺测修复发生在格式标准化之前，ERA5-Land
@@ -289,6 +395,11 @@ pub fn from_canonical_with_step(
     values: &[f64],
     step_seconds: Option<f64>,
 ) -> Result<Vec<f64>> {
+    let target = match canonical {
+        "K" => temperature_unit(target),
+        "Pa" => pressure_unit(target).unwrap_or(target),
+        _ => target,
+    };
     if canonical == target {
         return Ok(values.to_vec());
     }

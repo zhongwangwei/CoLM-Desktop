@@ -150,7 +150,52 @@ pub struct Plan {
     pub heights: Option<Heights>,
 }
 
+#[derive(PartialEq)]
+enum Conversion {
+    Publish,
+    Repair,
+    StationImport,
+}
+
 pub fn convert(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
+    write_conversion(src, dst, plan, Conversion::Publish, None)
+}
+
+/// Private working copy for gap diagnosis. Never publish it without running repair.
+pub fn stage_for_repair(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
+    stage_for_repair_with_fallback(src, dst, plan, None)
+}
+
+/// Preserve an explicit auxiliary observation for gaps in direct Qair only.
+pub fn stage_for_repair_with_fallback(
+    src: &Path,
+    dst: &Path,
+    plan: &Plan,
+    fallback: Option<(&str, &str)>,
+) -> Result<()> {
+    write_conversion(src, dst, plan, Conversion::Repair, fallback)
+}
+
+/// The importer's explicit choice takes precedence over a previously saved fallback.
+pub fn stage_for_station_import(
+    src: &Path,
+    dst: &Path,
+    plan: &Plan,
+    fallback: Option<(&str, &str)>,
+) -> Result<()> {
+    write_conversion(src, dst, plan, Conversion::StationImport, fallback)
+}
+
+fn write_conversion(
+    src: &Path,
+    dst: &Path,
+    plan: &Plan,
+    mode: Conversion,
+    fallback: Option<(&str, &str)>,
+) -> Result<()> {
+    if mode != Conversion::Publish && dst.exists() {
+        bail!("forcing stage already exists: {}", dst.display());
+    }
     if crate::same_existing_file(src, dst) {
         bail!("forcing conversion destination must differ from its source");
     }
@@ -162,7 +207,7 @@ pub fn convert(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
         .context("forcing conversion destination has no filename")?;
     let temporary = dst.with_file_name(format!(".{file_name}.convert-{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&temporary);
-    if let Err(error) = convert_into(src, &temporary, plan) {
+    if let Err(error) = convert_into(src, &temporary, plan, mode, fallback) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
@@ -176,12 +221,52 @@ pub fn convert(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
 ///
 /// 每个转换过的变量带一条 `source` 属性，说出它从哪个变量、哪个单位来。
 /// **换算过的必须标出来**，否则读文件的人会以为那就是源数据里的值。
-fn convert_into(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
+fn convert_into(
+    src: &Path,
+    dst: &Path,
+    plan: &Plan,
+    mode: Conversion,
+    fallback: Option<(&str, &str)>,
+) -> Result<()> {
     use crate::slots::SLOTS;
     use crate::units::convert_units_with_step;
 
+    const TRACE_SUFFIXES: [&str; 3] =
+        ["_gapfill_method", "_gapfill_samples", "_gapfill_confidence"];
+    let staging = mode != Conversion::Publish;
     let fin = netcdf::open(src).with_context(|| format!("cannot open {}", src.display()))?;
-    let step_seconds = record_step_seconds(&fin);
+    let time = fin
+        .variable("time")
+        .context("station forcing needs a time(time) coordinate")?;
+    validate_point_series(&time)?;
+    let vector_wind = plan.slots.iter().any(|slot| slot.index == 5);
+    for slot in &plan.slots {
+        if slot.index == 6 {
+            if !vector_wind && fin.variable("Wind_E").is_some() {
+                bail!("scalar wind would be paired with an unselected Wind_E; map both wind components or remove Wind_E");
+            }
+            if vector_wind
+                && matches!(
+                    slot.source_name.to_ascii_lowercase().as_str(),
+                    "wind" | "ws" | "ws_f" | "ws_f_mds" | "wind_speed"
+                )
+            {
+                bail!(
+                    "{} is scalar wind speed; do not pair it with an eastward component",
+                    slot.source_name
+                );
+            }
+        }
+        for name in std::iter::once(&slot.source_name).chain(&slot.also_add) {
+            let variable = fin
+                .variable(name)
+                .with_context(|| format!("{} has no variable {name}", src.display()))?;
+            validate_point_series(&variable)?;
+            if let Some(qc) = fin.variable(&format!("{name}_gapfill_qc")) {
+                validate_point_series(&qc)?;
+            }
+        }
+    }
     ensure_parent(dst)?;
     let mut fout =
         netcdf::create(dst).with_context(|| format!("cannot create {}", dst.display()))?;
@@ -192,20 +277,66 @@ fn convert_into(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
             .with_context(|| format!("cannot add dimension {}", d.name()))?;
     }
 
-    // 时间轴原样搬过去 —— 重采样不在这一阶段（见 design-prep.md §6）。
-    if let Some(t) = fin.variable("time") {
-        let dims: Vec<String> = t.dimensions().iter().map(|d| d.name()).collect();
-        let dim_refs: Vec<&str> = dims.iter().map(|s| s.as_str()).collect();
-        let vals: Vec<f64> = t
+    if staging {
+        for axis in ["y", "x"] {
+            match fout.dimension(axis) {
+                None => {
+                    fout.add_dimension(axis, 1)?;
+                }
+                Some(d) if d.len() != 1 => {
+                    bail!("expected a single station, found {axis}={}", d.len())
+                }
+                _ => (),
+            }
+        }
+    }
+    // Staging changes the unit, never the sampling times or the time zone.
+    let step_seconds = {
+        let mut vals: Vec<f64> = time
             .get_values(netcdf::Extents::All)
             .with_context(|| "cannot read time".to_string())?;
+        crate::gapfill::normalize_declared_missing(&fin, "time", &mut vals);
+        if vals.iter().any(|value| !value.is_finite())
+            || vals.windows(2).any(|pair| pair[1] <= pair[0])
+        {
+            bail!("time must be finite and strictly increasing");
+        }
         let mut out = fout
-            .add_variable::<f64>("time", &dim_refs)
+            .add_variable::<f64>("time", &["time"])
             .with_context(|| "cannot add variable time".to_string())?;
-        copy_attributes(&t, &mut out)?;
+        if staging {
+            crate::gapfill::validate_cf_calendar(&time)?;
+            let units = string_attribute(&time, "units")?.context("time has no units")?;
+            crate::met::unix_seconds(&units, &mut vals)?;
+            out.put_attribute("units", "seconds since 1970-01-01 00:00:00")?;
+            out.put_attribute("calendar", "gregorian")?;
+            if let Some(zone) =
+                string_attribute(&time, "timezone")?.or(string_attribute(&time, "time_zone")?)
+            {
+                out.put_attribute("timezone", zone)?;
+            } else if units.trim_end().ends_with('Z') {
+                out.put_attribute("timezone", "UTC")?;
+            }
+        } else {
+            copy_attributes(&time, &mut out)?;
+        }
         out.put_values(&vals, netcdf::Extents::All)?;
-    }
+        record_step_seconds(&out, &vals)
+    };
 
+    let fallback = fallback
+        .map(|(name, units)| {
+            stage_humidity_fallback(
+                &fin,
+                &mut fout,
+                plan,
+                name,
+                units,
+                step_seconds,
+                mode == Conversion::StationImport,
+            )
+        })
+        .transpose()?;
     for sp in &plan.slots {
         let slot = SLOTS
             .iter()
@@ -220,8 +351,17 @@ fn convert_into(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
             .get_values(netcdf::Extents::All)
             .with_context(|| format!("cannot read {}", sp.source_name))?;
         crate::gapfill::normalize_declared_missing(&fin, &sp.source_name, &mut raw);
+        let mut quality = None;
+        if staging {
+            merge_quality(&fin, &sp.source_name, &mut raw, &mut quality, step_seconds)?;
+        }
         if let Some(actual) = string_attribute(&v, "units")? {
-            if actual != sp.source_units {
+            if !crate::units::source_units_match(
+                sp.index,
+                &sp.source_name,
+                &actual,
+                &sp.source_units,
+            ) {
                 bail!(
                     "{} says {} uses unit {:?}, but the conversion plan says {:?}; re-probe the file",
                     src.display(),
@@ -233,9 +373,37 @@ fn convert_into(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
         }
 
         let want_units = canonical_units(slot.index);
-        let mut vals = if slot.index == 2 {
-            let temperature = plan_slot_values(&fin, src, plan, 1, step_seconds)?;
-            let pressure = plan_slot_values(&fin, src, plan, 3, step_seconds)?;
+        let mut humidity = None;
+        let (relative, deficit) =
+            crate::units::humidity_input_kind(&sp.source_name, &sp.source_units);
+        let mut vals = if slot.index == 2 && (relative || deficit) {
+            if staging {
+                let name = if relative { "RH" } else { "VPD" };
+                if sp.source_name != name && fin.variable(name).is_some() {
+                    bail!("cannot preserve {} as {name}: the source already has a different {name} series", sp.source_name);
+                }
+                let mut aux = fout.add_variable::<f64>(name, &["time", "y", "x"])?;
+                aux.put_attribute("units", sp.source_units.as_str())?;
+                aux.set_fill_value(f64::NAN)?;
+                aux.put_values(&raw, ..)?;
+                humidity = Some(name.to_owned());
+            }
+            let temperature = plan_slot_values(
+                &fin,
+                src,
+                plan,
+                1,
+                step_seconds,
+                staging.then_some(&mut quality),
+            )?;
+            let pressure = plan_slot_values(
+                &fin,
+                src,
+                plan,
+                3,
+                step_seconds,
+                staging.then_some(&mut quality),
+            )?;
             match crate::units::humidity_to_specific(
                 &sp.source_name,
                 &sp.source_units,
@@ -261,6 +429,9 @@ fn convert_into(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
             })?;
             let mut raw_add: Vec<f64> = e.get_values(netcdf::Extents::All)?;
             crate::gapfill::normalize_declared_missing(&fin, extra, &mut raw_add);
+            if staging {
+                merge_quality(&fin, extra, &mut raw_add, &mut quality, step_seconds)?;
+            }
             if raw_add.len() != vals.len() {
                 anyhow::bail!(
                     "{} has {} steps but {} has {} — cannot add them",
@@ -281,8 +452,14 @@ fn convert_into(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
                 *a += *b;
             }
         }
+        if !staging && slot.index == 6 && !vector_wind && vals.iter().any(|value| *value < 0.0) {
+            bail!(
+                "{} has negative scalar wind speeds; map both wind components or repair the data",
+                sp.source_name
+            );
+        }
         let invalid = vals.iter().filter(|value| !value.is_finite()).count();
-        if invalid > 0 {
+        if !staging && invalid > 0 {
             bail!(
                 "slot {} ({}) produces {invalid} non-finite value(s); run gap diagnosis and repair before converting",
                 sp.index,
@@ -292,9 +469,29 @@ fn convert_into(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
 
         let dims: Vec<String> = v.dimensions().iter().map(|d| d.name()).collect();
         let dim_refs: Vec<&str> = dims.iter().map(|s| s.as_str()).collect();
+        let dims = if staging {
+            &["time", "y", "x"][..]
+        } else {
+            dim_refs.as_slice()
+        };
         let mut out = fout
-            .add_variable::<f64>(canonical, &dim_refs)
+            .add_variable::<f64>(canonical, dims)
             .with_context(|| format!("cannot add variable {canonical}"))?;
+        if staging {
+            out.set_fill_value(f64::NAN)?;
+            if slot.index == 2 {
+                if let Some(name) = humidity.or(string_attribute(&v, "tabular_humidity_source")?) {
+                    out.put_attribute("tabular_humidity_source", name)?;
+                }
+                if let Some(name) = fallback {
+                    out.put_attribute("gapfill_humidity_fallback", name)?;
+                } else if mode == Conversion::Repair {
+                    if let Some(name) = string_attribute(&v, "gapfill_humidity_fallback")? {
+                        out.put_attribute("gapfill_humidity_fallback", name)?;
+                    }
+                }
+            }
+        }
         out.put_attribute("units", want_units)?;
         let note = if sp.also_add.is_empty() {
             format!(
@@ -309,7 +506,55 @@ fn convert_into(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
             )
         };
         out.put_attribute("source", note.as_str())?;
+        if staging && sp.also_add.is_empty() {
+            for attr in v
+                .attributes()
+                .filter(|a| a.name().starts_with("gapfill_correction_"))
+            {
+                out.put_attribute(attr.name(), attr.value()?)?;
+            }
+        }
         out.put_values(&vals, netcdf::Extents::All)?;
+
+        // QC belongs to the selected series, even when another alias already uses the target name.
+        let target_qc = format!("{canonical}_gapfill_qc");
+        if canonical != sp.source_name && fin.variable(&target_qc).is_some() {
+            bail!("cannot attach unrelated {target_qc} to {}; remove the conflicting QC or select {canonical}", sp.source_name);
+        }
+        if let Some(mut codes) = quality {
+            for (code, value) in codes.iter_mut().zip(&vals) {
+                if !value.is_finite() {
+                    *code = crate::gapfill::QC_UNRESOLVED;
+                }
+            }
+            let mut qc = fout.add_variable::<u8>(&target_qc, dims)?;
+            qc.put_attribute("flag_values", vec![0u8, 1, 2, 3, 4, 5, 6, 9])?;
+            qc.put_attribute("flag_meanings", crate::gapfill::QC_MEANINGS)?;
+            qc.put_values(&codes, ..)?;
+        } else if let Some(qc) = fin.variable(&format!("{}_gapfill_qc", sp.source_name)) {
+            copy_variable(&qc, &mut fout, &target_qc)?;
+        }
+        // A phase's method and sample count cannot describe a sum of phases.
+        for suffix in TRACE_SUFFIXES {
+            let target = format!("{canonical}{suffix}");
+            if (canonical != sp.source_name || !sp.also_add.is_empty())
+                && fin.variable(&target).is_some()
+            {
+                bail!("cannot attach unrelated {target} to {}", sp.source_name);
+            }
+            if !sp.also_add.is_empty() {
+                continue;
+            }
+            if let Some(trace) = fin.variable(&format!("{}{suffix}", sp.source_name)) {
+                validate_point_series(&trace)?;
+                if trace.vartype()
+                    != netcdf::types::NcVariableType::Int(netcdf::types::IntType::I32)
+                {
+                    bail!("{} must be an i32 series", trace.name());
+                }
+                copy_typed::<i32>(&trace, &mut fout, dims, &target)?;
+            }
+        }
     }
 
     // **槽位没消费的变量原样搬过去。** 转换可以增加信息，不能减少信息。
@@ -343,7 +588,16 @@ fn convert_into(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
         let Some(v) = fin.variable(&name) else {
             continue;
         };
-        copy_variable(&v, &mut fout)?;
+        if std::iter::once("_gapfill_qc")
+            .chain(TRACE_SUFFIXES)
+            .any(|suffix| {
+                name.strip_suffix(suffix)
+                    .is_some_and(|source| consumed.contains(&source))
+            })
+        {
+            continue;
+        }
+        copy_variable(&v, &mut fout, &name)?;
     }
 
     // **手填的高度只在源文件没有时写。** 源文件说了的是量出来的，
@@ -371,6 +625,167 @@ fn convert_into(src: &Path, dst: &Path, plan: &Plan) -> Result<()> {
     }
     fout.close()
         .with_context(|| format!("cannot close {}", dst.display()))?;
+    Ok(())
+}
+
+fn stage_humidity_fallback(
+    file: &netcdf::File,
+    out: &mut netcdf::FileMut,
+    plan: &Plan,
+    name: &str,
+    units: &str,
+    step_seconds: Option<f64>,
+    station_import: bool,
+) -> Result<&'static str> {
+    let q = plan
+        .slots
+        .iter()
+        .find(|slot| slot.index == 2 && slot.also_add.is_empty())
+        .context("humidity fallback requires a direct Qair source")?;
+    if name == "time"
+        || plan
+            .slots
+            .iter()
+            .any(|s| s.source_name == name || s.also_add.iter().any(|n| n == name))
+    {
+        bail!("humidity fallback {name:?} is already used by another mapping");
+    }
+    let aux = crate::units::humidity_fallback_name(&q.source_name, &q.source_units, name, units)?;
+    let primary = file
+        .variable(&q.source_name)
+        .context("missing Qair source")?;
+    let reuse = station_import && name == aux;
+    if primary.attribute("tabular_humidity_source").is_some()
+        || (!station_import && primary.attribute("gapfill_humidity_fallback").is_some())
+        || (!reuse
+            && (file.variable(aux).is_some()
+                || file.variable(&format!("{aux}_gapfill_qc")).is_some()))
+    {
+        bail!("humidity fallback conflicts with an existing humidity source or {aux}");
+    }
+    let v = file
+        .variable(name)
+        .with_context(|| format!("missing humidity fallback {name}"))?;
+    validate_point_series(&v)?;
+    if let Some(actual) = string_attribute(&v, "units")? {
+        if !crate::units::source_units_match(2, name, &actual, units) {
+            bail!("humidity fallback {name} has units {actual:?}, selected {units:?}");
+        }
+    }
+    let mut values = v.get_values::<f64, _>(..)?;
+    crate::gapfill::normalize_declared_missing(file, name, &mut values);
+    let mut quality = None;
+    if let Some(qc) = file.variable(&format!("{name}_gapfill_qc")) {
+        validate_point_series(&qc)?;
+        merge_quality(file, name, &mut values, &mut quality, step_seconds)?;
+    }
+    if matches!(name, "VPD_F" | "VPD_F_MDS") && matches!(step_seconds, Some(1800. | 3600.)) {
+        if let Some(flags) = file.variable(&format!("{name}_QC")) {
+            validate_point_series(&flags)?;
+            for (value, flag) in values.iter_mut().zip(flags.get_values::<f64, _>(..)?) {
+                if flag != 0. {
+                    *value = f64::NAN;
+                }
+            }
+        }
+    }
+    let source = if reuse {
+        string_attribute(&v, "source")?
+    } else {
+        None
+    };
+    write_humidity_fallback(
+        out,
+        aux,
+        source.as_deref().unwrap_or(name),
+        units,
+        values,
+        quality,
+    )?;
+    Ok(aux)
+}
+
+pub(crate) fn write_humidity_fallback<T: Into<i16>>(
+    file: &mut netcdf::FileMut,
+    reserved: &str,
+    source: &str,
+    units: &str,
+    mut values: Vec<f64>,
+    quality: Option<Vec<T>>,
+) -> Result<()> {
+    // Upstream fills must never silently become measured support for another variable.
+    if let Some(flags) = quality {
+        for (value, code) in values.iter_mut().zip(flags) {
+            if code.into() != 0 {
+                *value = f64::NAN;
+            }
+        }
+    }
+    let mut aux = file.add_variable::<f64>(reserved, &["time", "y", "x"])?;
+    aux.set_fill_value(f64::NAN)?;
+    aux.put_attribute("units", units)?;
+    aux.put_attribute("source", source)?;
+    aux.put_values(&values, ..)?;
+    Ok(())
+}
+
+// Mask rejected source values before deriving humidity or adding precipitation phases.
+fn merge_quality(
+    file: &netcdf::File,
+    name: &str,
+    values: &mut [f64],
+    quality: &mut Option<Vec<u8>>,
+    step_seconds: Option<f64>,
+) -> Result<()> {
+    use crate::gapfill::{QC_UNRESOLVED, QC_UPSTREAM};
+    let paired = file.variable(&format!("{name}_gapfill_qc"));
+    let upstream = crate::tabular::fullset_upstream_codes(name);
+    let is_paired = paired.is_some();
+    let Some(flags) = paired.or_else(|| {
+        if matches!(step_seconds, Some(1800. | 3600.)) && !upstream.is_empty() {
+            file.variable(&format!("{name}_QC"))
+        } else {
+            None
+        }
+    }) else {
+        return Ok(());
+    };
+    validate_point_series(&flags)?;
+    let mut raw_flags = flags.get_values::<f64, _>(..)?;
+    crate::gapfill::normalize_declared_missing(file, &flags.name(), &mut raw_flags);
+    let codes = quality.get_or_insert_with(|| vec![0; values.len()]);
+    for ((code, value), flag) in codes.iter_mut().zip(values).zip(raw_flags) {
+        if flag.is_nan() && value.is_nan() {
+            continue;
+        }
+        let Some(flag) = crate::tabular::source_quality_code(is_paired, upstream, flag) else {
+            bail!("invalid gap-fill QC code {flag} for {name}");
+        };
+        if flag == QC_UNRESOLVED {
+            *value = f64::NAN;
+            *code = flag;
+        } else if *code == 0 || (flag == QC_UPSTREAM && *code != QC_UNRESOLVED) {
+            *code = flag;
+        }
+    }
+    Ok(())
+}
+
+/// Reading a flattened field is safe only when every time step has exactly one value.
+pub fn validate_point_series(variable: &netcdf::Variable) -> Result<()> {
+    let name = variable.name();
+    if variable.attribute("scale_factor").is_some() || variable.attribute("add_offset").is_some() {
+        bail!("{name} is packed (scale_factor/add_offset); unpack it before processing");
+    }
+    let dimensions = variable.dimensions();
+    if (name == "time" && dimensions.len() != 1)
+        || dimensions.iter().filter(|d| d.name() == "time").count() != 1
+        || dimensions
+            .iter()
+            .any(|d| d.len() == 0 || (d.name() != "time" && d.len() != 1))
+    {
+        bail!("{name} must be a single-station series with one nonempty time dimension and only singleton spatial dimensions; time must be time(time)");
+    }
     Ok(())
 }
 
@@ -458,7 +873,10 @@ pub(crate) fn copy_attributes(from: &netcdf::Variable, to: &mut netcdf::Variable
     Ok(())
 }
 
-fn copy_non_fill_attributes(from: &netcdf::Variable, to: &mut netcdf::VariableMut) -> Result<()> {
+pub(crate) fn copy_non_fill_attributes(
+    from: &netcdf::Variable,
+    to: &mut netcdf::VariableMut,
+) -> Result<()> {
     for attribute in from.attributes() {
         if attribute.name() != "_FillValue" {
             to.put_attribute(attribute.name(), attribute.value()?)?;
@@ -471,24 +889,38 @@ fn copy_typed<T>(
     from: &netcdf::Variable,
     to: &mut netcdf::FileMut,
     dimensions: &[&str],
+    name: &str,
 ) -> Result<()>
 where
     T: netcdf::types::NcTypeDescriptor + Copy,
 {
     let values: Vec<T> = from.get_values(netcdf::Extents::All)?;
-    let mut output = to.add_variable::<T>(&from.name(), dimensions)?;
-    if let Some(fill) = from.fill_value::<T>()? {
-        output.set_fill_value(fill)?;
+    let mut output = to.add_variable::<T>(name, dimensions)?;
+    if from.attribute("_FillValue").is_some() {
+        output.set_fill_value(
+            from.fill_value::<T>()?
+                .context("cannot preserve _FillValue")?,
+        )?;
     }
     copy_non_fill_attributes(from, &mut output)?;
-    output.put_values(&values, netcdf::Extents::All)?;
+    if output.dimensions().iter().any(|d| d.is_unlimited()) {
+        // A new unlimited dimension has length zero until its first write.
+        let shape: Vec<_> = from.dimensions().iter().map(|d| d.len()).collect();
+        output.put_values(&values, (vec![0; shape.len()], shape))?;
+    } else {
+        output.put_values(&values, netcdf::Extents::All)?;
+    }
     Ok(())
 }
 
 /// Ancillary variables are part of the source contract. Preserve every common
 /// primitive type exactly; refuse uncommon NetCDF user types rather than
 /// silently coercing them to `f64`.
-fn copy_variable(from: &netcdf::Variable, to: &mut netcdf::FileMut) -> Result<()> {
+pub(crate) fn copy_variable(
+    from: &netcdf::Variable,
+    to: &mut netcdf::FileMut,
+    name: &str,
+) -> Result<()> {
     use netcdf::types::{FloatType, IntType, NcVariableType};
 
     let names: Vec<String> = from
@@ -498,16 +930,16 @@ fn copy_variable(from: &netcdf::Variable, to: &mut netcdf::FileMut) -> Result<()
         .collect();
     let dimensions: Vec<&str> = names.iter().map(String::as_str).collect();
     match from.vartype() {
-        NcVariableType::Int(IntType::U8) => copy_typed::<u8>(from, to, &dimensions),
-        NcVariableType::Int(IntType::U16) => copy_typed::<u16>(from, to, &dimensions),
-        NcVariableType::Int(IntType::U32) => copy_typed::<u32>(from, to, &dimensions),
-        NcVariableType::Int(IntType::U64) => copy_typed::<u64>(from, to, &dimensions),
-        NcVariableType::Int(IntType::I8) => copy_typed::<i8>(from, to, &dimensions),
-        NcVariableType::Int(IntType::I16) => copy_typed::<i16>(from, to, &dimensions),
-        NcVariableType::Int(IntType::I32) => copy_typed::<i32>(from, to, &dimensions),
-        NcVariableType::Int(IntType::I64) => copy_typed::<i64>(from, to, &dimensions),
-        NcVariableType::Float(FloatType::F32) => copy_typed::<f32>(from, to, &dimensions),
-        NcVariableType::Float(FloatType::F64) => copy_typed::<f64>(from, to, &dimensions),
+        NcVariableType::Int(IntType::U8) => copy_typed::<u8>(from, to, &dimensions, name),
+        NcVariableType::Int(IntType::U16) => copy_typed::<u16>(from, to, &dimensions, name),
+        NcVariableType::Int(IntType::U32) => copy_typed::<u32>(from, to, &dimensions, name),
+        NcVariableType::Int(IntType::U64) => copy_typed::<u64>(from, to, &dimensions, name),
+        NcVariableType::Int(IntType::I8) => copy_typed::<i8>(from, to, &dimensions, name),
+        NcVariableType::Int(IntType::I16) => copy_typed::<i16>(from, to, &dimensions, name),
+        NcVariableType::Int(IntType::I32) => copy_typed::<i32>(from, to, &dimensions, name),
+        NcVariableType::Int(IntType::I64) => copy_typed::<i64>(from, to, &dimensions, name),
+        NcVariableType::Float(FloatType::F32) => copy_typed::<f32>(from, to, &dimensions, name),
+        NcVariableType::Float(FloatType::F64) => copy_typed::<f64>(from, to, &dimensions, name),
         kind => bail!(
             "cannot preserve ancillary variable {} with NetCDF type {kind:?}; convert or remove that variable explicitly",
             from.name()
@@ -530,11 +962,9 @@ fn string_attribute(variable: &netcdf::Variable, name: &str) -> Result<Option<St
     }
 }
 
-fn record_step_seconds(file: &netcdf::File) -> Option<f64> {
-    let time = file.variable("time")?;
-    let values: Vec<f64> = time.get_values(netcdf::Extents::All).ok()?;
+fn record_step_seconds(time: &netcdf::Variable, values: &[f64]) -> Option<f64> {
     let first = *values.get(1)? - values[0];
-    let unit = string_attribute(&time, "units").ok()??;
+    let unit = string_attribute(time, "units").ok()??;
     let scale = match unit
         .split_whitespace()
         .next()?
@@ -561,6 +991,7 @@ fn plan_slot_values(
     plan: &Plan,
     index: usize,
     step_seconds: Option<f64>,
+    humidity_quality: Option<&mut Option<Vec<u8>>>,
 ) -> Result<Vec<f64>> {
     let slot = plan
         .slots
@@ -571,7 +1002,8 @@ fn plan_slot_values(
         .variable(&slot.source_name)
         .with_context(|| format!("{} has no variable {}", path.display(), slot.source_name))?;
     if let Some(actual) = string_attribute(&variable, "units")? {
-        if actual != slot.source_units {
+        if !crate::units::source_units_match(index, &slot.source_name, &actual, &slot.source_units)
+        {
             bail!(
                 "{} says {} uses unit {:?}, but the conversion plan says {:?}; re-probe the file",
                 path.display(),
@@ -583,6 +1015,24 @@ fn plan_slot_values(
     }
     let mut raw: Vec<f64> = variable.get_values(netcdf::Extents::All)?;
     crate::gapfill::normalize_declared_missing(file, &slot.source_name, &mut raw);
+    if let Some(quality) = humidity_quality {
+        let mut support = None;
+        merge_quality(
+            file,
+            &slot.source_name,
+            &mut raw,
+            &mut support,
+            step_seconds,
+        )?;
+        if let Some(flags) = support {
+            let codes = quality.get_or_insert_with(|| vec![0; raw.len()]);
+            for (code, flag) in codes.iter_mut().zip(flags) {
+                if *code == 0 && flag != 0 {
+                    *code = crate::gapfill::QC_DERIVED;
+                }
+            }
+        }
+    }
     crate::units::convert_units_with_step(
         &slot.source_units,
         canonical_units(index),

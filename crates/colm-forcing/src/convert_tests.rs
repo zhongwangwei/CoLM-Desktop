@@ -131,32 +131,64 @@ fn conversion_preserves_global_timezone_and_gapfill_provenance() {
             .unwrap();
         time.put_values(&[0.0, 3600.0], netcdf::Extents::All)
             .unwrap();
-        let mut tair = file.add_variable::<f64>("Tair", &["time"]).unwrap();
+        let mut tair = file.add_variable::<f64>("TA_F", &["time"]).unwrap();
         tair.put_attribute("units", "K").unwrap();
         tair.put_values(&[280.0, 281.0], netcdf::Extents::All)
             .unwrap();
         let mut qc = file
-            .add_variable::<u8>("Tair_gapfill_qc", &["time"])
+            .add_variable::<u8>("TA_F_gapfill_qc", &["time"])
             .unwrap();
         qc.put_attribute("flag_meanings", "observed interpolated")
             .unwrap();
         qc.put_values(&[0, 1], netcdf::Extents::All).unwrap();
+        for field in ["method", "samples", "confidence"] {
+            let mut trace = file
+                .add_variable::<i32>(&format!("TA_F_gapfill_{field}"), &["time"])
+                .unwrap();
+            trace.put_attribute("long_name", field).unwrap();
+            trace.put_values(&[0i32, 1], ..).unwrap();
+        }
     }
     let dst = dir.join("converted.nc");
-    super::convert(
-        &src,
-        &dst,
-        &super::Plan {
-            slots: vec![super::SlotPlan {
-                index: 1,
-                source_name: "Tair".into(),
-                source_units: "K".into(),
-                also_add: Vec::new(),
-            }],
-            heights: None,
-        },
-    )
-    .unwrap();
+    let plan = super::Plan {
+        slots: vec![super::SlotPlan {
+            index: 1,
+            source_name: "TA_F".into(),
+            source_units: "K".into(),
+            also_add: Vec::new(),
+        }],
+        heights: None,
+    };
+    super::convert(&src, &dst, &plan).unwrap();
+    let stage = dir.join("stage.nc");
+    super::stage_for_repair(&src, &stage, &plan).unwrap();
+    for path in [&stage, &dst] {
+        let file = netcdf::open(path).unwrap();
+        let forcing = file.variable("Tair").unwrap();
+        for field in ["method", "samples", "confidence"] {
+            assert!(file.variable(&format!("TA_F_gapfill_{field}")).is_none());
+            let trace = file.variable(&format!("Tair_gapfill_{field}")).unwrap();
+            assert!(trace
+                .dimensions()
+                .iter()
+                .map(|d| d.name())
+                .eq(forcing.dimensions().iter().map(|d| d.name())));
+            assert_eq!(trace.get_values::<i32, _>(..).unwrap(), [0, 1]);
+            assert_eq!(
+                super::string_attribute(&trace, "long_name")
+                    .unwrap()
+                    .as_deref(),
+                Some(field)
+            );
+        }
+    }
+    {
+        let mut file = netcdf::append(&src).unwrap();
+        file.add_variable::<i32>("Tair_gapfill_method", &["time"])
+            .unwrap();
+    }
+    let err = super::convert(&src, &dst, &plan).unwrap_err();
+    assert!(err.to_string().contains("unrelated Tair_gapfill_method"));
     let output = netcdf::open(dst).unwrap();
     for name in ["time_shown_in", "colm_gapfill_timezone_source"] {
         assert!(
@@ -164,6 +196,10 @@ fn conversion_preserves_global_timezone_and_gapfill_provenance() {
             "global attribute {name} was lost"
         );
     }
+    assert!(output.variable("TA_F_gapfill_qc").is_none());
+    let flags = output.variable("Tair_gapfill_qc").unwrap();
+    assert_eq!(flags.get_values::<u8, _>(..).unwrap(), [0, 1]);
+    assert!(flags.attribute("flag_meanings").is_some());
     assert_eq!(
         format!(
             "{:?}",
@@ -260,6 +296,8 @@ fn a_kept_source_variable_does_not_lose_its_fill_value() {
     {
         let mut f = netcdf::create(&p).unwrap();
         f.add_dimension("time", 2).unwrap();
+        let mut time = f.add_variable::<f64>("time", &["time"]).unwrap();
+        time.put_values(&[0.0, 1800.0], ..).unwrap();
         for (n, vals) in [("Rainf", [1.0, 2.0]), ("Snowf", [0.5, 0.25])] {
             let mut v = f.add_variable::<f64>(n, &["time"]).unwrap();
             v.put_attribute("units", "kg/m2/s").unwrap();
@@ -972,5 +1010,585 @@ fn identity_copy_preserves_private_source_permissions() {
         std::fs::metadata(output).unwrap().permissions().mode() & 0o777,
         0o600
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn conversion_checks_station_dimensions_and_packing_before_flattening() {
+    let dir = std::env::temp_dir().join("colm-convert-shape");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = tiny_met(&dir, "TA", &[280.0, 281.0]);
+    {
+        let mut file = netcdf::append(&src).unwrap();
+        file.add_dimension("station", 2).unwrap();
+        file.add_dimension("point", 1).unwrap();
+        file.add_variable::<f64>("wrong_axis", &["station"])
+            .unwrap();
+        file.add_variable::<f64>("grid", &["time", "station"])
+            .unwrap();
+        file.add_variable::<i16>("packed", &["time"])
+            .unwrap()
+            .put_attribute("scale_factor", 0.1)
+            .unwrap();
+        file.add_variable::<f64>("single", &["point", "time"])
+            .unwrap()
+            .put_values(&[280.0, 281.0], netcdf::Extents::All)
+            .unwrap();
+    }
+    let dst = dir.join("out.nc");
+    let run = |name: &str| {
+        super::convert(
+            &src,
+            &dst,
+            &super::Plan {
+                slots: vec![super::parse_slot_spec(&format!("1={name}:K")).unwrap()],
+                heights: None,
+            },
+        )
+    };
+    for name in ["wrong_axis", "grid", "packed"] {
+        assert!(run(name).unwrap_err().to_string().contains(name));
+        assert!(!dst.exists());
+    }
+    run("single").unwrap();
+    {
+        let mut file = netcdf::append(&src).unwrap();
+        file.variable_mut("time")
+            .unwrap()
+            .put_attribute("add_offset", 1.0)
+            .unwrap();
+    }
+    assert!(run("single")
+        .unwrap_err()
+        .to_string()
+        .contains("time is packed"));
+}
+
+#[test]
+fn scalar_wind_cannot_be_mistaken_for_a_component() {
+    let dir = std::env::temp_dir().join("colm-convert-scalar-wind");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = tiny_met(&dir, "WS", &[-1.0, 2.0]);
+    let dst = dir.join("out.nc");
+    let plan = super::Plan {
+        slots: vec![super::parse_slot_spec("6=WS:m/s").unwrap()],
+        heights: None,
+    };
+    assert!(super::convert(&src, &dst, &plan)
+        .unwrap_err()
+        .to_string()
+        .contains("negative scalar"));
+    {
+        let mut file = netcdf::append(&src).unwrap();
+        file.variable_mut("WS")
+            .unwrap()
+            .put_values(&[1.0, 2.0], ..)
+            .unwrap();
+    }
+    super::convert(&src, &dst, &plan).unwrap();
+    {
+        let output = netcdf::open(&dst).unwrap();
+        assert_eq!(
+            output
+                .variable("Wind_N")
+                .unwrap()
+                .get_values::<f64, _>(..)
+                .unwrap(),
+            [1.0, 2.0]
+        );
+        assert!(output.variable("Wind_E").is_none());
+    }
+    {
+        let mut file = netcdf::append(&src).unwrap();
+        file.add_variable::<f64>("Wind_E", &["time"]).unwrap();
+    }
+    assert!(super::convert(&src, &dst, &plan)
+        .unwrap_err()
+        .to_string()
+        .contains("unselected Wind_E"));
+}
+
+#[test]
+fn station_stage_preserves_missing_and_humidity_until_repair() {
+    let dir = std::env::temp_dir().join(format!("colm-stage-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = tiny_met(&dir, "TA", &[20., -9999., 22.]);
+    {
+        let mut f = netcdf::append(&src).unwrap();
+        f.add_attribute("time_shown_in", "UTC").unwrap();
+        let mut t = f.variable_mut("time").unwrap();
+        t.put_attribute("units", "hours since 2024-02-29 00:00:00")
+            .unwrap();
+        t.put_values(&[0., 0.5, 1.], ..).unwrap();
+        let mut v = f.variable_mut("TA").unwrap();
+        v.put_attribute("missing_value", -9999.0).unwrap();
+        v.put_attribute("units", "degC").unwrap();
+        for (name, units, values) in [("RH_F", "%", [50., 80., 50.]), ("PA", "kPa", [100.; 3])] {
+            let mut v = f.add_variable::<f64>(name, &["time"]).unwrap();
+            v.put_attribute("units", units).unwrap();
+            v.put_values(&values, ..).unwrap();
+        }
+    }
+    let before = std::fs::read(&src).unwrap();
+    let plan = super::Plan {
+        slots: [(1, "TA", "degC"), (2, "RH_F", "%"), (3, "PA", "kPa")]
+            .into_iter()
+            .map(|(index, name, units)| super::SlotPlan {
+                index,
+                source_name: name.into(),
+                source_units: units.into(),
+                also_add: vec![],
+            })
+            .collect(),
+        heights: None,
+    };
+    let staged = dir.join("staged.nc");
+    let dst = dir.join("repaired.nc");
+    assert!(super::convert(&src, &staged, &plan).is_err());
+    assert_eq!(crate::summarize(&src).unwrap().step_seconds, 1800.);
+    super::stage_for_repair(&src, &staged, &plan).unwrap();
+    assert!(crate::summarize(&staged)
+        .unwrap()
+        .time_units
+        .starts_with("seconds since "));
+    let repair = crate::RepairPlan {
+        slots: (1..=3)
+            .map(|index| crate::RepairSlot {
+                index,
+                source_name: crate::SLOTS[index - 1].candidates[0].into(),
+                source_units: super::canonical_units(index).into(),
+                also_add: vec![],
+            })
+            .collect(),
+        short_gap_max: 1,
+        manual_utc_offset: None,
+        latitude: Some(30.),
+        longitude: Some(120.),
+        era5: None,
+        adaptive: false,
+        rain_reference: None,
+        min_overlap: 1,
+    };
+    let report = crate::repair_file(&staged, &dst, &repair).unwrap();
+    assert_eq!(report.unresolved(), 0);
+    let file = netcdf::open(&dst).unwrap();
+    let values = |name| {
+        file.variable(name)
+            .unwrap()
+            .get_values::<f64, _>(..)
+            .unwrap()
+    };
+    assert_eq!(values("Tair"), [293.15, 294.15, 295.15]);
+    assert_eq!(values("Tair_gapfill_qc"), [0., 1., 0.]);
+    assert_eq!(values("Qair_gapfill_qc"), [0., 4., 0.]);
+    assert!((0.012..0.013).contains(&values("Qair")[1]));
+    assert_eq!(file.variable("Tair").unwrap().dimensions().len(), 3);
+    assert_eq!(std::fs::read(&src).unwrap(), before);
+    drop(file);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn station_stage_masks_rejected_values_and_merges_source_quality() {
+    let dir = std::env::temp_dir().join(format!("colm-rejected-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = tiny_met(&dir, "Rainf", &[0., 0., 0.]);
+    {
+        let mut f = netcdf::append(&src).unwrap();
+        let mut snow = f.add_variable::<f64>("Snowf", &["time"]).unwrap();
+        snow.put_attribute("units", "mm").unwrap();
+        snow.put_values(&[0., 0.4, 0.], ..).unwrap();
+        let mut flag = f
+            .add_variable::<i16>("Snowf_gapfill_qc", &["time"])
+            .unwrap();
+        flag.put_values(&[5, 9, 0], ..).unwrap();
+    }
+    let dst = dir.join("stage.nc");
+    let plan = super::Plan {
+        slots: vec![super::SlotPlan {
+            index: 4,
+            source_name: "Rainf".into(),
+            source_units: "mm".into(),
+            also_add: vec!["Snowf".into()],
+        }],
+        heights: None,
+    };
+    super::stage_for_repair(&src, &dst, &plan).unwrap();
+    let staged = netcdf::open(&dst).unwrap();
+    let flags = staged
+        .variable("Precip_gapfill_qc")
+        .unwrap()
+        .get_values::<u8, _>(..)
+        .unwrap();
+    assert_eq!(flags, [5, 9, 0]);
+    assert!(staged
+        .variable("Precip")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap()[1]
+        .is_nan());
+    drop(staged);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn staging_custom_humidity_distinguishes_fraction_from_dimensionless_specific_humidity() {
+    let dir = std::env::temp_dir().join(format!("colm-stage-custom-rh-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = tiny_met(&dir, "Tair", &[293.15; 3]);
+    let dst = dir.join("staged.nc");
+    {
+        let mut f = netcdf::append(&src).unwrap();
+        for (name, unit, values) in [
+            ("Humidity", "1", [0.05, 0.06, 0.07]),
+            ("Psurf", "Pa", [100000.; 3]),
+        ] {
+            let mut v = f.add_variable::<f64>(name, &["time"]).unwrap();
+            v.put_attribute("units", unit).unwrap();
+            v.put_values(&values, ..).unwrap();
+        }
+        f.add_variable::<u8>("Humidity_gapfill_qc", &["time"])
+            .unwrap()
+            .put_values(&[0u8, 5, 9], ..)
+            .unwrap();
+    }
+    let mut plan = super::Plan {
+        slots: [(1, "Tair", "K"), (2, "Humidity", "1"), (3, "Psurf", "Pa")]
+            .into_iter()
+            .map(|(index, name, units)| super::SlotPlan {
+                index,
+                source_name: name.into(),
+                source_units: units.into(),
+                also_add: vec![],
+            })
+            .collect(),
+        heights: None,
+    };
+    super::stage_for_repair(&src, &dst, &plan).unwrap();
+    {
+        let file = netcdf::open(&dst).unwrap();
+        assert!(file.variable("RH").is_none());
+        assert_eq!(
+            file.variable("Qair")
+                .unwrap()
+                .get_values::<f64, _>(..)
+                .unwrap()[0],
+            0.05
+        );
+    }
+    let dst = dir.join("selected.nc");
+    plan.slots[1].source_units = "%".into();
+    assert!(super::stage_for_repair(&src, &dst, &plan).is_err());
+    plan.slots[1].source_units = "fraction".into();
+    super::stage_for_repair(&src, &dst, &plan).unwrap();
+    let file = netcdf::open(&dst).unwrap();
+    let q = file
+        .variable("Qair")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    let rh = file
+        .variable("RH")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert_eq!(rh[..2], [0.05, 0.06]);
+    assert!(rh[2].is_nan() && q[2].is_nan());
+    assert!((q[0] - 0.000727).abs() < 1e-6);
+    assert_eq!(
+        file.variable("Qair_gapfill_qc")
+            .unwrap()
+            .get_values::<u8, _>(..)
+            .unwrap(),
+        [0, 5, 9]
+    );
+    drop(file);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn point_humidity_fallback_masks_upstream_and_survives_restaging() {
+    let dir = std::env::temp_dir().join(format!("colm-humidity-fallback-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = tiny_met(&dir, "Qair", &[0.01, f64::NAN, 0.008]);
+    {
+        let mut f = netcdf::append(&src).unwrap();
+        let mut v = f.add_variable::<f64>("tower_rh", &["time"]).unwrap();
+        v.put_attribute("units", "%").unwrap();
+        v.put_values(&[50., 72., 65.], ..).unwrap();
+        f.add_variable::<u8>("tower_rh_gapfill_qc", &["time"])
+            .unwrap()
+            .put_values(&[5u8, 0, 9], ..)
+            .unwrap();
+        let mut packed = f.add_variable::<i16>("RH", &["time"]).unwrap();
+        packed.put_attribute("scale_factor", 0.01).unwrap();
+        f.add_variable::<f64>("VPD_F", &["time"])
+            .unwrap()
+            .put_values(&[1., 2., 3.], ..)
+            .unwrap();
+        f.add_variable::<i16>("VPD_F_QC", &["time"])
+            .unwrap()
+            .put_values(&[1i16, 0, 2], ..)
+            .unwrap();
+    }
+    let plan = super::Plan {
+        slots: vec![super::SlotPlan {
+            index: 2,
+            source_name: "Qair".into(),
+            source_units: "kg/kg".into(),
+            also_add: vec![],
+        }],
+        heights: None,
+    };
+    let dst = dir.join("stage.nc");
+    let stage = |name: &str, units: &str| {
+        super::stage_for_repair_with_fallback(&src, &dst, &plan, Some((name, units)))
+    };
+    for (name, unit) in [
+        ("time", "%"),
+        ("Qair", "%"),
+        ("tower_rh", "fraction"),
+        ("RH", "%"),
+    ] {
+        assert!(stage(name, unit).is_err());
+        assert!(!dst.exists());
+    }
+    let vpd = dir.join("vpd.nc");
+    super::stage_for_repair_with_fallback(&src, &vpd, &plan, Some(("VPD_F", "hPa"))).unwrap();
+    let data = netcdf::open(&vpd)
+        .unwrap()
+        .variable("aux_VPD")
+        .unwrap()
+        .get_values::<f64, _>(..)
+        .unwrap();
+    assert!(data[0].is_nan() && data[2].is_nan());
+    assert_eq!(data[1], 2.);
+    stage("tower_rh", "%").unwrap();
+    let next = dir.join("next.nc");
+    super::stage_for_repair(&dst, &next, &plan).unwrap();
+    let file = netcdf::open(&next).unwrap();
+    let q = file.variable("Qair").unwrap();
+    assert_eq!(
+        super::string_attribute(&q, "gapfill_humidity_fallback")
+            .unwrap()
+            .as_deref(),
+        Some("aux_RH")
+    );
+    assert!(q.attribute("tabular_humidity_source").is_none());
+    let x = q.get_values::<f64, _>(..).unwrap();
+    assert_eq!([x[0], x[2]], [0.01, 0.008]);
+    assert!(x[1].is_nan());
+    let aux = file.variable("aux_RH").unwrap();
+    assert_eq!(
+        super::string_attribute(&aux, "source").unwrap().as_deref(),
+        Some("tower_rh")
+    );
+    let rh = aux.get_values::<f64, _>(..).unwrap();
+    assert!(rh[0].is_nan() && rh[2].is_nan());
+    assert_eq!(rh[1], 72.);
+    assert_eq!(
+        file.variable("tower_rh")
+            .unwrap()
+            .get_values::<f64, _>(..)
+            .unwrap(),
+        [50., 72., 65.]
+    );
+    drop(file);
+    assert!(super::stage_for_repair_with_fallback(
+        &dst,
+        &dir.join("duplicate.nc"),
+        &plan,
+        Some(("tower_rh", "%"))
+    )
+    .is_err());
+    for (input, name, unit, origin, expected) in [
+        (&dst, "aux_RH", "%", "tower_rh", 72.),
+        (&vpd, "aux_VPD", "hPa", "VPD_F", 2.),
+    ] {
+        let off = dir.join(format!("off-{name}.nc"));
+        super::stage_for_station_import(input, &off, &plan, None).unwrap();
+        let f = netcdf::open(&off).unwrap();
+        let q = f.variable("Qair").unwrap();
+        assert!(q.attribute("gapfill_humidity_fallback").is_none());
+        assert!(q.get_values::<f64, _>(..).unwrap()[1].is_nan());
+        assert!(f.variable(name).is_some());
+        drop(f);
+
+        let on = dir.join(format!("on-{name}.nc"));
+        assert!(super::stage_for_station_import(input, &on, &plan, Some((name, "kg/kg"))).is_err());
+        assert!(!on.exists());
+        super::stage_for_station_import(input, &on, &plan, Some((name, unit))).unwrap();
+        let f = netcdf::open(&on).unwrap();
+        assert_eq!(
+            super::string_attribute(&f.variable("Qair").unwrap(), "gapfill_humidity_fallback")
+                .unwrap()
+                .as_deref(),
+            Some(name)
+        );
+        let aux = f.variable(name).unwrap();
+        assert_eq!(
+            super::string_attribute(&aux, "source").unwrap().as_deref(),
+            Some(origin)
+        );
+        let values = aux.get_values::<f64, _>(..).unwrap();
+        assert!(values[0].is_nan() && values[2].is_nan());
+        assert_eq!(values[1], expected);
+        assert!(super::stage_for_station_import(input, &on, &plan, None).is_err());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn station_stage_tracks_fullset_and_paired_humidity_quality() {
+    let dir = std::env::temp_dir().join(format!("colm-fullset-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = tiny_met(&dir, "TA_F", &[293.15; 3]);
+    {
+        let mut f = netcdf::append(&src).unwrap();
+        f.variable_mut("TA_F")
+            .unwrap()
+            .put_attribute("units", "K")
+            .unwrap();
+        for (name, units, value) in [
+            ("VPD_F", "hPa", 7.),
+            ("PA_F", "hPa", 1000.),
+            ("Wind", "m/s", 2.),
+        ] {
+            let mut v = f.add_variable::<f64>(name, &["time"]).unwrap();
+            v.put_attribute("units", units).unwrap();
+            v.put_values(&[value; 3], ..).unwrap();
+        }
+        for (name, flags) in [
+            ("TA_F_QC", [0, 1, 0]),
+            ("VPD_F_QC", [2, 0, 0]),
+            ("PA_F_QC", [0, 0, 2]),
+            ("Wind_QC", [8; 3]),
+        ] {
+            f.add_variable::<i32>(name, &["time"])
+                .unwrap()
+                .put_values(&flags, ..)
+                .unwrap();
+        }
+    }
+    let mut plan = super::Plan {
+        slots: [
+            (1, "TA_F", "K"),
+            (2, "VPD_F", "hPa"),
+            (3, "PA_F", "hPa"),
+            (6, "Wind", "m/s"),
+        ]
+        .into_iter()
+        .map(|(index, name, units)| super::SlotPlan {
+            index,
+            source_name: name.into(),
+            source_units: units.into(),
+            also_add: vec![],
+        })
+        .collect(),
+        heights: None,
+    };
+    let dst = dir.join("stage.nc");
+    let check = |plan: &super::Plan, pressure, humidity| {
+        super::stage_for_repair(&src, &dst, plan).unwrap();
+        let staged = netcdf::open(&dst).unwrap();
+        let flags = |name: &str| {
+            staged
+                .variable(name)
+                .unwrap()
+                .get_values::<u8, _>(..)
+                .unwrap()
+        };
+        assert_eq!(flags("Tair_gapfill_qc"), [0, 5, 0]);
+        assert_eq!(flags("Psurf_gapfill_qc"), pressure);
+        assert_eq!(flags("Qair_gapfill_qc"), humidity);
+        assert!(staged.variable("Wind_gapfill_qc").is_none());
+        drop(staged);
+        std::fs::remove_file(&dst).unwrap();
+    };
+    check(&plan, [0, 0, 5], [5, 4, 4]);
+    {
+        let mut f = netcdf::append(&src).unwrap();
+        for (name, flags) in [
+            ("TA_F_gapfill_qc", [0, 5, 0]),
+            ("VPD_F_gapfill_qc", [5, 0, 0]),
+            ("PA_F_gapfill_qc", [0; 3]),
+        ] {
+            f.add_variable::<i32>(name, &["time"])
+                .unwrap()
+                .put_values(&flags, ..)
+                .unwrap();
+        }
+    }
+    check(&plan, [0; 3], [5, 4, 0]);
+    plan.slots[0].source_units = "k".into();
+    plan.slots[2].source_units = "mbar".into();
+    check(&plan, [0; 3], [5, 4, 0]);
+    plan.slots[2].source_units = "kPa".into();
+    assert!(super::stage_for_repair(&src, &dst, &plan).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn station_stage_limits_fullset_flags_to_known_codes_and_cadences() {
+    let dir = std::env::temp_dir().join(format!("colm-fullset-cadence-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = tiny_met(&dir, "Rainf", &[0.; 3]);
+    {
+        let mut f = netcdf::append(&src).unwrap();
+        let mut extra = f.add_variable::<f64>("P_F", &["time"]).unwrap();
+        extra.put_attribute("units", "mm").unwrap();
+        extra.put_attribute("missing_value", -99.).unwrap();
+        extra.put_values(&[0., 0.5, -99.], ..).unwrap();
+        let mut flags = f.add_variable::<i32>("P_F_QC", &["time"]).unwrap();
+        flags.put_attribute("missing_value", -99).unwrap();
+        flags.put_values(&[0, 2, -99], ..).unwrap();
+    }
+    let dst = dir.join("stage.nc");
+    let plan = super::Plan {
+        slots: vec![super::SlotPlan {
+            index: 4,
+            source_name: "Rainf".into(),
+            source_units: "mm".into(),
+            also_add: vec!["P_F".into()],
+        }],
+        heights: None,
+    };
+    super::stage_for_repair(&src, &dst, &plan).unwrap();
+    let staged = netcdf::open(&dst).unwrap();
+    assert_eq!(
+        staged
+            .variable("Precip_gapfill_qc")
+            .unwrap()
+            .get_values::<u8, _>(..)
+            .unwrap(),
+        [0, 5, 9]
+    );
+    drop(staged);
+    std::fs::remove_file(&dst).unwrap();
+    {
+        let mut f = netcdf::append(&src).unwrap();
+        f.variable_mut("P_F_QC")
+            .unwrap()
+            .put_values(&[1, 2, -99], ..)
+            .unwrap();
+    }
+    let err = super::stage_for_repair(&src, &dst, &plan).unwrap_err();
+    assert!(err
+        .to_string()
+        .contains("invalid gap-fill QC code 1 for P_F"));
+    {
+        let mut f = netcdf::append(&src).unwrap();
+        f.variable_mut("time")
+            .unwrap()
+            .put_values(&[0., 900., 1800.], ..)
+            .unwrap();
+    }
+    super::stage_for_repair(&src, &dst, &plan).unwrap();
+    assert!(netcdf::open(&dst)
+        .unwrap()
+        .variable("Precip_gapfill_qc")
+        .is_none());
     std::fs::remove_dir_all(dir).unwrap();
 }
