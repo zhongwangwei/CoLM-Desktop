@@ -123,6 +123,13 @@ fn file_periods_and_ranges() {
     assert_eq!(file_period(Path::new("CASE_hist_notadate.nc")), None);
     let from = Some(parse_month("2004-03").unwrap());
     let to = Some(parse_month("2004-05").unwrap());
+    let feb = file_period(Path::new("CASE_hist_2004-02-29.nc")).unwrap();
+    assert!(!in_range(feb, from, to));
+    assert_eq!(
+        file_period(Path::new("CASE_hist_unitcat_2004-05-31.nc")),
+        Some((2004, Some(5)))
+    );
+    assert_eq!(file_period(Path::new("CASE_hist_2003-02-29.nc")), None);
     let in_ = |y, m| in_range((y, Some(m)), from, to);
     assert!(!in_(2004, 2) && in_(2004, 3) && in_(2004, 5) && !in_(2004, 6) && !in_(2003, 4));
     assert!(in_range((2004, Some(7)), None, None));

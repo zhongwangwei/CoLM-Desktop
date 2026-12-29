@@ -428,6 +428,9 @@ fn imported_csv_is_decoded_with_converted_units_and_generated_qc() {
         &src,
         &dir.join("Observation"),
         &crate::observation_table::ConvertOptions {
+            flux_gapfill: false,
+            utc_offset: None,
+            utc_offset_column: None,
             time_column: "time".into(),
             site_column: Some("site".into()),
             site_name: None,

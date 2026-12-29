@@ -175,7 +175,8 @@ fn clear_history_refuses_a_symlinked_history_directory() {
     std::fs::write(&victim, "keep").unwrap();
     symlink(&external, &d).unwrap();
 
-    let error = super::clear_history(&out).expect_err("must not delete through history symlink");
+    let error =
+        super::prepare_history(&out, false).expect_err("must not delete through history symlink");
     assert!(error.to_string().contains("symlink"), "{error}");
     assert!(victim.is_file(), "external history must not be removed");
     let _ = std::fs::remove_file(&d);
@@ -201,7 +202,7 @@ fn clear_history_refuses_a_symlinked_output_ancestor() {
     std::fs::write(&victim, "keep").unwrap();
     symlink(&external, case_root.join("out")).unwrap();
 
-    let error = super::clear_history(&case_root.join("out/Case"))
+    let error = super::prepare_history(&case_root.join("out/Case"), false)
         .expect_err("must not delete through case/out symlink");
     assert!(error.to_string().contains("symlink"), "{error}");
     assert!(victim.is_file(), "external history must not be removed");
@@ -280,7 +281,9 @@ fn rerunning_clears_the_previous_history_but_not_the_restart() {
     std::fs::create_dir_all(&rst).unwrap();
     std::fs::write(rst.join("AT-Neu_restart_2002-01.nc"), "keep").unwrap();
 
-    assert_eq!(super::clear_history(&out).unwrap(), 3);
+    assert_eq!(super::prepare_history(&out, true).unwrap(), 0);
+    assert_eq!(super::history_files(&out).unwrap().len(), 3);
+    assert_eq!(super::prepare_history(&out, false).unwrap(), 3);
     assert!(super::history_files(&out).is_err(), "history 该空了");
     assert!(
         rst.join("AT-Neu_restart_2002-01.nc").is_file(),
@@ -288,7 +291,7 @@ fn rerunning_clears_the_previous_history_but_not_the_restart() {
     );
 
     // 第一次跑时目录还不存在 —— 那不是错误。
-    assert_eq!(super::clear_history(&out.join("nope")).unwrap(), 0);
+    assert_eq!(super::prepare_history(&out.join("nope"), false).unwrap(), 0);
 }
 
 #[test]

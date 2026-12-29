@@ -34,11 +34,15 @@ pub(crate) struct SubsetStats {
     pub kept: usize,
 }
 
-/// `NAME_hist_2004-01.nc`、`NAME_hist_unitcat_2003-01.nc` 的 (年, 月)；只有年份的文件（`..._2004.nc`）月份取 None。
+/// 日、月文件按文件名取 (年, 月)，年文件（`..._2004.nc`）月份取 None。
 pub(crate) fn file_period(path: &Path) -> Option<(i32, Option<u32>)> {
     let stem = path.file_stem()?.to_str()?;
     let token = stem.rsplit('_').next()?;
     let (year, month) = match token.split_once('-') {
+        Some((_, rest)) if rest.contains('-') => {
+            let date = colm_config::validate::SimpleDate::parse(token).ok()?;
+            (date.year, Some(date.month))
+        }
         Some((y, m)) => (y.parse().ok()?, Some(m.parse().ok()?)),
         None => (token.parse().ok()?, None),
     };

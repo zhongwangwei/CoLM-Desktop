@@ -77,6 +77,7 @@ mod fingerprint;
 mod flux_diagnostics;
 mod forcing_coverage;
 mod forcing_directory;
+mod gap_preview;
 mod history;
 mod history_cleanup;
 mod history_cmd;
@@ -97,6 +98,7 @@ mod study_version;
 mod time_basis;
 mod version_changes;
 mod version_code;
+mod wizard;
 mod ws_cmd;
 
 use std::path::{Path, PathBuf};
@@ -106,6 +108,7 @@ use colm_case::{
     fields, minimal::required, render, spatial_fields, CaseSpec, Dirs, Layout, SpatialBounds,
     SpatialCaseSpec, SpatialGrid, Spinup, Window,
 };
+use colm_forcing::tabular::{ColumnStats, TabularColumn};
 use colm_kernel::outcome::Stage;
 use colm_kernel::Kernel;
 
@@ -114,6 +117,9 @@ const SPATIAL_NOTE: &str =
 
 const USAGE: &str = "\
 usage:
+  colm-cli                 # 交互终端打开主菜单；--help 查看命令清单
+  colm-cli wizard          # 打开主菜单（back 返回，q 退出）
+  colm-cli init            # 直接进入新建模拟向导，生成 colm.yaml
   colm-cli config init     [--kind latlon|single_point|unstructured|catchment] [--out colm.yaml]
   colm-cli config validate <colm.yaml> [--json 1] [--no-path-check 1]
   colm-cli config render   <colm.yaml> [--out <dir>] [--json 1]
@@ -279,14 +285,15 @@ usage:
   colm-cli all     --site <site.nc> --out <dir> --kernel <dir> [--obs <Flux.nc>] [--name N]
                    [--start Y-M-D] [--end Y-M-D] [--spinup N]
                    [--preprocessors rust|fortran] [--engine rust|fortran]
-  colm-cli observation-table-probe <obs.csv|txt|tsv> [--json 1]
+  colm-cli observation-table-probe <obs.csv|txt|tsv> [--json 1 [--columns-only 1]]
                            # 探测可选验证数据，自动识别站点/时间/评估变量
   colm-cli observation-table-convert <obs.csv|txt|tsv> <Observation-dir>
                            --time-column COLUMN [--site-column COLUMN|--site-name NAME]
-                           [--variable VAR=column[:qc_column] ...] [--json 1] [--overwrite 1]
+                           [--offset-column COLUMN] [--utc-offset HOURS]
+                           [--variable VAR=column[:qc_column] ...] [--flux-gapfill 1] [--json 1] [--overwrite 1]
                            # 输出 <site>_Flux.nc；已有同名文件默认拒绝，--overwrite 1 才覆盖；缺 QC 时有限值=0/缺失=1
   colm-cli forcing-probe   <met.nc> [--json 1]
-  colm-cli forcing-table-probe <forcing.csv|txt|tsv> [--json 1]
+  colm-cli forcing-table-probe <forcing.csv|txt|tsv> [--json 1 [--preview 1]]
                            # 自动识别分隔符、站点/时间/经纬度列与变量候选
   colm-cli forcing-table-convert <src.csv|txt|tsv> <Forcing-dir>
                            --time COLUMN [--site COLUMN]
@@ -295,7 +302,8 @@ usage:
                            [--land-cover-scheme IGBP|USGS|PFT|PC|Urban]
                            [--lat LAT --lon LON] [--utc-offset HOURS]
                            [--step-seconds N] [--height V,T,Q]
-                           --slot N=column:units[+extra] ... [--json 1]
+                           --slot N=column:units[+extra] ... [--external-slot N ...] [--json 1]
+                           [--humidity-fallback NAME:UNIT]
                            # 按站点拆分到 .colm-tabular，缺失整行时间补成缺测值
   colm-cli netcdf-probe    <data.nc> [--json 1]
                            # 探测一份强迫场文件：八个槽位各猜到了什么变量，
@@ -316,12 +324,18 @@ usage:
                     # 创建不含 SITE_* 的空间算例；latlon 需要 dlon/dlat
   colm-cli forcing-convert <src.nc> <dst.nc> [--slot N=name:units[+extra] ...] [--height V,T,Q]
                            # 供 GUI 走 sidecar 调用；没给 --slot 的槽位走自动匹配
+  colm-cli forcing-stage <src.nc> <staged.nc> [--slot N=name:units[+extra] ...] [--height V,T,Q]
+                           [--humidity-fallback NAME:UNIT|off]
+                           # 备用 RH 或 VPD 只用来恢复比湿缺口。暂存文件不直接用于模拟
   colm-cli forcing-gap-probe <src.nc> [--slot N=name:units[+extra] ...]
+                           [--adaptive 1] [--rain-reference nearby_Met.nc]
                            [--short-gap N] [--utc-offset HOURS] [--lat LAT --lon LON] [--json 1]
                            # 只诊断缺口与时区，不修改源文件
   colm-cli forcing-repair <src.nc> <dst.nc> [--slot N=name:units[+extra] ...]
+                           [--adaptive 1] [--rain-reference nearby_Met.nc]
                            [--short-gap N] [--utc-offset HOURS] [--lat LAT --lon LON]
-                           [--era5 FILE_OR_DIR] [--min-overlap N] [--json 1]
+                           [--era5 FILE_OR_DIR] [--min-overlap N] [--external-slot N ...] [--json 1]
+  colm-cli station-gap-preview <met.nc> --variable NAME [--focus ZERO_BASED_STEP] --json 1
                            # 写一份带逐时 QC 的修复中间文件，原文件不动
   colm-cli era5land-download <dst-dir> --lat LAT --lon LON --start YYYY-MM-DD --end YYYY-MM-DD
                            # 用本机 Python cdsapi 和 ~/.cdsapirc 下载对应 0.1° 格点
@@ -331,7 +345,13 @@ fn main() -> Result<()> {
     if let Some(code) = colm_remote::auth::run_askpass_if_requested() {
         std::process::exit(code);
     }
-    let args = command_arguments(std::env::args_os().skip(1))?;
+    let mut args = command_arguments(std::env::args_os().skip(1))?;
+    if wizard::requested(&args) {
+        let Some(command) = wizard::run(args.first().is_some_and(|arg| arg == "init"))? else {
+            return Ok(());
+        };
+        args = command;
+    }
     let Some(cmd) = args.first() else {
         print!("{USAGE}");
         std::process::exit(2);
@@ -473,6 +493,7 @@ fn read_stdin_auth_line() -> Result<String> {
 }
 
 fn execute(cmd: &str, opts: &Opts) -> Result<()> {
+    let humidity_fallback = opts.humidity_fallback(cmd)?;
     if history_cmd::dispatch(cmd, &opts.positional, &opts.flags.iter().cloned().collect())? {
         return Ok(());
     }
@@ -1108,8 +1129,10 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
             }
         }
         "observation-table-probe" => {
-            let result =
-                observation_table::probe(&opts.positional_at(0, "an observation CSV/TXT file")?)?;
+            let result = observation_table::probe(
+                &opts.positional_at(0, "an observation CSV/TXT file")?,
+                opts.get("--json").is_some() && opts.enabled("--columns-only")?,
+            )?;
             if opts.get("--json").is_some() {
                 println!("{}", serde_json::to_string_pretty(&result)?);
             } else {
@@ -1150,6 +1173,7 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
             cmd_forcing_table_probe(
                 &opts.positional_at(0, "a CSV/TXT forcing file")?,
                 opts.get("--json").is_some(),
+                opts.enabled("--preview")?,
             )?;
         }
         "forcing-table-convert" => {
@@ -1157,6 +1181,7 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
                 &opts.positional_at(0, "a CSV/TXT forcing file")?,
                 &opts.positional_at(1, "a forcing destination directory")?,
                 opts,
+                humidity_fallback,
             )?;
         }
         "netcdf-probe" => {
@@ -1171,12 +1196,20 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
             let case = cmd_spatial_new(opts)?;
             println!("case ready: {}", case.display());
         }
-        "forcing-convert" => {
+        "forcing-convert" | "forcing-stage" => {
             cmd_forcing_convert(
                 &opts.positional_at(0, "a source forcing file")?,
                 &opts.positional_at(1, "a destination file")?,
-                &opts.get_all("--slot"),
-                opts.get("--height").as_deref(),
+                opts,
+                cmd == "forcing-stage",
+                humidity_fallback,
+            )?;
+        }
+        "station-gap-preview" => {
+            gap_preview::show(
+                &opts.positional_at(0, "a repaired forcing file")?,
+                &opts.need_str("--variable")?,
+                opts.get("--focus").map(|v| v.parse()).transpose()?,
             )?;
         }
         "forcing-gap-probe" => {
@@ -1189,7 +1222,12 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
             let src = opts.positional_at(0, "a source forcing file")?;
             let dst = opts.positional_at(1, "a repaired destination file")?;
             let plan = forcing_repair_plan(&src, opts)?;
-            let summary = colm_forcing::repair_file(&src, &dst, &plan)?;
+            let summary = colm_forcing::gapfill::repair_file_with_external(
+                &src,
+                &dst,
+                &plan,
+                &opts.external_slots()?,
+            )?;
             if opts.get("--json").is_some() {
                 print_repair_summary(&summary, true)?;
             } else {
@@ -1235,6 +1273,13 @@ fn observation_convert_options(opts: &Opts) -> Result<observation_table::Convert
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(observation_table::ConvertOptions {
+        flux_gapfill: opts.enabled("--flux-gapfill")?,
+        utc_offset: opts
+            .get("--utc-offset")
+            .map(|s| s.parse::<f64>())
+            .transpose()
+            .context("--utc-offset must be a number")?,
+        utc_offset_column: opts.get("--offset-column"),
         time_column: opts.need_str("--time-column")?,
         site_column: opts.get("--site-column"),
         site_name: opts.get("--site-name"),
@@ -1276,6 +1321,7 @@ impl Opts {
                     matches!(
                         *name,
                         "note"
+                            | "humidity-fallback"
                             | "directive"
                             | "offline"
                             | "dry-run"
@@ -1358,6 +1404,56 @@ impl Opts {
             .iter()
             .filter(|(k, _)| k == name)
             .map(|(_, v)| v.clone())
+            .collect()
+    }
+
+    fn enabled(&self, name: &str) -> Result<bool> {
+        match self.get(name).as_deref() {
+            Some("1" | "true") => Ok(true),
+            None | Some("0" | "false") => Ok(false),
+            _ => bail!("{name} expects 1 or 0"),
+        }
+    }
+
+    fn humidity_fallback(&self, cmd: &str) -> Result<Option<(&str, &str)>> {
+        let mut specs = self
+            .flags
+            .iter()
+            .filter(|(key, _)| key == "--humidity-fallback");
+        let Some((_, spec)) = specs.next() else {
+            return Ok(None);
+        };
+        ensure!(
+            matches!(cmd, "forcing-table-convert" | "forcing-stage"),
+            "--humidity-fallback is only valid for forcing-table-convert and forcing-stage"
+        );
+        ensure!(
+            specs.next().is_none(),
+            "--humidity-fallback may only be specified once"
+        );
+        if cmd == "forcing-stage" && spec == "off" {
+            return Ok(None);
+        }
+        let (name, unit) = spec
+            .split_once(':')
+            .context("--humidity-fallback expects NAME:UNIT")?;
+        ensure!(
+            !name.starts_with("--")
+                && [name, unit]
+                    .iter()
+                    .all(|s| !s.trim().is_empty() && !s.contains([':', '+'])),
+            "--humidity-fallback expects a single non-empty NAME:UNIT"
+        );
+        Ok(Some((name, unit)))
+    }
+
+    fn external_slots(&self) -> Result<Vec<usize>> {
+        self.get_all("--external-slot")
+            .iter()
+            .map(|slot| {
+                slot.parse()
+                    .context("--external-slot expects a forcing slot number")
+            })
             .collect()
     }
 
@@ -2101,25 +2197,7 @@ fn cmd_scan(dir: &Path, forcing_dir: Option<&Path>, out: Option<&str>, quick: bo
 }
 
 fn cmd_new(o: &Opts) -> Result<PathBuf> {
-    // **站点文件的路径要先绝对化。** 强迫场文件的路径是从它推出来的，
-    // 并原样写进 `forcing.nml`；而模型跑在算例目录里（`run_stage` 设了
-    // `current_dir(work)`），相对路径到那里就解析不到了 ——
-    // 报的还是 `<相对路径> does not exist`，看上去像文件缺失而不是路径问题。
-    // 与 `Kernel::open` 和 `cmd_run` 的算例目录是同一类问题，第三次遇到。
-    let site_raw = {
-        let given = o.need("--site")?;
-        colm_kernel::manifest::absolute(&given)
-            .with_context(|| format!("cannot resolve --site {}", given.display()))?
-    };
     let out = o.need("--out")?;
-    let name = validated_case_name(o.get("--name").unwrap_or_else(|| {
-        site_raw
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.split('_').next())
-            .unwrap_or("case")
-            .to_string()
-    }))?;
     // CoLM 有 55 处不加引号的 `CALL system('mkdir -p ' // trim(dir))`，
     // 路径含空格会被 shell 拆成两个参数 —— 建出一棵影子目录树，而报出来的
     // 是 netCDF 的 `Permission denied`，指向完全错误的方向。
@@ -2133,12 +2211,52 @@ fn cmd_new(o: &Opts) -> Result<PathBuf> {
             out.display()
         );
     }
+    let (spec, subgrid) = prepare_point_inputs(o, &out)?;
+    let w = spec.window;
+    let mut all = fields(&spec)?;
+    add_subgrid_fields(&mut all, subgrid);
+    if o.get("--crop").is_some() {
+        add_crop_fields(&mut all);
+    } else {
+        add_inactive_process_fields(&mut all);
+    }
+    let req = required(&all);
+    std::fs::write(Layout::new(&out).case_nml(), render(&req))?;
+    println!(
+        "case '{}': {}-{:02}-{:02} to {}-{:02}-{:02}, {} s step, {} field(s) written ({} at CoLM's defaults)",
+        spec.name, w.start_year, w.start_month, w.start_day, w.end_year, w.end_month, w.end_day,
+        spec.timestep_seconds as i64,
+        req.len(),
+        all.len() - req.len()
+    );
+    Ok(colm_kernel::manifest::absolute(&out)?)
+}
+
+fn prepare_point_inputs(o: &Opts, out: &Path) -> Result<(CaseSpec, Subgrid)> {
+    // **站点文件的路径要先绝对化。** 强迫场文件的路径是从它推出来的，
+    // 并原样写进 `forcing.nml`；而模型跑在算例目录里（`run_stage` 设了
+    // `current_dir(work)`），相对路径到那里就解析不到了 ——
+    // 报的还是 `<相对路径> does not exist`，看上去像文件缺失而不是路径问题。
+    // 与 `Kernel::open` 和 `cmd_run` 的算例目录是同一类问题，第三次遇到。
+    let site_raw = {
+        let given = o.need("--site")?;
+        colm_kernel::manifest::absolute(&given)
+            .with_context(|| format!("cannot resolve --site {}", given.display()))?
+    };
+    let name = validated_case_name(o.get("--name").unwrap_or_else(|| {
+        site_raw
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.split('_').next())
+            .unwrap_or("case")
+            .to_string()
+    }))?;
     if o.get("--crop").is_some() {
         validate_default_crop_runtime(o.get("--runtime").as_deref())?;
     }
     let met = resolve_met(o.get("--met").as_deref(), &site_raw)?;
 
-    std::fs::create_dir_all(&out)?;
+    std::fs::create_dir_all(out)?;
     // **算例目录也要绝对化。** 四个路径（含 `DEF_forcing_namelist`）是照着
     // 它拼出来写进 case.nml 的，而模型跑在算例目录里 —— 相对的 `--out`
     // 会让 `probe-case\forcing.nml` 在那里解析成 `probe-case/probe-case/...`，
@@ -2146,7 +2264,7 @@ fn cmd_new(o: &Opts) -> Result<PathBuf> {
     //
     // 先 `create_dir_all` 再解析：`canonicalize` 要求路径已经存在。
     // 这是同一类问题的第四处（前三处是内核目录、`--site`、`cmd_run` 的算例目录）。
-    let out = colm_kernel::manifest::absolute(&out)
+    let out = colm_kernel::manifest::absolute(out)
         .with_context(|| format!("cannot resolve --out {}", out.display()))?;
     let layout = Layout::new(&out);
     std::fs::create_dir_all(layout.out())?;
@@ -2443,7 +2561,7 @@ fn cmd_new(o: &Opts) -> Result<PathBuf> {
     }
 
     let spec = CaseSpec {
-        name: name.clone(),
+        name,
         site_file: text(&layout.site_nc()),
         lon: loc.lon,
         lat: loc.lat,
@@ -2470,23 +2588,7 @@ fn cmd_new(o: &Opts) -> Result<PathBuf> {
             forcing_namelist: text(&layout.forcing_nml()),
         },
     };
-    let mut all = fields(&spec)?;
-    add_subgrid_fields(&mut all, new_mode.subgrid);
-    if o.get("--crop").is_some() {
-        add_crop_fields(&mut all);
-    } else {
-        add_inactive_process_fields(&mut all);
-    }
-    let req = required(&all);
-    std::fs::write(layout.case_nml(), render(&req))?;
-    println!(
-        "case '{name}': {}-{:02}-{:02} to {}-{:02}-{:02}, {} s step, {} field(s) written ({} at CoLM's defaults)",
-        start.0, start.1, start.2, end.0, end.1, end.2,
-        summary.timestep_hint(),
-        req.len(),
-        all.len() - req.len()
-    );
-    Ok(out)
+    Ok((spec, new_mode.subgrid))
 }
 
 fn spinup_cutoff_at_or_after_window_end(
@@ -4043,6 +4145,8 @@ fn run_case(
     // （见那里的注释），这一半当时漏了。
     // `absolute` 而不是 `canonicalize`：Windows 上后者返回 `\\?\C:\...`，
     // 而工作目录与 namelist 路径都要交给子进程 —— 那种形式两边都不认。
+    let continuing_year = only_stage == Some(Stage::Colm)
+        && std::env::var_os(config_cmd::CONTINUATION_CASE).as_deref() == Some(case.as_os_str());
     let case = &run_case_execution_path(case, engine, preprocessors, only_stage)
         .with_context(|| format!("cannot resolve {}", case.display()))?;
     preflight_spinup_replay(case, engine, &std::env::current_exe()?)?;
@@ -4290,7 +4394,7 @@ fn run_case(
         colm_case::mark_results_stale(case)
             .with_context(|| format!("cannot mark {} results stale", case.display()))?;
         if matches!(stage, Stage::Colm) {
-            let removed = clear_history(&out)?;
+            let removed = prepare_history(&out, continuing_year)?;
             if removed > 0 && !quiet {
                 println!("  {sname:<10} 清掉上一次的 {removed} 个 history 文件");
             }
@@ -7310,25 +7414,41 @@ where
     Ok(stats)
 }
 
-fn cmd_forcing_table_probe(file: &Path, json: bool) -> Result<()> {
-    let probe = colm_forcing::probe_table(file)?;
-    if json {
-        let columns = probe
-            .columns
-            .iter()
-            .map(|column| {
-                serde_json::json!({
-                    "name": column.name,
-                    "units": column.units,
-                })
+fn probe_columns(columns: &[TabularColumn], stats: &[ColumnStats]) -> Vec<serde_json::Value> {
+    columns
+        .iter()
+        .zip(stats)
+        .map(|(column, data)| {
+            let groups: Vec<_> = data.scale_groups.iter().map(|g| serde_json::json!({
+                "slot": g.slot, "unit": g.unit, "count": g.count, "row": g.row, "value": g.value,
+            })).collect();
+            serde_json::json!({
+                "name": column.name, "units": column.units,
+                "scale_groups": groups,
+                "min": data.min, "max": data.max, "median": data.median,
+                "count": data.count, "samples": data.samples,
+                "min_row": data.min_row, "max_row": data.max_row,
+                "missing": data.missing, "invalid": data.invalid, "first_invalid": data.first_invalid,
             })
-            .collect::<Vec<_>>();
+        })
+        .collect()
+}
+
+fn cmd_forcing_table_probe(file: &Path, json: bool, preview: bool) -> Result<()> {
+    let probe = if preview && json {
+        colm_forcing::tabular::preview_table(file)?
+    } else {
+        colm_forcing::probe_table(file)?
+    };
+    if json {
+        let columns = probe_columns(&probe.columns, &probe.stats);
         let sites = probe
             .sites
             .iter()
             .map(|site| {
                 serde_json::json!({
                     "id": site.id,
+                    "safe_site": colm_forcing::tabular::safe_site_name(&site.id).ok(),
                     "rows": site.rows,
                     "latitude": site.latitude,
                     "longitude": site.longitude,
@@ -7350,6 +7470,9 @@ fn cmd_forcing_table_probe(file: &Path, json: bool) -> Result<()> {
                     "optional": slot.optional,
                     "column": slot.column,
                     "units": slot.units,
+                    "units_inferred": slot.units_inferred,
+                    "review": slot.review,
+                    "height": slot.height,
                     "wants": slot.wants,
                 })
             })
@@ -7358,6 +7481,7 @@ fn cmd_forcing_table_probe(file: &Path, json: bool) -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "delimiter": probe.delimiter,
+                "preview": probe.preview,
                 "columns": columns,
                 "rows": probe.rows,
                 "site_column": probe.site_column,
@@ -7366,6 +7490,7 @@ fn cmd_forcing_table_probe(file: &Path, json: bool) -> Result<()> {
                 "longitude_column": probe.longitude_column,
                 "landtype_column": probe.landtype_column,
                 "utc_offset_column": probe.utc_offset_column,
+                "site_error": probe.site_error,
                 "sites": sites,
                 "slots": slots,
             }))?
@@ -7404,7 +7529,12 @@ fn cmd_forcing_table_probe(file: &Path, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn cmd_forcing_table_convert(src: &Path, destination: &Path, opts: &Opts) -> Result<()> {
+fn cmd_forcing_table_convert(
+    src: &Path,
+    destination: &Path,
+    opts: &Opts,
+    humidity_fallback: Option<(&str, &str)>,
+) -> Result<()> {
     let slots = opts
         .get_all("--slot")
         .iter()
@@ -7458,7 +7588,13 @@ fn cmd_forcing_table_convert(src: &Path, destination: &Path, opts: &Opts) -> Res
             .transpose()?,
         slots,
     };
-    let imported = colm_forcing::import_table(src, destination, &plan)?;
+    let imported = colm_forcing::tabular::import_table_with_fallback(
+        src,
+        destination,
+        &plan,
+        &opts.external_slots()?,
+        humidity_fallback,
+    )?;
     if opts.get("--json").is_some() {
         let sites = imported
             .iter()
@@ -7502,7 +7638,10 @@ struct SlotProbe {
     meaning: &'static str,
     optional: bool,
     /// 猜不到是 `None`——JSON 里是 `null`。
-    guessed: Option<&'static str>,
+    guessed: Option<String>,
+    units_inferred: bool,
+    review: Vec<String>,
+    height: Option<f64>,
     /// 猜到的变量在源文件里的单位，读不到也是 `None`。
     units: Option<String>,
     /// CoLM 期望的单位（`convert::canonical_units`），与 `units` 对照着看。
@@ -7513,6 +7652,7 @@ struct SlotProbe {
 #[derive(serde::Serialize)]
 struct ForcingProbe {
     variables: Vec<String>,
+    columns: Vec<serde_json::Value>,
     /// 每个变量的维度名与长度。GUI 用它阻止把整张区域网格误当成单点
     /// 边界层高度：`ncio_read_site_time` 对 POINT 只会取 (1,1,time)，
     /// 网格大于 1 时虽然能读，却会安静地读错站点。
@@ -7879,46 +8019,93 @@ fn present(x: f64) -> Option<f64> {
     x.is_finite().then_some(x)
 }
 
-/// 探测一份强迫场文件：八个槽位各猜到了什么变量、单位是什么，
-/// 以及三个观测高度有没有。**只读元数据，不读场数据**——`colm_forcing::summarize`
-/// 已经保证了这一点。
+/// 分块检查整个单站序列。网格变量仅保留结构信息。
+fn station_columns(file: &netcdf::File) -> Result<(Vec<TabularColumn>, Vec<ColumnStats>)> {
+    use netcdf::types::NcVariableType;
+    let mut columns = Vec::new();
+    let mut stats = Vec::new();
+    for variable in file.variables() {
+        let name = variable.name();
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "time" | "lat" | "latitude" | "lon" | "longitude" | "x" | "y"
+        ) || lower.contains("_gapfill_")
+            || lower.ends_with("_qc")
+            || !matches!(
+                variable.vartype(),
+                NcVariableType::Int(_) | NcVariableType::Float(_)
+            )
+            || colm_forcing::convert::validate_point_series(&variable).is_err()
+        {
+            continue;
+        }
+        let mut scan = colm_forcing::tabular::ColumnScan::default();
+        const BLOCK: usize = 8192;
+        for start in (0..variable.len()).step_by(BLOCK) {
+            let slice = variable
+                .dimensions()
+                .iter()
+                .map(|dim| {
+                    if dim.name() == "time" {
+                        netcdf::Extent::from(start..dim.len().min(start.saturating_add(BLOCK)))
+                    } else {
+                        netcdf::Extent::Index(0)
+                    }
+                })
+                .collect::<Vec<_>>();
+            let mut values = variable
+                .get_values::<f64, _>(slice)
+                .with_context(|| format!("cannot preview station variable {name}"))?;
+            colm_forcing::gapfill::normalize_declared_missing(file, &name, &mut values);
+            values.into_iter().for_each(|v| scan.push(Some(v)));
+        }
+        stats.push(scan.finish());
+        columns.push(TabularColumn {
+            units: variable_units(file, &name),
+            name,
+        });
+    }
+    Ok((columns, stats))
+}
+
 fn cmd_forcing_probe(file: &Path, json: bool) -> Result<()> {
-    let summary = colm_forcing::summarize(file)?;
-    let (resolved, _missing) = colm_forcing::resolve(&summary.variables);
     let f = netcdf::open(file).with_context(|| format!("cannot open {}", file.display()))?;
-    let time_values: Vec<f64> = f
+    let time = f
         .variable("time")
-        .context("time variable disappeared after forcing summary")?
-        .get_values(netcdf::Extents::All)?;
+        .context("no time variable in forcing file")?;
+    colm_forcing::convert::validate_point_series(&time)?;
+    let summary = colm_forcing::summarize(file)?;
 
     let shapes = dataset_probe(&f).shapes;
 
-    let slots: Vec<SlotProbe> = colm_forcing::SLOTS
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let guessed = resolved.vname[i];
-            SlotProbe {
-                index: s.index,
-                meaning: s.meaning,
-                optional: s.optional,
-                units: guessed.and_then(|name| variable_units(&f, name)),
-                guessed,
-                wants: colm_forcing::canonical_units(s.index),
-            }
+    let (columns, stats) = station_columns(&f)?;
+    let slots = colm_forcing::tabular::guess_slots(&columns, &stats)
+        .into_iter()
+        .map(|s| SlotProbe {
+            index: s.index,
+            meaning: s.meaning,
+            optional: s.optional,
+            units: s.units,
+            units_inferred: s.units_inferred,
+            review: s.review,
+            height: s.height,
+            guessed: s.column,
+            wants: s.wants,
         })
         .collect();
 
     let probe = ForcingProbe {
         variables: summary.variables.clone(),
+        columns: probe_columns(&columns, &stats),
         shapes,
         slots,
         steps: summary.steps,
         step_seconds: summary.step_seconds,
         step_uniform: summary.step_uniform,
         time_units: summary.time_units.clone(),
-        time_first: *time_values.first().context("time axis is empty")?,
-        time_last: *time_values.last().context("time axis is empty")?,
+        time_first: time.get_value(0)?,
+        time_last: time.get_value(summary.steps - 1)?,
         height_v: present(summary.height_v),
         height_t: present(summary.height_t),
         height_q: present(summary.height_q),
@@ -7933,7 +8120,7 @@ fn cmd_forcing_probe(file: &Path, json: bool) -> Result<()> {
             probe.variables.join(", ")
         );
         for s in &probe.slots {
-            let g = s.guessed.unwrap_or("(none)");
+            let g = s.guessed.as_deref().unwrap_or("(none)");
             let u = s.units.as_deref().unwrap_or("?");
             println!(
                 "  slot {} ({}){} <- {g} [{u}], wants {}",
@@ -7965,14 +8152,20 @@ fn cmd_forcing_probe(file: &Path, json: bool) -> Result<()> {
 fn cmd_forcing_convert(
     src: &Path,
     dst: &Path,
-    slot_specs: &[String],
-    height_spec: Option<&str>,
+    opts: &Opts,
+    staging: bool,
+    humidity_fallback: Option<(&str, &str)>,
 ) -> Result<()> {
-    let mut given: Vec<colm_forcing::convert::SlotPlan> = slot_specs
+    let mut given: Vec<colm_forcing::convert::SlotPlan> = opts
+        .get_all("--slot")
         .iter()
         .map(|s| colm_forcing::parse_slot_spec(s))
         .collect::<Result<_>>()?;
-    let heights = height_spec.map(colm_forcing::parse_heights).transpose()?;
+    let heights = opts
+        .get("--height")
+        .as_deref()
+        .map(colm_forcing::parse_heights)
+        .transpose()?;
 
     let summary = colm_forcing::summarize(src)?;
     let overrides: Vec<(usize, String)> = given
@@ -8011,26 +8204,33 @@ fn cmd_forcing_convert(
 
     // 缺测拦在入口，不在转换里悄悄处理——道理与独立 bin 一致：fill value
     // 换算完还是个数，模型不会因此报错，只会跑出一份看着正常的错误结果。
-    for sp in &given {
-        for name in std::iter::once(&sp.source_name).chain(sp.also_add.iter()) {
-            let Some(v) = f.variable(name) else { continue };
-            let n = variable_missing_count(&v)?;
-            if n > 0 {
-                bail!(
-                    "{name} has {n} non-finite or declared missing value(s); \
+    if !staging {
+        for sp in &given {
+            for name in std::iter::once(&sp.source_name).chain(sp.also_add.iter()) {
+                let Some(v) = f.variable(name) else { continue };
+                let n = variable_missing_count(&v)?;
+                if n > 0 {
+                    bail!(
+                        "{name} has {n} non-finite or declared missing value(s); \
                      fill them before converting — a fill value survives unit \
                      conversion as a plausible-looking number and the model will \
                      run to completion with it"
-                );
+                    );
+                }
             }
         }
     }
-
     let plan = colm_forcing::convert::Plan {
         slots: given,
         heights,
     };
-    colm_forcing::convert::convert(src, dst, &plan)?;
+    if staging && opts.get("--humidity-fallback").is_some() {
+        colm_forcing::convert::stage_for_station_import(src, dst, &plan, humidity_fallback)?;
+    } else if staging {
+        colm_forcing::convert::stage_for_repair(src, dst, &plan)?;
+    } else {
+        colm_forcing::convert::convert(src, dst, &plan)?;
+    }
     println!("wrote {}", dst.display());
     for s in &plan.slots {
         println!(
@@ -8088,6 +8288,8 @@ fn forcing_repair_plan(src: &Path, opts: &Opts) -> Result<colm_forcing::RepairPl
             .transpose()
     };
     Ok(colm_forcing::RepairPlan {
+        adaptive: opts.enabled("--adaptive")?,
+        rain_reference: opts.get("--rain-reference").map(PathBuf::from),
         slots: given
             .into_iter()
             .map(|slot| colm_forcing::RepairSlot {
@@ -8131,11 +8333,16 @@ struct RepairSummaryJson<'a> {
     missing: usize,
     unresolved: usize,
     needs_era5: bool,
+    #[serde(skip_serializing_if = "<[PathBuf]>::is_empty")]
+    era5_inputs: &'a [PathBuf],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    humidity_limit: Option<serde_json::Value>,
     variables: Vec<RepairVariableJson<'a>>,
 }
 
 #[derive(serde::Serialize)]
 struct RepairVariableJson<'a> {
+    methods: Vec<serde_json::Value>,
     slot: usize,
     variable: &'a str,
     missing: usize,
@@ -8143,8 +8350,16 @@ struct RepairVariableJson<'a> {
     short_missing: usize,
     long_missing: usize,
     longest_gap: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_gap: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filled_precip_mm: Option<f64>,
     interpolated: usize,
+    nearby: usize,
     era5_corrected: usize,
+    external: usize,
+    derived: usize,
+    upstream: usize,
     unresolved: usize,
 }
 
@@ -8163,10 +8378,40 @@ fn repair_summary_json(summary: &colm_forcing::RepairSummary) -> RepairSummaryJs
         missing: summary.missing(),
         unresolved: summary.unresolved(),
         needs_era5: summary.needs_era5(),
+        era5_inputs: &summary.era5_inputs,
+        humidity_limit: summary.humidity_limit.as_ref().map(|limit| {
+            serde_json::json!({
+                "count": limit.count,
+                "first_step": limit.first_step,
+                "first_utc": limit.first_utc,
+                "qair": limit.qair,
+                "saturation": limit.saturation,
+            })
+        }),
         variables: summary
             .variables
             .iter()
             .map(|variable| RepairVariableJson {
+                methods: variable
+                    .methods
+                    .iter()
+                    .map(|m| {
+                        let mut row = serde_json::json!({
+                            "method":m.method, "gap_steps":m.gap_steps, "validation":m.validation,
+                            "filled":m.filled, "mae":m.mae, "rmse":m.rmse, "bias":m.bias,
+                            "correlation":m.correlation,
+                        });
+                        if let Some(r) = &m.rain {
+                            row["rain"] = serde_json::json!({
+                                "season": r.season, "windows": r.windows,
+                                "hits": r.hits, "misses": r.misses, "false_alarms": r.false_alarms,
+                                "hit_mae_mm": r.hit_mae_mm, "wet_mae_mm": r.wet_mae_mm,
+                                "amount_mae_mm": r.amount_mae_mm, "ranked": r.ranked,
+                            });
+                        }
+                        row
+                    })
+                    .collect(),
                 slot: variable.slot,
                 variable: &variable.variable,
                 missing: variable.missing,
@@ -8174,8 +8419,14 @@ fn repair_summary_json(summary: &colm_forcing::RepairSummary) -> RepairSummaryJs
                 short_missing: variable.short_missing,
                 long_missing: variable.long_missing,
                 longest_gap: variable.longest_gap,
+                first_gap: variable.first_gap,
+                filled_precip_mm: variable.filled_precip_mm,
                 interpolated: variable.interpolated,
+                nearby: variable.nearby,
                 era5_corrected: variable.era5_corrected,
+                external: variable.external,
+                derived: variable.derived,
+                upstream: variable.upstream,
                 unresolved: variable.unresolved,
             })
             .collect(),
@@ -8204,9 +8455,23 @@ fn print_repair_summary(summary: &colm_forcing::RepairSummary, json: bool) -> Re
         summary.missing(),
         summary.unresolved()
     );
+    if let Some(limit) = &summary.humidity_limit {
+        let seconds = limit.first_utc.rem_euclid(86400);
+        println!(
+            "  Qair above saturation at {} step(s), first at step {} ({} {:02}:{:02}:{:02} UTC): {:.6} > {:.6} g/kg. File values retained. CoLM POINT limits humidity at runtime. Check temperature, pressure and humidity.",
+            limit.count,
+            limit.first_step + 1,
+            unix_date(limit.first_utc),
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60,
+            limit.qair * 1000.,
+            limit.saturation * 1000.,
+        );
+    }
     for variable in &summary.variables {
         println!(
-            "  slot {} {}: missing={}, qc_rejected={}, short={}, long={}, interpolated={}, era5={}, unresolved={}",
+            "  slot {} {}: missing={}, qc_rejected={}, short={}, long={}, interpolated={}, nearby={}, ERA5-Land={}, external={}, derived={}, upstream={}, unresolved={}",
             variable.slot,
             variable.variable,
             variable.missing,
@@ -8214,9 +8479,33 @@ fn print_repair_summary(summary: &colm_forcing::RepairSummary, json: bool) -> Re
             variable.short_missing,
             variable.long_missing,
             variable.interpolated,
+            variable.nearby,
             variable.era5_corrected,
+            variable.external,
+            variable.derived,
+            variable.upstream,
             variable.unresolved
         );
+        for row in &variable.methods {
+            println!(
+                "    {} gap_steps={} filled={} validation={} MAE={:?} RMSE={:?} bias={:?} r={:?}",
+                row.method,
+                row.gap_steps,
+                row.filled,
+                row.validation,
+                row.mae,
+                row.rmse,
+                row.bias,
+                row.correlation
+            );
+            if let Some(r) = &row.rain {
+                println!(
+                    "      rain period={} windows={} hits={} misses={} false_alarms={} hit_mae_mm={:?} wet_mae_mm={:?} amount_mae_mm={:?} ranked={}",
+                    r.season.unwrap_or("all"), r.windows, r.hits, r.misses, r.false_alarms,
+                    r.hit_mae_mm, r.wet_mae_mm, r.amount_mae_mm, r.ranked
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -8518,10 +8807,10 @@ finally:
     lock_handle.close()
 "#;
 
-/// 删掉一个算例已有的 history 文件，返回删了几个。
+/// 新一轮运行清除旧 history。同一轮的后续年份沿用此前的输出。
 ///
 /// 目录不存在（第一次跑）返回 0，不报错。
-fn clear_history(out: &Path) -> Result<usize> {
+fn prepare_history(out: &Path, continuing_year: bool) -> Result<usize> {
     let dir = out.join("history");
     for path in [out.parent(), Some(out), Some(dir.as_path())]
         .into_iter()
@@ -8536,6 +8825,9 @@ fn clear_history(out: &Path) -> Result<usize> {
                 path.display()
             );
         }
+    }
+    if continuing_year {
+        return Ok(0);
     }
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return Ok(0);
@@ -8871,6 +9163,8 @@ mod window_tests;
 #[cfg(test)]
 #[path = "forcing_probe_tests.rs"]
 mod forcing_probe_tests;
+#[cfg(test)]
+mod station_column_tests;
 
 #[cfg(test)]
 mod spinup_replay_tests {

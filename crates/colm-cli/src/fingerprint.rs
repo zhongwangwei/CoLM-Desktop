@@ -1270,26 +1270,15 @@ pub(crate) fn full_inputs_with_progress(
             continue;
         }
         if is_material_param_field(&lower) {
-            if let Some(raw) = string_value(value) {
-                let paths = if lower == "def_solute_param_files" {
-                    colm_namelist::material_files::param_file_paths(raw)?
-                } else {
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
-                        Vec::new()
-                    } else {
-                        vec![trimmed.to_owned()]
-                    }
-                };
-                for (index, path) in paths.into_iter().enumerate() {
-                    add(
-                        &mut out,
-                        format!("model:material:{index}"),
-                        &resolve(case, path.trim_matches(['\'', '"'])),
-                        "model",
-                        progress,
-                    );
-                }
+            let paths = colm_namelist::material::param_file_paths(&doc, &key)?;
+            for (index, path) in paths.into_iter().enumerate() {
+                add(
+                    &mut out,
+                    format!("model:material:{lower}:{index}"),
+                    &resolve(case, path.trim_matches(['\'', '"'])),
+                    "model",
+                    progress,
+                );
             }
         } else if looks_like_config_path(&key) {
             if let Some(raw) = string_value(value)

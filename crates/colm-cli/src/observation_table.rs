@@ -3,8 +3,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use colm_hist::obs::EVALUATION_VARIABLES;
+use colm_forcing::civil_from_days;
+use colm_forcing::tabular::{
+    is_missing, parse_offset_cell, parse_timestamp, read_table, safe_site_name, ParsedTimestamp,
+    Row, Table,
+};
+use colm_hist::obs::{EvaluationVariable, EVALUATION_VARIABLES};
 use serde::Serialize;
+
+#[path = "observation_mds.rs"]
+mod mds;
 
 const FILL: f64 = -9999.0;
 
@@ -39,6 +47,7 @@ pub struct Probe {
     pub rows: usize,
     pub site_column: Option<String>,
     pub time_column: Option<String>,
+    pub utc_offset_column: Option<String>,
     pub sites: Vec<SiteProbe>,
     pub variables: Vec<VariableProbe>,
 }
@@ -66,82 +75,146 @@ pub struct ConvertOptions {
     pub time_column: String,
     pub site_column: Option<String>,
     pub site_name: Option<String>,
+    pub utc_offset: Option<f64>,
+    pub utc_offset_column: Option<String>,
+    pub flux_gapfill: bool,
     pub variables: Vec<VariableChoice>,
 }
 
-#[derive(Debug)]
-struct Table {
-    delimiter: char,
-    headers: Vec<Header>,
-    rows: Vec<Vec<String>>,
+#[derive(Default)]
+struct SiteRows<'a> {
+    utc: bool,
+    rows: Vec<(i64, &'a Row)>,
 }
 
-#[derive(Debug, Clone)]
-struct Header {
-    name: String,
-    units: Option<String>,
+fn offset_column(table: &Table) -> Option<usize> {
+    find_column(
+        table,
+        &[
+            "utc_offset",
+            "utc_offset_hours",
+            "tz_offset",
+            "timezone_offset",
+            "UTC偏移",
+            "时区偏移",
+            "UTC偏移小时",
+            "时区",
+        ],
+    )
 }
 
-pub fn probe(path: &Path) -> Result<Probe> {
+fn grouped_rows<'a>(
+    table: &'a Table,
+    time_idx: Option<usize>,
+    site_idx: Option<usize>,
+    fallback: &str,
+    offset_idx: Option<usize>,
+    manual_offset: Option<f64>,
+) -> Result<BTreeMap<String, SiteRows<'a>>> {
+    let mut sites = BTreeMap::<String, SiteRows>::new();
+    for row in &table.rows {
+        let site = site_idx
+            .map(|i| row.cells[i].as_str())
+            .unwrap_or(fallback)
+            .trim();
+        if site.is_empty() {
+            bail!("line {} has an empty site name", row.line);
+        }
+        let group = sites.entry(site.to_owned()).or_default();
+        let mut timestamp = 0;
+        if let Some(i) = time_idx {
+            let t = parse_time(&row.cells[i]).with_context(|| {
+                format!("line {} has an invalid time {:?}", row.line, row.cells[i])
+            })?;
+            let offset = offset_idx
+                .map(|j| parse_offset_cell(row, j))
+                .transpose()?
+                .flatten();
+            if matches!((t.offset_seconds, offset), (Some(a), Some(b)) if a != b) {
+                bail!(
+                    "line {} timestamp disagrees with UTC offset column",
+                    row.line
+                );
+            }
+            let offset = t.offset_seconds.or(offset);
+            if !group.rows.is_empty() && group.utc != offset.is_some() {
+                bail!(
+                    "line {} site {site:?} mixes timestamps with and without UTC offsets",
+                    row.line
+                );
+            }
+            group.utc = offset.is_some();
+            timestamp = t.local_seconds - offset.unwrap_or(0);
+        }
+        group.rows.push((timestamp, row));
+    }
+    if time_idx.is_some() {
+        for (site, group) in &mut sites {
+            if !group.utc && manual_offset.is_some() {
+                let zone = colm_forcing::decide_timezone(manual_offset, None, None)?;
+                let seconds = (zone.offset_hours * 3600.0).round() as i64;
+                for (time, _) in &mut group.rows {
+                    *time -= seconds;
+                }
+                group.utc = true;
+            }
+            group.rows.sort_by_key(|(time, _)| *time);
+            if let Some(pair) = group.rows.windows(2).find(|p| p[0].0 == p[1].0) {
+                bail!(
+                    "site {site:?} has duplicate timestamps at lines {} and {}",
+                    pair[0].1.line,
+                    pair[1].1.line
+                );
+            }
+        }
+    }
+    Ok(sites)
+}
+
+pub fn probe(path: &Path, columns_only: bool) -> Result<Probe> {
     let table = read_table(path)?;
     if table.rows.is_empty() {
         bail!("observation table has no data rows");
     }
-    let time_column = find_column(
-        &table.headers,
-        &["time", "timestamp", "date_time", "datetime", "date"],
+    let time_idx = find_column(
+        &table,
+        &[
+            "time",
+            "timestamp",
+            "TIMESTAMP_START",
+            "date_time",
+            "datetime",
+            "时间",
+            "日期时间",
+            "观测时间",
+            "时间戳",
+            "TIMESTAMP_END",
+            "日期",
+            "date",
+        ],
     );
-    let site_column = find_column(
-        &table.headers,
-        &["site", "site_id", "sitename", "site_name", "station"],
-    );
-    let time_idx = time_column
-        .as_ref()
-        .and_then(|name| header_index(&table, name));
-    let site_idx = site_column
-        .as_ref()
-        .and_then(|name| header_index(&table, name));
-    let mut sites: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (row_index, row) in table.rows.iter().enumerate() {
-        let site = match site_idx {
-            Some(index) => row
-                .get(index)
-                .filter(|value| !value.trim().is_empty())
-                .cloned()
-                .with_context(|| format!("row {} has an empty site name", row_index + 2))?,
-            None => stem(path),
-        };
-        let when = time_idx
-            .and_then(|i| row.get(i))
-            .cloned()
-            .unwrap_or_default();
-        if time_idx.is_some() {
-            parse_time(&when)
-                .with_context(|| format!("row {} has an invalid time", row_index + 2))?;
-        }
-        sites.entry(site).or_default().push(when);
-    }
-    let sites = sites
-        .into_iter()
-        .map(|(id, mut times)| {
-            times.sort();
-            SiteProbe {
+    let site_idx = find_column(&table, colm_forcing::tabular::SITE_ALIASES);
+    let offset_idx = offset_column(&table);
+    // The station wizard asks for column suggestions before the user picks the grouping keys.
+    let sites = if columns_only {
+        vec![]
+    } else {
+        grouped_rows(&table, time_idx, site_idx, &stem(path), offset_idx, None)?
+            .into_iter()
+            .map(|(id, group)| SiteProbe {
                 id,
-                rows: times.len(),
-                start: times.first().cloned().filter(|s| !s.is_empty()),
-                end: times.last().cloned().filter(|s| !s.is_empty()),
-            }
-        })
-        .collect();
+                rows: group.rows.len(),
+                start: time_idx.map(|_| format_time(group.rows[0].0)),
+                end: time_idx.map(|_| format_time(group.rows[group.rows.len() - 1].0)),
+            })
+            .collect()
+    };
+    let time_column = time_idx.map(|i| table.columns[i].name.clone());
+    let site_column = site_idx.map(|i| table.columns[i].name.clone());
     Ok(Probe {
-        delimiter: match table.delimiter {
-            '\t' => "tab".into(),
-            ',' => "comma".into(),
-            ';' => "semicolon".into(),
-            _ => "whitespace".into(),
-        },
+        delimiter: table.delimiter.name().into(),
         columns: table
-            .headers
+            .columns
             .iter()
             .map(|h| ColumnProbe {
                 name: h.name.clone(),
@@ -149,14 +222,14 @@ pub fn probe(path: &Path) -> Result<Probe> {
             })
             .collect(),
         rows: table.rows.len(),
+        utc_offset_column: offset_idx.map(|i| table.columns[i].name.clone()),
         site_column,
         time_column,
         sites,
         variables: EVALUATION_VARIABLES
             .iter()
             .map(|v| {
-                let column = find_column(&table.headers, &[v.observation]);
-                let qc_column = v.qc.and_then(|qc| find_column(&table.headers, &[qc]));
+                let (column, qc_column) = suggested_columns(&table, v);
                 VariableProbe {
                     name: v.observation.into(),
                     label: v.label_zh.into(),
@@ -203,6 +276,7 @@ pub fn convert_checked(
     if choices.is_empty() {
         bail!("no supported observation variables were mapped");
     }
+    let mut seen = BTreeSet::new();
     let mapped = choices
         .into_iter()
         .map(|c| {
@@ -226,49 +300,81 @@ pub fn convert_checked(
                         .with_context(|| format!("QC column {name:?} not found"))
                 })
                 .transpose()?;
+            if !seen.insert(eval.observation) {
+                bail!(
+                    "observation variable {} mapped more than once",
+                    eval.observation
+                );
+            }
+            if qc_idx == Some(value_idx) {
+                bail!("QC column cannot also supply {}", eval.observation);
+            }
+            if is_prefilled(&c.column) && qc_idx.is_none() {
+                bail!(
+                    "gap-filled observation column {:?} needs its source QC column",
+                    c.column
+                );
+            }
             Ok((c, *eval, value_idx, qc_idx))
         })
         .collect::<Result<Vec<_>>>()?;
     fs::create_dir_all(dst_dir)?;
 
-    let mut groups: BTreeMap<String, Vec<(i64, &Vec<String>)>> = BTreeMap::new();
-    for (row_index, row) in table.rows.iter().enumerate() {
-        let site = match site_idx {
-            Some(index) => row
-                .get(index)
-                .filter(|value| !value.trim().is_empty())
-                .cloned()
-                .with_context(|| format!("row {} has an empty site name", row_index + 2))?,
-            None => options.site_name.clone().unwrap_or_else(|| stem(src)),
-        };
-        let timestamp = parse_time(row.get(time_idx).map(String::as_str).unwrap_or(""))
-            .with_context(|| format!("row {} has an invalid time", row_index + 2))?;
-        groups.entry(site).or_default().push((timestamp, row));
-    }
-
+    let fallback = options.site_name.clone().unwrap_or_else(|| stem(src));
+    let offset_idx = match options.utc_offset_column.as_deref() {
+        // An explicitly cleared mapping must match the forcing import. Omitting
+        // the option still asks the standalone CLI to detect a column.
+        Some("") => None,
+        Some(name) => Some(
+            header_index(&table, name)
+                .with_context(|| format!("UTC offset column {name:?} not found"))?,
+        ),
+        None => offset_column(&table),
+    };
+    let groups = grouped_rows(
+        &table,
+        Some(time_idx),
+        site_idx,
+        &fallback,
+        offset_idx,
+        options.utc_offset,
+    )?;
     let mut safe_sites = BTreeMap::new();
     for site in groups.keys() {
-        let safe = safe_name(site);
+        let safe = safe_site_name(site)?;
         if let Some(other) = safe_sites.insert(safe.to_ascii_lowercase(), site) {
             bail!("site names {other:?} and {site:?} both map to output {safe}_Flux.nc");
         }
     }
 
+    // Check the complete batch before creating any files. A conflict on the
+    // final station must not leave earlier stations installed without a report.
+    let mut conflicts = Vec::new();
+    for site in groups.keys() {
+        let path = dst_dir.join(format!("{}_Flux.nc", safe_site_name(site)?));
+        match path.symlink_metadata() {
+            Ok(metadata) if !metadata.is_file() => {
+                bail!(
+                    "Observation destination is not a regular file: {}",
+                    path.display()
+                )
+            }
+            Ok(_) if !overwrite => conflicts.push(path.display().to_string()),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if !conflicts.is_empty() {
+        let names = conflicts.join(", ");
+        bail!("输出文件已存在：{names}；确认覆盖后重试（命令行加 --overwrite 1）/ Output already exists: {names}; confirm overwrite and retry (pass --overwrite 1 on the command line)");
+    }
+
+    let mut pending = Vec::new();
     let mut out = Vec::new();
-    for (site, mut rows) in groups {
-        rows.sort_by_key(|(t, _)| *t);
-        if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            bail!("site {site:?} has duplicate timestamps");
-        }
-        let safe = safe_name(&site);
+    for (site, SiteRows { rows, utc }) in groups {
+        let safe = safe_site_name(&site)?;
         let path = dst_dir.join(format!("{safe}_Flux.nc"));
-        if !overwrite && path.exists() {
-            bail!(
-                "输出文件已存在：{}；确认覆盖后重试（命令行加 --overwrite 1）/ Output already exists: {}; confirm overwrite and retry (pass --overwrite 1 on the command line)",
-                path.display(),
-                path.display()
-            );
-        }
         // 每次转换用唯一暂存名：并发转换（两个 GUI 任务、两个窗口）共用固定 `.nc.tmp` 时
         // 会互相写坏，而且谁先发布谁就把别人的半成品顶上去。
         let tmp = PendingOutput::new(unique_tmp_path(&path));
@@ -280,14 +386,21 @@ pub fn convert_checked(
             file.add_attribute("source_format", "tabular observation CSV/TXT")?;
             file.add_attribute("source_path", src.display().to_string().as_str())?;
             file.add_attribute("site_id", site.as_str())?;
-            file.add_attribute(
-                "time_basis",
-                "source clock labels preserved; must match paired forcing",
-            )?;
-            // 导入表格的时间列一律按**区间起点**解释（FLUXNET2015 的
-            // TIMESTAMP_START 约定）。这个口径必须写进产物：评估侧据此决定
-            // 模型区间与观测样本怎么对齐；不写就是让人猜。
-            file.add_attribute("obs_time_label_position", "start")?;
+            if utc {
+                file.add_attribute("time_basis", "UTC")?;
+                file.add_attribute("time_shown_in", "UTC")?;
+            } else {
+                file.add_attribute(
+                    "time_basis",
+                    "source clock labels preserved; must match paired forcing",
+                )?;
+            }
+            let position = if norm(&options.time_column) == "timestampend" {
+                "end"
+            } else {
+                "start"
+            };
+            file.add_attribute("obs_time_label_position", position)?;
             file.add_dimension("time", rows.len())?;
             let mut time = file.add_variable::<f64>("time", &["time"])?;
             time.put_attribute(
@@ -302,12 +415,13 @@ pub fn convert_checked(
                     .collect::<Vec<_>>(),
                 ..,
             )?;
+            let mut drivers = None;
             for (choice, eval, value_idx, qc_idx) in &mapped {
-                let source_units = table.headers[*value_idx].units.clone();
+                let source_units = table.columns[*value_idx].units.clone();
                 let raw_values = rows
                     .iter()
-                    .map(|(_, row)| parse_value(row.get(*value_idx)))
-                    .collect::<Vec<_>>();
+                    .map(|(_, row)| parse_value(&table, row, *value_idx, false))
+                    .collect::<Result<Vec<_>>>()?;
                 // **换算要真的乘上去，不能只改标签。** 以前这里把原始值原样
                 // 写进文件、再贴上规范单位，于是 `Qle [kW/m2]` 的 0.1 就变成
                 // 0.1 W/m² —— 差 1000 倍而界面完全正常。不认识的单位直接拒绝
@@ -364,8 +478,8 @@ pub fn convert_checked(
                     let qc = match qc_idx {
                         Some(i) => rows
                             .iter()
-                            .map(|(_, row)| parse_value(row.get(*i)))
-                            .collect::<Vec<_>>(),
+                            .map(|(_, row)| parse_value(&table, row, *i, true))
+                            .collect::<Result<Vec<_>>>()?,
                         None => {
                             warnings.push(format!(
                                 "{} 缺少 QC 列，已按 有限值=0/缺失=1 生成 {}",
@@ -398,14 +512,44 @@ pub fn convert_checked(
                             "source"
                         },
                     )?;
+                    if let Some(i) = qc_idx {
+                        q.put_attribute("source_column", table.columns[*i].name.as_str())?;
+                    }
                     q.set_fill_value(FILL)?;
                     q.put_values(&qc, ..)?;
+                    if options.flux_gapfill && mds::supports(eval.observation) {
+                        if generated {
+                            if source_qc(&table, &choice.column).is_some() {
+                                warnings.push(format!(
+                                    "{} 未映射已有来源 QC，已跳过通量补缺",
+                                    eval.observation
+                                ));
+                                continue;
+                            }
+                            if !mds::raw(&choice.column) {
+                                warnings.push(format!(
+                                    "{} 无来源 QC 且无法确定是否原始观测，已跳过通量补缺",
+                                    eval.observation
+                                ));
+                                continue;
+                            }
+                            warnings.push(format!(
+                                "{} 无来源 QC，通量补缺假定原始列中的有效值均为实测",
+                                eval.observation
+                            ));
+                        }
+                        let weather = match &drivers {
+                            Some(existing) => existing,
+                            None => drivers.insert(mds::drivers(&table, &rows, &mut warnings)?),
+                        };
+                        warnings.push(mds::write(&mut file, eval, &times, weather, &values, &qc)?);
+                    }
                 }
             }
             file.close()
                 .with_context(|| format!("cannot close {}", tmp.path().display()))?;
         }
-        tmp.install(&path, overwrite)?;
+        pending.push(tmp);
         out.push(ConvertedSite {
             site,
             path,
@@ -418,6 +562,10 @@ pub fn convert_checked(
                 .collect(),
             warnings,
         });
+    }
+    // A malformed value in a later station must also leave prior files intact.
+    for (tmp, station) in pending.into_iter().zip(&out) {
+        tmp.install(&station.path, overwrite)?;
     }
     Ok(out)
 }
@@ -528,172 +676,126 @@ fn install_converted_file_with_link(
     }
 }
 
+fn is_prefilled(name: &str) -> bool {
+    let name = norm(name);
+    name.ends_with("filled")
+        || matches!(
+            name.as_str(),
+            "lef"
+                | "hf"
+                | "neef"
+                | "lefmds"
+                | "hfmds"
+                | "gfmds"
+                | "neefmds"
+                | "neevutref"
+                | "neecutref"
+        )
+}
+
+fn source_qc(table: &Table, column: &str) -> Option<usize> {
+    find_column(table, &[&format!("{column}_qc"), &format!("{column}质控")])
+}
+
+fn suggested_columns(
+    table: &Table,
+    variable: &EvaluationVariable,
+) -> (Option<String>, Option<String>) {
+    let aliases: &[&str] = match variable.observation {
+        "Qle" => &["LE", "潜热", "LE_F_MDS"],
+        "Qh" => &["H", "感热", "H_F_MDS"],
+        "Qg" => &["G", "土壤热通量", "G_F_MDS"],
+        "Rnet" => &["NETRAD", "Rn"],
+        "SWup" => &["SW_OUT"],
+        "NEE" => &["NEE_VUT_REF", "NEE_CUT_REF", "NEE_F_MDS"],
+        "GPP" => &["GPP_NT_VUT_REF", "总初级生产力"],
+        "GPP_DT" => &["GPP_DT_VUT_REF"],
+        "Resp" => &["RECO_NT_VUT_REF", "RECO"],
+        _ => &[],
+    };
+    for alias in [variable.observation, variable.label_zh]
+        .iter()
+        .chain(aliases)
+    {
+        if let Some(i) = header_index(table, alias) {
+            let column = &table.columns[i].name;
+            let qc = variable
+                .qc
+                .and_then(|_| source_qc(table, column))
+                .map(|j| table.columns[j].name.clone());
+            // FLUXNET 提供的插补序列必须能区分实测样本，不能生成全有效掩码。
+            if qc.is_some() || !is_prefilled(column) {
+                return (Some(column.clone()), qc);
+            }
+        }
+    }
+    (None, None)
+}
+
 fn inferred_choices(table: &Table) -> Vec<VariableChoice> {
     EVALUATION_VARIABLES
         .iter()
         .filter_map(|v| {
-            let column = find_column(&table.headers, &[v.observation])?;
-            let qc_column = v.qc.and_then(|qc| find_column(&table.headers, &[qc]));
+            let (column, qc_column) = suggested_columns(table, v);
             Some(VariableChoice {
                 name: v.observation.into(),
-                column,
+                column: column?,
                 qc_column,
             })
         })
         .collect()
 }
 
-fn read_table(path: &Path) -> Result<Table> {
-    let text =
-        fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let header_line = lines.next().context("table is empty")?;
-    let delimiter = detect_delimiter(header_line);
-    let headers = split_line(header_line, delimiter)
-        .into_iter()
-        .map(parse_header)
-        .collect::<Vec<_>>();
-    if headers.is_empty() {
-        bail!("table has no columns");
-    }
-    let rows = lines
-        .map(|line| split_line(line, delimiter))
-        .filter(|r| r.iter().any(|c| !c.trim().is_empty()))
-        .collect::<Vec<_>>();
-    Ok(Table {
-        delimiter,
-        headers,
-        rows,
-    })
-}
-
-fn detect_delimiter(line: &str) -> char {
-    [',', '\t', ';']
-        .into_iter()
-        .max_by_key(|d| line.matches(*d).count())
-        .filter(|d| line.matches(*d).count() > 0)
-        .unwrap_or(' ')
-}
-
-fn split_line(line: &str, delimiter: char) -> Vec<String> {
-    if delimiter == ' ' {
-        return line.split_whitespace().map(str::to_string).collect();
-    }
-    let mut out = Vec::new();
-    let (mut cell, mut quoted) = (String::new(), false);
-    for ch in line.chars() {
-        if ch == '"' {
-            quoted = !quoted;
-            continue;
-        }
-        if ch == delimiter && !quoted {
-            out.push(cell.trim().to_string());
-            cell.clear();
-        } else {
-            cell.push(ch);
-        }
-    }
-    out.push(cell.trim().to_string());
-    out
-}
-
-fn parse_header(raw: String) -> Header {
-    let raw = raw.trim().to_string();
-    if let Some((name, rest)) = raw.split_once('[') {
-        return Header {
-            name: name.trim().to_string(),
-            units: rest.split_once(']').map(|(u, _)| u.trim().to_string()),
-        };
-    }
-    if let Some((name, rest)) = raw.split_once('(') {
-        return Header {
-            name: name.trim().to_string(),
-            units: rest.split_once(')').map(|(u, _)| u.trim().to_string()),
-        };
-    }
-    Header {
-        name: raw,
-        units: None,
-    }
-}
-
 fn header_index(table: &Table, name: &str) -> Option<usize> {
     let wanted = norm(name);
-    table.headers.iter().position(|h| norm(&h.name) == wanted)
+    table.columns.iter().position(|h| norm(&h.name) == wanted)
 }
 
-fn find_column(headers: &[Header], aliases: &[&str]) -> Option<String> {
-    let wanted = aliases.iter().map(|a| norm(a)).collect::<BTreeSet<_>>();
-    headers
-        .iter()
-        .find(|h| wanted.contains(&norm(&h.name)))
-        .map(|h| h.name.clone())
+fn find_column(table: &Table, aliases: &[&str]) -> Option<usize> {
+    aliases.iter().find_map(|name| header_index(table, name))
 }
 
 fn norm(s: &str) -> String {
     s.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
+        .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }
 
-fn parse_value(value: Option<&String>) -> f64 {
-    let Some(value) = value.map(|v| v.trim()).filter(|v| !v.is_empty()) else {
-        return FILL;
-    };
-    match value.parse::<f64>() {
-        Ok(v) if v.is_finite() && v > FILL + 1.0 => v,
-        _ => FILL,
+fn parse_value(table: &Table, row: &Row, index: usize, qc: bool) -> Result<f64> {
+    let raw = row.cells[index].trim();
+    if is_missing(raw) {
+        return Ok(FILL);
     }
+    let name = &table.columns[index].name;
+    let value = raw
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .with_context(|| {
+            format!(
+                "line {} column {name:?} contains invalid number {raw:?}",
+                row.line
+            )
+        })?;
+    if qc && value != FILL && (value < 0.0 || value.fract() != 0.0) {
+        bail!(
+            "line {} QC column {name:?} requires a non-negative integer, got {raw:?}",
+            row.line
+        );
+    }
+    Ok(value)
 }
 
-fn parse_time(value: &str) -> Result<i64> {
-    let s = value
-        .trim()
-        .trim_end_matches('Z')
-        .replace('T', " ")
-        .replace('/', "-");
-    let (date, time) = s.split_once(' ').unwrap_or((&s, "00:00:00"));
-    let d = date
-        .split('-')
-        .map(str::parse::<i32>)
-        .collect::<Result<Vec<_>, _>>()?;
-    if d.len() != 3 {
-        bail!("unsupported time {value:?}");
+fn parse_time(value: &str) -> Result<ParsedTimestamp> {
+    // 历史观测文件允许秒的小数部分，导入仍按整秒对齐。
+    if let Some((whole, fraction)) = value.split_once('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if whole.matches(':').count() == 2 && digits > 0 {
+            return parse_timestamp(&format!("{whole}{}", &fraction[digits..]));
+        }
     }
-    let mut t = time
-        .split(':')
-        .map(|part| part.split('.').next().unwrap_or(part).parse::<i32>())
-        .collect::<Result<Vec<_>, _>>()?;
-    while t.len() < 3 {
-        t.push(0);
-    }
-    if t.len() != 3 {
-        bail!("unsupported time {value:?}");
-    }
-    let (year, month, day) = (d[0], d[1], d[2]);
-    if !(1..=12).contains(&month)
-        || day < 1
-        || day > days_in_month(year, month as u32) as i32
-        || !(0..=23).contains(&t[0])
-        || !(0..=59).contains(&t[1])
-        || !(0..=59).contains(&t[2])
-    {
-        bail!("unsupported time {value:?}");
-    }
-    Ok(days_from_civil(year, month as u32, day as u32) * 86_400
-        + t[0] as i64 * 3600
-        + t[1] as i64 * 60
-        + t[2] as i64)
-}
-
-fn days_in_month(year: i32, month: u32) -> u32 {
-    match month {
-        4 | 6 | 9 | 11 => 30,
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-        2 => 28,
-        _ => 31,
-    }
+    parse_timestamp(value)
 }
 
 fn format_time(seconds: i64) -> String {
@@ -708,61 +810,11 @@ fn format_time(seconds: i64) -> String {
     )
 }
 
-fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
-    let y = y - (m <= 2) as i32;
-    let era = (if y >= 0 { y } else { y - 399 }) / 400;
-    let yoe = (y - era * 400) as u32;
-    let mp = m as i32 + if m > 2 { -3 } else { 9 };
-    let doy = (153 * mp as u32 + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era as i64 * 146097 + doe as i64 - 719468
-}
-
-fn civil_from_days(z: i64) -> (i32, u32, u32) {
-    let z = z + 719468;
-    let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
-    let doe = (z - era * 146097) as u32;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe as i32 + era as i32 * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (y + (m <= 2) as i32, m, d)
-}
-
-fn safe_name(s: &str) -> String {
-    let cleaned = s
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-    cleaned.trim_matches('_').to_string().if_empty("site")
-}
-
 fn stem(path: &Path) -> String {
     path.file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("site")
         .to_string()
-}
-
-trait IfEmpty {
-    fn if_empty(self, fallback: &str) -> String;
-}
-impl IfEmpty for String {
-    fn if_empty(self, fallback: &str) -> String {
-        if self.is_empty() {
-            fallback.into()
-        } else {
-            self
-        }
-    }
 }
 
 #[cfg(test)]
@@ -865,7 +917,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let src = dir.join("obs.csv");
         fs::write(&src, "time,site,Qle,Qh,Qh_qc\n2020-01-01 08:00:00,A,10,20,0\n2020-01-01 08:30:00,A,,21,0\n2020-01-01 08:00:00,B,30,40,0\n").unwrap();
-        let p = probe(&src).unwrap();
+        let p = probe(&src, false).unwrap();
         assert_eq!(p.rows, 3);
         assert_eq!(p.site_column.as_deref(), Some("site"));
         assert!(p
@@ -879,6 +931,9 @@ mod tests {
                 time_column: "time".into(),
                 site_column: Some("site".into()),
                 site_name: None,
+                utc_offset: None,
+                flux_gapfill: false,
+                utc_offset_column: None,
                 variables: vec![],
             },
         )
@@ -908,13 +963,258 @@ mod tests {
     }
 
     #[test]
+    fn fluxnet_and_chinese_observations_use_the_source_qc_and_utc() {
+        let _netcdf_guard = crate::netcdf_test_guard();
+        let dir = std::env::temp_dir().join(format!("colm_obs_flux_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("obs.csv");
+        fs::write(&src, "\u{feff}# station file\n站号,TIMESTAMP_START,时区,LE_F_MDS,LE_F_MDS_QC,LE,感热通量,感热通量质控,NEE_VUT_REF,NEE_VUT_REF_QC\n\
+            \"站,\"\"甲\"\"\",202407010800,8,101,1,NA,20,0,-2,1\n\
+            \"站,\"\"甲\"\"\",2024-07-01T08:30:00+08:00,8,120,0,120,23,1,-1,0\n").unwrap();
+        let probe = probe(&src, false).unwrap();
+        assert_eq!(probe.sites[0].id, "站,\"甲\"");
+        assert_eq!(probe.sites[0].start.as_deref(), Some("2024-07-01 00:00:00"));
+        let le = probe.variables.iter().find(|v| v.name == "Qle").unwrap();
+        assert_eq!(le.column.as_deref(), Some("LE"));
+        assert!(le.qc_column.is_none());
+        let out = convert_checked(
+            &src,
+            &dir.join("Observation"),
+            &ConvertOptions {
+                time_column: probe.time_column.unwrap(),
+                site_column: probe.site_column,
+                site_name: None,
+                utc_offset: None,
+                flux_gapfill: false,
+                utc_offset_column: None,
+                variables: vec![],
+            },
+            true,
+        )
+        .unwrap();
+        let file = netcdf::open(&out[0].path).unwrap();
+        assert_eq!(
+            global_text_attr(&file, "time_basis").as_deref(),
+            Some("UTC")
+        );
+        assert_eq!(
+            file.variable("Qle")
+                .unwrap()
+                .get_values::<f64, _>(..)
+                .unwrap(),
+            vec![FILL, 120.]
+        );
+        assert_eq!(
+            file.variable("Qh_qc")
+                .unwrap()
+                .get_values::<f64, _>(..)
+                .unwrap(),
+            vec![0., 1.]
+        );
+        assert_eq!(
+            text_attr(&file, "NEE_qc", "source_column").as_deref(),
+            Some("NEE_VUT_REF_QC")
+        );
+        assert_eq!(
+            file.variable("NEE_qc")
+                .unwrap()
+                .get_values::<f64, _>(..)
+                .unwrap(),
+            vec![1., 0.]
+        );
+        drop(file);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn observation_clear_offset_and_use_paired_station_name() {
+        let _netcdf_guard = crate::netcdf_test_guard();
+        let dir = std::env::temp_dir().join(format!("colm_obs_pair_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("FLX_CN-ABC_FLUXNET-CH4_hourly.csv");
+        fs::write(&src, "time,utc_offset,H\n202407010800,8,10\n").unwrap();
+        let mut options = ConvertOptions {
+            time_column: "time".into(),
+            site_column: None,
+            site_name: Some("CN-ABC".into()),
+            utc_offset: Some(0.0),
+            flux_gapfill: false,
+            utc_offset_column: Some(String::new()),
+            variables: vec![],
+        };
+        let out = convert_checked(&src, &dir, &options, true).unwrap();
+        assert_eq!(out[0].path, dir.join("CN-ABC_Flux.nc"));
+        assert_eq!(out[0].start, "2024-07-01 08:00:00");
+        options.utc_offset_column = None;
+        let auto = convert_checked(&src, &dir, &options, true).unwrap();
+        assert_eq!(auto[0].start, "2024-07-01 00:00:00");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn observation_checks_all_destinations_and_values_before_installing_any() {
+        let _netcdf_guard = crate::netcdf_test_guard();
+        let dir = std::env::temp_dir().join(format!("colm_obs_batch_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("obs.csv");
+        let dst = dir.join("Observation");
+        fs::create_dir(&dst).unwrap();
+        let options = ConvertOptions {
+            time_column: "time".into(),
+            site_column: Some("site".into()),
+            site_name: None,
+            utc_offset: None,
+            flux_gapfill: false,
+            utc_offset_column: None,
+            variables: vec![],
+        };
+        fs::write(&src, "time,site,H\n202407010800,A,10\n202407010800,B,11\n").unwrap();
+        let a = dst.join("A_Flux.nc");
+        let b = dst.join("B_Flux.nc");
+        fs::write(&b, b"prior B").unwrap();
+        let err = convert(&src, &dst, &options).unwrap_err();
+        assert!(err.to_string().contains("B_Flux.nc"));
+        assert!(!a.exists());
+        fs::write(&a, b"prior A").unwrap();
+        fs::write(&src, "time,site,H\n202407010800,A,10\n202407010800,B,bad\n").unwrap();
+        assert!(convert_checked(&src, &dst, &options, true).is_err());
+        assert_eq!(fs::read(&a).unwrap(), b"prior A");
+        assert_eq!(fs::read(&b).unwrap(), b"prior B");
+        assert_eq!(fs::read_dir(&dst).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn observation_manual_offset_only_applies_without_explicit_offsets() {
+        let _netcdf_guard = crate::netcdf_test_guard();
+        let dir = std::env::temp_dir().join(format!("colm_obs_tz_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("obs.csv");
+        let mut options = ConvertOptions {
+            time_column: "TIMESTAMP_END".into(),
+            site_column: Some("site".into()),
+            site_name: None,
+            utc_offset: Some(5.5),
+            flux_gapfill: false,
+            utc_offset_column: Some("LocalHours".into()),
+            variables: vec![],
+        };
+        fs::write(&src, "TIMESTAMP_END,site,LocalHours,LE\n202407010530,A,,10\n202407010800,B,8,11\n202407010000Z,C,,12\n").unwrap();
+        let out = convert_checked(&src, &dir.join("Observation"), &options, true).unwrap();
+        assert_eq!(out.len(), 3);
+        for result in out {
+            assert_eq!(result.start, "2024-07-01 00:00:00");
+            let f = netcdf::open(result.path).unwrap();
+            assert_eq!(
+                global_text_attr(&f, "obs_time_label_position").as_deref(),
+                Some("end")
+            );
+            assert_eq!(global_text_attr(&f, "time_basis").as_deref(), Some("UTC"));
+        }
+        options.utc_offset = Some(15.);
+        assert!(convert(&src, &dir, &options)
+            .unwrap_err()
+            .to_string()
+            .contains("UTC offset"));
+        options.utc_offset_column = Some("wrong".into());
+        assert!(convert(&src, &dir, &options)
+            .unwrap_err()
+            .to_string()
+            .contains("wrong"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_inconsistent_clocks_bad_values_and_unqualified_filled_flux() {
+        let _netcdf_guard = crate::netcdf_test_guard();
+        let dir = std::env::temp_dir().join(format!("colm_obs_format_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("obs.csv");
+        let options = ConvertOptions {
+            time_column: "time".into(),
+            site_column: None,
+            site_name: None,
+            utc_offset: None,
+            flux_gapfill: false,
+            utc_offset_column: None,
+            variables: vec![],
+        };
+        for (text, expected) in [
+            ("time,utc_offset,H\n202407010800Z,8,10\n", "disagrees"),
+            (
+                "time,H\n202407010000Z,10\n202407010800+0800,20\n",
+                "duplicate timestamps",
+            ),
+            (
+                "time,H\n202407010000Z,10\n202407010800,20\n",
+                "mixes timestamps",
+            ),
+            ("time,H,h\n202407010000,10,20\n", "duplicate column"),
+            ("time,H\n202407010000,10,20\n", "line 2"),
+            ("# comment\ntime,H\n202407010000,oops\n", "line 3 column"),
+            ("time,H,H_QC\n202407010000,42,1.5\n", "QC column"),
+        ] {
+            fs::write(&src, text).unwrap();
+            let err = convert(&src, &dir.join("Observation"), &options).unwrap_err();
+            assert!(format!("{err:#}").contains(expected), "{err:#}");
+        }
+        fs::write(&src, "time,H_F_MDS\n202407010000,23\n").unwrap();
+        assert!(probe(&src, false)
+            .unwrap()
+            .variables
+            .iter()
+            .all(|v| v.column.is_none()));
+        let explicit = ConvertOptions {
+            variables: vec![VariableChoice {
+                name: "Qh".into(),
+                column: "H_F_MDS".into(),
+                qc_column: None,
+            }],
+            ..options
+        };
+        assert!(convert(&src, &dir.join("Observation"), &explicit)
+            .unwrap_err()
+            .to_string()
+            .contains("source QC"));
+        assert!(!dir.join("Observation/obs_Flux.nc").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn custom_station_codes_allow_column_selection_before_grouping() {
+        let dir = std::env::temp_dir().join(format!("colm_obs_custom_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("observations.csv");
+        let text = "time,towerTag,Qle\n202407010000,001,10\n202407010000,002,20\n";
+        fs::write(&src, text).unwrap();
+        assert!(probe(&src, false)
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate"));
+        let p = probe(&src, true).unwrap();
+        assert!(p.sites.is_empty());
+        assert!(p
+            .variables
+            .iter()
+            .any(|v| v.column.as_deref() == Some("Qle")));
+        fs::write(&src, text.replace("towerTag", "站点编码")).unwrap();
+        let grouped = probe(&src, false).unwrap();
+        assert_eq!(grouped.sites.len(), 2);
+        assert_eq!(grouped.sites[0].id, "001");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn rejects_invalid_or_ambiguous_times() {
         let _netcdf_guard = crate::netcdf_test_guard();
         assert!(parse_time("2021-02-29 00:00:00").is_err());
         assert!(parse_time("2020-02-29 24:00:00").is_err());
         assert_eq!(
-            parse_time("2020/02/29T00:00:00.500Z").unwrap(),
-            parse_time("2020-02-29 00:00:00").unwrap()
+            parse_time("2020/02/29T00:00:00.500Z")
+                .unwrap()
+                .local_seconds,
+            parse_time("2020-02-29 00:00:00").unwrap().local_seconds
         );
 
         let dir = std::env::temp_dir().join(format!("colm_obs_reject_{}", std::process::id()));
@@ -930,6 +1230,9 @@ mod tests {
             time_column: "time".into(),
             site_column: Some("site".into()),
             site_name: None,
+            utc_offset: None,
+            flux_gapfill: false,
+            utc_offset_column: None,
             variables: vec![VariableChoice {
                 name: "Qle".into(),
                 column: "Qle".into(),
@@ -970,6 +1273,9 @@ mod tests {
                 time_column: "time".into(),
                 site_column: Some("site".into()),
                 site_name: None,
+                utc_offset: None,
+                flux_gapfill: false,
+                utc_offset_column: None,
                 variables: vec![],
             },
         )
@@ -1060,6 +1366,9 @@ mod tests {
                 time_column: "time".into(),
                 site_column: Some("site".into()),
                 site_name: None,
+                utc_offset: None,
+                flux_gapfill: false,
+                utc_offset_column: None,
                 variables: vec![],
             },
         )
@@ -1110,6 +1419,9 @@ mod tests {
             time_column: "time".into(),
             site_column: Some("site".into()),
             site_name: None,
+            utc_offset: None,
+            flux_gapfill: false,
+            utc_offset_column: None,
             variables: vec![],
         };
         let error = convert(&src, &dir.join("Observation"), &options)

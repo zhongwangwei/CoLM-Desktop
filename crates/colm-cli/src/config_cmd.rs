@@ -63,27 +63,30 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-fn discover_year_namelists(case_dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(case_dir)
-        .with_context(|| format!("cannot list {}", case_dir.display()))?
-    {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if let Some(stem) = name_str
-            .strip_prefix("case_")
-            .and_then(|s| s.strip_suffix(".nml"))
-        {
-            if stem.len() >= 4 && stem.bytes().all(|b| b.is_ascii_digit()) {
-                files.push(entry.path());
-            }
-        }
+// Only this render's files belong to the run. A previous run can span more years.
+fn year_namelists(case: &colm_config::RenderedCase) -> impl Iterator<Item = &PathBuf> {
+    case.files.iter().filter(|path| {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("case_"))
+            .and_then(|n| n.strip_suffix(".nml"))
+            .is_some_and(|year| year.len() >= 4 && year.bytes().all(|c| c.is_ascii_digit()))
+    })
+}
+
+// Each local segment runs in a child CLI. A branch starts a new history even
+// though it also uses --stage colm. Only later years continue the same series.
+pub(super) const CONTINUATION_CASE: &str = "COLM_YEARLY_CONTINUATION_CASE";
+
+fn select_local_stage(cmd: &mut Command, case: &Path, branched: bool, segment: usize) {
+    if branched || segment > 0 {
+        cmd.args(["--stage", "colm"]);
     }
-    files.sort();
-    Ok(files)
+    if segment > 0 {
+        cmd.env(CONTINUATION_CASE, case);
+    } else {
+        cmd.env_remove(CONTINUATION_CASE);
+    }
 }
 
 fn branch_local_from_spinup(
@@ -129,7 +132,8 @@ fn run_local_case_cmd(
     kernel: &str,
     cfg: &colm_config::ColmConfig,
     opts: &Opts,
-    stage_override: Option<&str>,
+    branched: bool,
+    segment: usize,
 ) -> Result<()> {
     let mut cmd = Command::new(exe);
     cmd.arg("run")
@@ -154,9 +158,7 @@ fn run_local_case_cmd(
             cmd.arg("--workspace-root").arg(ws_root);
         }
     }
-    if let Some(st) = stage_override {
-        cmd.arg("--stage").arg(st);
-    }
+    select_local_stage(&mut cmd, case_dir, branched, segment);
     let status = cmd
         .status()
         .with_context(|| format!("failed to run case {}", case_dir.display()))?;
@@ -408,27 +410,16 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
             }
         }
 
-        let year_nmls = if cfg.time.segment == colm_config::SegmentMode::Yearly {
-            discover_year_namelists(&case.dir)?
-        } else {
-            Vec::new()
-        };
-
-        if !year_nmls.is_empty() {
-            for (idx, year_nml) in year_nmls.iter().enumerate() {
+        let mut years = year_namelists(case).peekable();
+        if years.peek().is_some() {
+            for (idx, year_nml) in years.enumerate() {
                 std::fs::copy(year_nml, case.dir.join("case.nml")).with_context(|| {
                     format!("failed to activate {} as case.nml", year_nml.display())
                 })?;
-                let stage_override = if idx == 0 && !branched {
-                    None
-                } else {
-                    Some("colm")
-                };
-                run_local_case_cmd(&exe, &case.dir, &kernel, cfg, opts, stage_override)?;
+                run_local_case_cmd(&exe, &case.dir, &kernel, cfg, opts, branched, idx)?;
             }
         } else {
-            let stage_override = if branched { Some("colm") } else { None };
-            run_local_case_cmd(&exe, &case.dir, &kernel, cfg, opts, stage_override)?;
+            run_local_case_cmd(&exe, &case.dir, &kernel, cfg, opts, branched, 0)?;
         }
 
         if is_spinup {
@@ -546,6 +537,58 @@ fn cmd_export(opts: &Opts, pos_offset: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortened_yearly_run_only_uses_current_render() {
+        let dir = std::env::temp_dir().join(format!("colm-year-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let source = r#"
+api_version: colm/v1
+name: Demo
+paths: {root: .}
+case:
+  kind: single_point
+  single_point: {lon: 11.3, lat: 47.1}
+time:
+  run: {start: 2008-12-31, end: 2010-01-01}
+  segment: yearly
+"#;
+        let render = |s| {
+            let config = colm_config::parse_config_str(s).unwrap();
+            render_project(&config, Some(&dir)).unwrap().cases.remove(0)
+        };
+        render(source);
+        let case = render(
+            &source
+                .replace("2008-12-31", "2009-01-01")
+                .replace("2010-01-01", "2009-12-31"),
+        );
+        assert_eq!(
+            year_namelists(&case).cloned().collect::<Vec<_>>(),
+            [case.dir.join("case_2009.nml")]
+        );
+        assert!(case.dir.join("case_2008.nml").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_following_segments_keep_history_even_when_branching() {
+        let case = Path::new("cases/Demo");
+        for branched in [false, true] {
+            for segment in 0..=2 {
+                let mut cmd = Command::new("colm-cli");
+                select_local_stage(&mut cmd, case, branched, segment);
+                let colm_only = cmd.get_args().any(|arg| arg == "colm");
+                assert_eq!(colm_only, branched || segment > 0);
+                let continuation = cmd
+                    .get_envs()
+                    .find(|(k, _)| *k == CONTINUATION_CASE)
+                    .unwrap()
+                    .1;
+                assert_eq!(continuation, (segment > 0).then_some(case.as_os_str()));
+            }
+        }
+    }
 
     #[test]
     fn cli_config_init_and_validate_round_trip() {

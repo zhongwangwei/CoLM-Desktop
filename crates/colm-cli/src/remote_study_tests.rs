@@ -311,14 +311,7 @@ fn fetch_fixture() -> (
     PathBuf,
     study::state::StudyState,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "colm-fetch-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = temporary_dir("fetch");
     std::fs::create_dir_all(root.join("site")).unwrap();
     std::fs::write(root.join("site/case.nml"), "&nl_colm\n DEF_CASE_NAME='site'\n DEF_dir_output='out'\n DEF_forcing_namelist='forcing.nml'\n DEF_TUNING_CNFAC=0.5\n/\n").unwrap();
     std::fs::write(root.join("site/forcing.nml"), "&nl_colm_forcing\n/\n").unwrap();
@@ -573,15 +566,18 @@ fn the_job_probe_tells_a_lost_submission_from_one_on_the_server() {
 // ---- P1-7a：研究资产清单覆盖所有观测源 ----
 
 fn temporary_dir(tag: &str) -> PathBuf {
+    // Parallel tests can see the same clock tick on macOS.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
-        "colm-{tag}-{}-{}",
+        "colm-{tag}-{}-{}-{}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
     ));
-    std::fs::create_dir_all(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
     path
 }
 

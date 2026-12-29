@@ -942,3 +942,41 @@ fn replay_checks_recorded_non_forcing_inputs_and_never_requires_forcing() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn full_inputs_track_each_material_family_and_each_solute() {
+    let root = temp_dir("material-files");
+    std::fs::write(
+        root.join("case.nml"),
+        "&nl_colm
+ DEF_ISOTOPE_PARAM_FILE='iso.nml'
+ DEF_SOLUTE_PARAM_FILES='a.nml,b.nml'
+ DEF_SEDIMENT_PARAM_FILE='sed.nml'
+ DEF_METHANE_PARAM_FILE='ch4.nml'
+/
+",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("forcing.nml"),
+        "&nl_colm_forcing\n DEF_dir_forcing='met/'\n/\n",
+    )
+    .unwrap();
+    for name in ["iso.nml", "a.nml", "b.nml", "sed.nml", "ch4.nml"] {
+        std::fs::write(root.join(name), "&nl_colm_mt_forcing\n/\n").unwrap();
+    }
+    let before = full_inputs(&root).unwrap();
+    assert_eq!(
+        before
+            .files
+            .values()
+            .filter(|f| f.category == "model")
+            .count(),
+        5
+    );
+    let guard = full_input_guard(&root, &before).unwrap();
+    std::fs::write(root.join("iso.nml"), "&nl_colm_mt_forcing\n/\n! changed\n").unwrap();
+    assert!(!same_payloads(&before, &full_inputs(&root).unwrap()));
+    assert!(verify_input_guard(&root, &before, &guard).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
