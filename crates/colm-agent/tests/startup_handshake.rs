@@ -124,3 +124,48 @@ fn missing_key_is_rejected_before_turn_acceptance() {
         .any(|e| e["type"] == "turn_started" || e["type"] == "tool_call"));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[cfg(unix)]
+#[test]
+fn busy_configure_is_rejected_without_blocking_cancel() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("colm-busy-configure-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let stub = root.join("claude");
+    std::fs::write(&stub, "#!/bin/sh\nexec /bin/sleep 3\n").unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_colm-agent"))
+        .env("PATH", &root)
+        .arg("--data-dir")
+        .arg(&root)
+        .arg("--cli")
+        .arg(env!("CARGO_BIN_EXE_colm-agent"))
+        .arg("--key-file")
+        .arg(root.join("keys.json"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut configure = json!({"type":"configure", "provider":{"base_url":"https://example.invalid", "model":"offline"}, "project_root":root, "backend":"claude_code"});
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, "{configure}").unwrap();
+    writeln!(input, "{}", json!({"type":"user_message", "text":"test"})).unwrap();
+    configure["startup_id"] = json!("busy");
+    writeln!(input, "{configure}").unwrap();
+    writeln!(input, "{}", json!({"type":"cancel"})).unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let reply = stdout
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["startup_id"] == "busy")
+        .unwrap();
+    assert_eq!(reply["type"], "error", "{stdout}");
+    assert!(
+        reply["message"].as_str().unwrap().contains("reconfiguring"),
+        "{stdout}"
+    );
+}

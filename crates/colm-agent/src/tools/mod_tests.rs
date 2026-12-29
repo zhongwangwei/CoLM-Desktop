@@ -183,3 +183,32 @@ fn current_page_kernel_clears_or_replaces_startup_default_without_a_model() {
     );
     assert!(state(json!("relative/kernel")).selected_context().is_err());
 }
+
+#[test]
+fn cli_history_paths_are_isolated_and_unset_overrides_are_removed() {
+    let mut context = ToolContext::default();
+    let standalone = context.cli_command();
+    context.history_paths = Some(HistoryPaths {
+        history_desktop_path: Some("/repos/desktop".into()),
+        history_upstream_path: Some("  ".into()),
+    });
+    let first = context.cli_command();
+    context.history_paths = Some(HistoryPaths::default());
+    let second = context.cli_command();
+    let env = |cmd: &Command| {
+        cmd.get_envs()
+            .filter(|(k, _)| k.to_string_lossy().starts_with("COLM_HISTORY_"))
+            .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let desktop = std::ffi::OsStr::new("COLM_HISTORY_DESKTOP_PATH");
+    let upstream = std::ffi::OsStr::new("COLM_HISTORY_UPSTREAM_PATH");
+    assert!(env(&standalone).is_empty());
+    assert_eq!(
+        env(&first)[desktop].as_deref(),
+        Some(std::ffi::OsStr::new("/repos/desktop"))
+    );
+    assert_eq!(env(&first)[upstream], None);
+    assert_eq!(env(&second)[desktop], None);
+    assert_eq!(env(&second)[upstream], None);
+}

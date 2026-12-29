@@ -59,7 +59,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == '/api/permission/saved': self.send({'data': []})
         elif path == '/api/session/ses_mock': self.send({'data': {k: v for k, v in state.items() if k in ['id', 'projectID', 'location', 'permissions']}})
         elif path == '/api/session/ses_mock/permission': self.send({'data': state['pending']})
-        elif path == '/api/session/ses_mock/message': self.send({'data': list(reversed(state['messages'])), 'cursor': {}})
+        elif path == '/api/session/ses_mock/message':
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            assert query['order'] == ['desc']
+            rows = list(reversed(state['messages']))
+            if 'cursor' in query:
+                assert query['cursor'] == ['page+2']
+                self.send({'data': rows[1:], 'cursor': {}})
+            else:
+                self.send({'data': rows[:1], 'cursor': {'next': 'page+2'} if len(rows) > 1 else {}})
         elif path == '/api/event':
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')

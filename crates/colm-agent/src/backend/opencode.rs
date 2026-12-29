@@ -217,13 +217,19 @@ struct Server {
 }
 impl Drop for Server {
     fn drop(&mut self) {
-        self.child.stdin.take();
-        let deadline = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < deadline {
-            if self.child.try_wait().ok().flatten().is_some() {
-                break;
+        // On Windows keep the parent alive until taskkill has found its children.
+        #[cfg(windows)]
+        crate::tools::terminate(&mut self.child);
+        #[cfg(not(windows))]
+        {
+            self.child.stdin.take();
+            let deadline = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < deadline {
+                if self.child.try_wait().ok().flatten().is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(Duration::from_millis(20));
         }
         #[cfg(unix)]
         {
@@ -758,7 +764,7 @@ fn current_messages(server: &Server, id: &str, user_id: &str) -> Result<Vec<Valu
             return Ok(Vec::new());
         };
         let encoded: String = cursor.bytes().map(|b| format!("%{b:02X}")).collect();
-        path = format!("/api/session/{id}/message?limit=100&cursor={encoded}");
+        path = format!("/api/session/{id}/message?limit=100&order=desc&cursor={encoded}");
     }
     bail!("OpenCode turn exceeds the message reconciliation limit")
 }

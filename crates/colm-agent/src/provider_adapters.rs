@@ -138,6 +138,24 @@ fn save_state(c: &ProviderConfig, items: Value) -> Option<Value> {
     )
 }
 
+fn push_anthropic_user(input: &mut Vec<Value>, block: Value) {
+    if let Some(blocks) = input
+        .last_mut()
+        .filter(|last| last["role"] == "user")
+        .and_then(|last| last["content"].as_array_mut())
+    {
+        // Anthropic requires every tool result before any user text.
+        if block["type"] == "tool_result" {
+            let index = blocks.partition_point(|b| b["type"] == "tool_result");
+            blocks.insert(index, block);
+        } else {
+            blocks.push(block);
+        }
+    } else {
+        input.push(json!({"role":"user","content":[block]}));
+    }
+}
+
 pub(super) fn native_body(
     c: &ProviderConfig,
     messages: &[Message],
@@ -148,24 +166,55 @@ pub(super) fn native_body(
     for message in messages {
         match message {
             Message::System { content } => system.push(content.clone()),
+            Message::User { content } if c.api_format == ApiFormat::Anthropic => {
+                push_anthropic_user(&mut input, json!({"type":"text","text":content}))
+            }
             Message::User { content } => input.push(json!({"role":"user","content":content})),
-            Message::Tool { tool_call_id, content } => input.push(if c.api_format == ApiFormat::Responses {
-                json!({"type":"function_call_output","call_id":tool_call_id,"output":content})
-            } else { json!({"role":"user","content":[{"type":"tool_result","tool_use_id":tool_call_id,"content":content}]}) }),
-            Message::Assistant { content, tool_calls, provider_state, .. } => {
+            Message::Tool {
+                tool_call_id,
+                content,
+            } if c.api_format == ApiFormat::Anthropic => push_anthropic_user(
+                &mut input,
+                json!({"type":"tool_result","tool_use_id":tool_call_id,"content":content}),
+            ),
+            Message::Tool {
+                tool_call_id,
+                content,
+            } => input.push(
+                json!({"type":"function_call_output","call_id":tool_call_id,"output":content}),
+            ),
+            Message::Assistant {
+                content,
+                tool_calls,
+                provider_state,
+                ..
+            } => {
                 if let Some(items) = state(c, provider_state).and_then(Value::as_array) {
-                    if c.api_format == ApiFormat::Responses { input.extend(items.iter().cloned()); }
-                    else { input.push(json!({"role":"assistant","content":items})); }
+                    if c.api_format == ApiFormat::Responses {
+                        input.extend(items.iter().cloned());
+                    } else {
+                        input.push(json!({"role":"assistant","content":items}));
+                    }
                     continue;
                 }
                 if c.api_format == ApiFormat::Responses {
-                    if !content.is_empty() { input.push(json!({"role":"assistant","content":content})); }
-                    for call in tool_calls { input.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":call.arguments})); }
+                    if !content.is_empty() {
+                        input.push(json!({"role":"assistant","content":content}));
+                    }
+                    for call in tool_calls {
+                        input.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":call.arguments}));
+                    }
                 } else {
                     let mut blocks = Vec::new();
-                    if !content.is_empty() { blocks.push(json!({"type":"text","text":content})); }
-                    for call in tool_calls { blocks.push(json!({"type":"tool_use","id":call.id,"name":call.name,"input":serde_json::from_str::<Value>(&call.arguments)?})); }
-                    if !blocks.is_empty() { input.push(json!({"role":"assistant","content":blocks})); }
+                    if !content.is_empty() {
+                        blocks.push(json!({"type":"text","text":content}));
+                    }
+                    for call in tool_calls {
+                        blocks.push(json!({"type":"tool_use","id":call.id,"name":call.name,"input":serde_json::from_str::<Value>(&call.arguments)?}));
+                    }
+                    if !blocks.is_empty() {
+                        input.push(json!({"role":"assistant","content":blocks}));
+                    }
                 }
             }
         }
@@ -647,8 +696,11 @@ pub(super) fn parse_stream_cancellable(
                     if let Some(partial) =
                         block.as_object_mut().and_then(|b| b.remove("partial_json"))
                     {
-                        block["input"] = serde_json::from_str(partial.as_str().unwrap_or_default())
-                            .context("incomplete tool JSON")?;
+                        let partial = partial.as_str().context("invalid tool JSON delta")?;
+                        if !partial.trim().is_empty() {
+                            block["input"] =
+                                serde_json::from_str(partial).context("incomplete tool JSON")?;
+                        }
                     }
                     turn.tool_calls.push(ToolCall {
                         id: block["id"].as_str().unwrap_or_default().into(),

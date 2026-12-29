@@ -240,3 +240,44 @@ fn claude_completed_output_keeps_the_full_input_and_final_answer() {
     assert!(session.started);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn claude_failed_first_turn_preserves_diagnostic_and_retries_without_resume() {
+    let (root, exe) = fake_claude(
+        "failed-start",
+        r#"
+if [ ! -e attempted ]; then
+    touch attempted
+    echo "please sign in" >&2
+    exit 1
+fi
+echo "$@" > args
+cat >/dev/null
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+"#,
+    );
+    let mut session = ClaudeSession::new(launch_at(root.clone()), None);
+    let run = |session: &mut ClaudeSession, text: &str| {
+        session.run(
+            exe.clone(),
+            &root.join("unused"),
+            text,
+            &mut Sink,
+            &AtomicBool::new(false),
+        )
+    };
+    let err = run(&mut session, &"x".repeat(1024 * 1024)).unwrap_err();
+    assert!(err.to_string().contains("please sign in"), "{err}");
+    assert!(session.resume_id().is_none());
+    run(&mut session, "retry").unwrap();
+    assert!(std::fs::read_to_string(root.join("args"))
+        .unwrap()
+        .contains("--session-id "));
+    assert!(session.resume_id().is_some());
+    run(&mut session, "next").unwrap();
+    assert!(std::fs::read_to_string(root.join("args"))
+        .unwrap()
+        .contains("--resume "));
+    std::fs::remove_dir_all(root).unwrap();
+}

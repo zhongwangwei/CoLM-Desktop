@@ -1243,3 +1243,51 @@ fn providers_without_budget_keep_the_old_default_methods() {
     assert!(Bare.budget_limits().unwrap().is_none());
     assert!(Bare.request_body(&[], &[]).unwrap().is_none());
 }
+
+#[test]
+fn anthropic_empty_deltas_keep_initial_input_and_parallel_results_share_one_user_message() {
+    let c = native_config(ApiFormat::Anthropic);
+    let parse = |partial: &str| {
+        let wire = stream(&[
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"inspect","input":{}}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":partial}}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t2","name":"inspect","input":{"x":1}}}),
+            json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":" "}}),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+            json!({"type":"message_stop"}),
+        ]);
+        adapters::parse_stream(&c, wire.as_bytes(), &mut |_| {})
+    };
+    assert!(parse("{").is_err());
+    let turn = parse("").unwrap();
+    assert_eq!(turn.tool_calls[0].arguments, "{}");
+    assert_eq!(turn.tool_calls[1].arguments, r#"{"x":1}"#);
+    let body = adapters::native_body(
+        &c,
+        &[
+            turn.message(),
+            Message::Tool {
+                tool_call_id: "t1".into(),
+                content: "one".into(),
+            },
+            Message::Tool {
+                tool_call_id: "t2".into(),
+                content: "two".into(),
+            },
+            Message::User {
+                content: "follow up".into(),
+            },
+        ],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        body["messages"][1],
+        json!({"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"t1","content":"one"},
+            {"type":"tool_result","tool_use_id":"t2","content":"two"},
+            {"type":"text","text":"follow up"}
+        ]})
+    );
+}

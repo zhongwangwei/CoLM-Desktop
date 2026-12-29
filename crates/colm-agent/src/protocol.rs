@@ -52,6 +52,8 @@ pub enum Inbound {
     Configure {
         provider: Box<ProviderConfig>,
         project_root: String,
+        #[serde(flatten)]
+        history_paths: crate::tools::HistoryPaths,
         #[serde(default)]
         kernel_dir: Option<String>,
         #[serde(default)]

@@ -251,6 +251,10 @@ impl ExternalSession for ClaudeSession {
         // 配置里有转发令牌：写进只有当前用户可读的临时文件，这一轮结束就删。
         let config = super::private_temp_file("colm-claude-mcp", &self.mcp_config().to_string())?;
         let result = self.run(exe, &config, text, sink, cancel);
+        if result.is_err() && !self.started {
+            // A failed launch may have reserved the first ID without saving a usable session.
+            self.session_id = new_session_id();
+        }
         let _ = std::fs::remove_file(&config);
         result
     }
@@ -260,7 +264,7 @@ impl ExternalSession for ClaudeSession {
     }
 
     fn resume_id(&self) -> Option<String> {
-        Some(self.session_id.clone())
+        self.started.then(|| self.session_id.clone())
     }
 }
 
@@ -377,19 +381,27 @@ impl ClaudeSession {
                 Err(mpsc::RecvTimeoutError::Disconnected) => output_closed = true,
             }
         };
-        input
+        let written = input
             .join()
-            .map_err(|_| anyhow::anyhow!("Claude Code input writer stopped"))?
-            .context("cannot write Claude Code input")?;
-        self.started = true;
+            .map_err(|_| anyhow::anyhow!("Claude Code input writer stopped"))
+            .and_then(|result| result.context("cannot write Claude Code input"));
         match state.result {
-            Some((true, content)) => Ok(ExternalOutcome {
-                content,
-                usage: state.usage,
-            }),
+            Some((true, content)) => {
+                written?;
+                anyhow::ensure!(status.success(), "Claude Code stopped ({status})");
+                self.started = true;
+                Ok(ExternalOutcome {
+                    content,
+                    usage: state.usage,
+                })
+            }
             Some((false, message)) => bail!("Claude Code: {message}"),
             None => {
                 let stderr = errors.join().unwrap_or_default();
+                // An early startup error often also breaks the stdin pipe.
+                if stderr.trim().is_empty() {
+                    written?;
+                }
                 let tail: Vec<&str> = stderr.lines().rev().take(6).collect();
                 bail!(
                     "Claude Code stopped ({status}) without an answer: {}",

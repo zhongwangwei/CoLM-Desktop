@@ -83,6 +83,12 @@ pub struct HistorySource {
     pub commit: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct HistoryPaths {
+    pub history_desktop_path: Option<String>,
+    pub history_upstream_path: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ToolContext {
     /// 项目目录（算例所在的根）。相对路径按它解析。
@@ -113,6 +119,9 @@ pub struct ToolContext {
     pub model_context: Option<ModelContext>,
     /// 只读历史查询的仓库注册表与缓存根目录（由 Configure 的可信路径给出）。
     pub history_root: PathBuf,
+    /// Standalone MCP inherits the caller's environment. Configure explicitly
+    /// clears omitted overrides on each CLI invocation.
+    pub history_paths: Option<HistoryPaths>,
     /// 仅 GitHub 历史查询使用的专用凭据；绝不与模型 API Key 共用。
     pub github_token: Option<String>,
     /// 宿主可信的“允许 GitHub 网络”开关，来自用户联网设置（Configure.web_search）。
@@ -346,10 +355,27 @@ impl ToolContext {
         }
     }
 
+    fn cli_command(&self) -> Command {
+        let mut command = Command::new(&self.cli);
+        command.env("COLM_OPERATION_INITIATOR", "assistant");
+        if let Some(paths) = &self.history_paths {
+            for (key, value) in [
+                ("COLM_HISTORY_DESKTOP_PATH", &paths.history_desktop_path),
+                ("COLM_HISTORY_UPSTREAM_PATH", &paths.history_upstream_path),
+            ] {
+                match value.as_deref().filter(|path| !path.trim().is_empty()) {
+                    Some(path) => command.env(key, path),
+                    None => command.env_remove(key),
+                };
+            }
+        }
+        command
+    }
+
     /// 调 `colm-cli`，返回 stdout；失败时把 stderr 原样带出（它比我们能编的更具体）。
     pub fn cli(&self, args: &[&str]) -> Result<String> {
-        let output = Command::new(&self.cli)
-            .env("COLM_OPERATION_INITIATOR", "assistant")
+        let output = self
+            .cli_command()
             .args(args)
             .output()
             .with_context(|| format!("cannot start {}", self.cli.display()))?;
@@ -393,9 +419,8 @@ impl ToolContext {
         {
             bail!("cancelled by the user; the process was not started");
         }
-        let mut command = Command::new(&self.cli);
+        let mut command = self.cli_command();
         command
-            .env("COLM_OPERATION_INITIATOR", "assistant")
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
