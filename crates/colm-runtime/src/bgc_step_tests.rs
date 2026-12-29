@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn ph_coupling_includes_generic_and_specific_crops() {
+    for crop in [15, 16, 17] {
+        assert!(is_cropland_for_ph(&[1, crop], 1));
+    }
+    assert!(!is_cropland_for_ph(&[1, 14], 1));
+    assert!(is_cropland_for_ph(&[1], 12));
+    assert!(is_cropland_for_ph(&[1], 14));
+}
+
 /// `define_by_center` 的格子边界是相邻中心的中点：取包含站点的那一格；经度按 360° 周期，
 /// 站点经度可以是负的。
 #[test]

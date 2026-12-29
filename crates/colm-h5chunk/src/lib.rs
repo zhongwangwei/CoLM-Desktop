@@ -77,7 +77,7 @@ impl ChunkWriter {
     /// 把压好的变量写进文件：把无限维扩到 `shape[0]`，逐块直写。
     pub fn write(&mut self, packed: &PackedVariable) -> Result<()> {
         let name = &packed.name;
-        let dataset = ffi::open_dataset(&self.file, name)?;
+        let dataset = self.checked_dataset(packed)?;
         ffi::set_extent(&dataset, &packed.shape).with_context(|| format!("cannot size {name}"))?;
         for (origin, bytes) in &packed.chunks {
             ffi::write_chunk(&dataset, origin, bytes)
@@ -101,11 +101,11 @@ impl ChunkWriter {
             record < total_records,
             "record {record} is outside a group of {total_records}"
         );
-        let dataset = ffi::open_dataset(&self.file, &packed.name)?;
+        let dataset = self.checked_dataset(packed)?;
         let mut shape = packed.shape.clone();
         ensure!(
-            !shape.is_empty() && shape[0] == 1,
-            "{}: a record payload must have shape[0] == 1",
+            shape[0] == 1 && packed.chunk[0] == 1,
+            "{}: a record and its chunks must span one time step",
             packed.name
         );
         shape[0] = total_records;
@@ -122,6 +122,30 @@ impl ChunkWriter {
         Ok(())
     }
 
+    fn checked_dataset(&self, packed: &PackedVariable) -> Result<ffi::Handle> {
+        let name = &packed.name;
+        let dataset = ffi::open_dataset(&self.file, name)?;
+        let layout = dataset
+            .dataset_layout()
+            .with_context(|| format!("{name}: unsupported dataset layout"))?;
+        // H5Dset_extent 和 H5Dwrite_chunk 按文件里的秩读取指针，必须在扩维前核对。
+        ensure!(
+            layout.shape.len() == packed.shape.len(),
+            "{name}: dataset rank mismatch"
+        );
+        ensure!(
+            layout.shape[1..] == packed.shape[1..] && layout.chunk == packed.chunk,
+            "{name}: dataset dimensions or chunk shape mismatch"
+        );
+        ensure!(
+            layout.file_type == read::FileType::F64
+                && layout.shuffle.is_none()
+                && layout.deflate == Some(0),
+            "{name}: direct writes require little-endian f64 with deflate only"
+        );
+        Ok(dataset)
+    }
+
     pub fn close(self) -> Result<()> {
         ffi::close_file(self.file)
     }
@@ -132,6 +156,7 @@ impl ChunkWriter {
 pub struct PackedVariable {
     name: String,
     shape: Vec<usize>,
+    chunk: Vec<usize>,
     /// 每块的起点与压好的字节。
     chunks: Vec<(Vec<usize>, Vec<u8>)>,
 }
@@ -179,6 +204,7 @@ pub fn pack_f64(
     Ok(PackedVariable {
         name: name.to_owned(),
         shape: shape.to_vec(),
+        chunk: chunk.to_vec(),
         chunks,
     })
 }

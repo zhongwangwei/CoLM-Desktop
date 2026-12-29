@@ -2493,4 +2493,4 @@ impl RiverMaterials {
 
 #[cfg(test)]
 #[path = "material_tests.rs"]
-mod material_tests;
+pub(in crate::river) mod material_tests;

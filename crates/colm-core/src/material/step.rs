@@ -81,6 +81,8 @@ impl PatchMaterialTrack {
 /// 一步之内的宿主快照（上游的 `*_old_trc`、`*_bef_th`、`scv_bef_trc` 等局部量）。
 #[derive(Debug, Clone, Default)]
 pub struct MaterialStepScratch {
+    /// 喷灌取水后、地面灌溉取水前的蓄水量（mm）。
+    pub waterstorage_ground: f64,
     /// 截留之前的 `ldew_rain`/`ldew_snow`。
     pub ldew_rain_old: f64,
     pub ldew_snow_old: f64,
@@ -124,7 +126,7 @@ pub fn after_interception(
         &mut track.snapshot,
         &SaveStorageInput {
             snl,
-            waterstorage: None,
+            waterstorage: precip.waterstorage_before,
             runtime_forced: ctx.runtime_forced,
         },
     );

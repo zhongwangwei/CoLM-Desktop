@@ -1975,6 +1975,7 @@ SUBROUTINE CoLMMAIN ( &
 
                     trad    = tssea
                     fgrnd   = 0.0
+                    sm      = 0._r8
                     rsur    = 0.0
                     rsur_se = 0.0
                     rsur_ie = 0.0

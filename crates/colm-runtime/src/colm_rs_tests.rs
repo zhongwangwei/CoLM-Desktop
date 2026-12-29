@@ -1724,6 +1724,16 @@ fn ensure_dir_nfs_safe_accepts_existing_dir_and_rejects_regular_file() {
     ensure_dir_nfs_safe(&nested).unwrap();
     assert!(nested.is_dir());
 
+    for kind in [
+        std::io::ErrorKind::AlreadyExists,
+        std::io::ErrorKind::StaleNetworkFileHandle,
+        std::io::ErrorKind::NotFound,
+    ] {
+        let leaf = nested.join(format!("{kind:?}/new"));
+        retry_nfs_mkdir(&leaf, kind.into()).unwrap();
+        assert!(leaf.is_dir());
+    }
+
     // Calling again on an already existing directory is an immediate no-op.
     let start = std::time::Instant::now();
     ensure_dir_nfs_safe(&nested).unwrap();

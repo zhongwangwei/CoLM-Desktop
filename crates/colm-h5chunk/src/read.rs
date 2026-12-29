@@ -460,8 +460,14 @@ mod ffi {
         }
 
         pub fn layout(&self) -> Option<Layout> {
+            self.dataset.dataset_layout()
+        }
+    }
+
+    impl Handle {
+        pub(crate) fn dataset_layout(&self) -> Option<Layout> {
             let _lock = hdf5_sys::LOCK.lock();
-            let id = self.dataset.id;
+            let id = self.id;
             // SAFETY: 下面每个调用的参数都是本数据集或刚取得、随后关闭的属性表/数据类型/数据空间。
             unsafe {
                 let space = H5Dget_space(id);
@@ -507,8 +513,8 @@ mod ffi {
                             &mut config,
                         );
                         match filter {
-                            H5Z_FILTER_SHUFFLE if deflate.is_none() => shuffle = Some(index),
-                            H5Z_FILTER_DEFLATE => deflate = Some(index),
+                            H5Z_FILTER_SHUFFLE if index == 0 => shuffle = Some(index),
+                            H5Z_FILTER_DEFLATE if deflate.is_none() => deflate = Some(index),
                             _ => return None,
                         }
                     }
@@ -519,15 +525,18 @@ mod ffi {
                     let class = H5Tget_class(datatype);
                     let size = H5Tget_size(datatype);
                     let order = H5Tget_order(datatype);
-                    let sign = H5Tget_sign(datatype);
+                    let signed = class == H5T_class_t::H5T_INTEGER
+                        && H5Tget_sign(datatype) == H5T_sign_t::H5T_SGN_2;
+                    let ieee_f64 = class == H5T_class_t::H5T_FLOAT
+                        && size == 8
+                        && hdf5_sys::h5t::H5Tequal(datatype, *hdf5_sys::h5t::H5T_IEEE_F64LE) > 0;
                     H5Tclose(datatype);
                     if order != H5T_order_t::H5T_ORDER_LE {
                         return None;
                     }
-                    let signed = sign == H5T_sign_t::H5T_SGN_2;
                     let file_type = match (class, size, signed) {
                         (H5T_class_t::H5T_FLOAT, 4, _) => FileType::F32,
-                        (H5T_class_t::H5T_FLOAT, 8, _) => FileType::F64,
+                        (H5T_class_t::H5T_FLOAT, 8, _) if ieee_f64 => FileType::F64,
                         (H5T_class_t::H5T_INTEGER, 1, true) => FileType::I8,
                         (H5T_class_t::H5T_INTEGER, 1, false) => FileType::U8,
                         (H5T_class_t::H5T_INTEGER, 2, true) => FileType::I16,
@@ -550,7 +559,9 @@ mod ffi {
                 layout.filter(|layout| layout.chunk.iter().all(|&c| c > 0))
             }
         }
+    }
 
+    impl Dataset {
         /// 一批块的 `(过滤器掩码, 压缩字节)`；有块没分配（读出来该是填充值）时返回 `None`，交给 netCDF。
         pub fn read_chunks(&self, origins: &[Vec<usize>]) -> Option<Vec<(u32, Vec<u8>)>> {
             let _lock = hdf5_sys::LOCK.lock();

@@ -566,58 +566,17 @@ pub fn read_sidecar(
         warn_ignored(sidecar, "no recognised hacc_* or legacy marker set");
         return Ok(None);
     };
-    if file.variable(format.complete()).is_none() {
-        // 旧格式才可能只有 `history_schema` 而没有完成标记：那是被 kill 的运行留下的半成品。
-        warn_ignored(sidecar, "no completion marker");
+    let Some((patches, steps)) = sidecar_counts(
+        &file,
+        format,
+        sidecar,
+        config.frequency,
+        config.river_lake_flow,
+    )?
+    else {
         return Ok(None);
-    }
-    let complete = read_marker(&file, format.complete(), sidecar)?;
-    if complete.iter().any(|&value| value != 1.0) {
-        warn_ignored(sidecar, "the completion marker is not 1");
-        return Ok(None);
-    }
-    // 频率变了：上游警告后重开窗（要求 `hacc_freq` 存在且形状对，缺失算损坏）。
-    let expected_freq = f64::from(frequency_code(config.frequency));
-    let freq = read_marker(&file, format.freq(), sidecar)?;
-    if freq.iter().any(|&value| value != expected_freq) {
-        warn_ignored(sidecar, "DEF_HIST_FREQ changed across the restart");
-        return Ok(None);
-    }
-    if format == SidecarFormat::Legacy {
-        // 旧 Rust 用 `history_schema` 编码构建类型（1 非河湖、2 河湖）；构建变了整组累加器
-        // 的含义就变了，按与"频率变了"同样的方式丢弃。
-        let expected_schema = if config.river_lake_flow { 2.0 } else { 1.0 };
-        let schema = read_marker(&file, LEGACY_SCHEMA, sidecar)?;
-        if schema.iter().any(|&value| value != expected_schema) {
-            warn_ignored(sidecar, "the build changed across the restart");
-            return Ok(None);
-        }
-    }
-    let counts = read_marker(&file, format.nac(), sidecar)?;
-    let Some(&nac) = counts.first() else {
-        bail!("{} has no patches", sidecar.display());
     };
-    ensure!(
-        counts
-            .iter()
-            .all(|&value| value >= 0.0 && value == value.round() && value == nac),
-        "invalid or inconsistent land-history sample counts in {}",
-        sidecar.display()
-    );
-    let patches = counts.len();
-    // 河湖构建要求 `hacc_river` 成套存在；缺失说明这份旁车是别的构建写的（上游这时
-    // `require_var` 会停机，这里按"标记集对不上"警告后重开窗，不中止分段跑）。
-    if config.river_lake_flow && file.variable(format.river()).is_none() {
-        warn_ignored(sidecar, "the sidecar has no river-accumulator marker");
-        return Ok(None);
-    }
-    if window_is_complete(config.frequency, time_step_seconds, date, nac as usize)? {
-        return Ok(Some(ReadWindow {
-            windows: vec![HistoryWindow::default(); patches],
-            restored: false,
-        }));
-    }
-    if nac == 0.0 {
+    if window_is_complete(config.frequency, time_step_seconds, date, steps)? || steps == 0 {
         return Ok(Some(ReadWindow {
             windows: vec![HistoryWindow::default(); patches],
             restored: false,
@@ -625,7 +584,7 @@ pub fn read_sidecar(
     }
     let mut windows = vec![
         HistoryWindow {
-            steps: nac as usize,
+            steps,
             ..HistoryWindow::default()
         };
         patches
@@ -692,12 +651,70 @@ pub fn read_sidecar(
     }))
 }
 
-/// 该旁车是否要求读回 `<sidecar>.river` 的河道求和。
-///
-/// 上游判据是 `hacc_river` 的 `active > 0`（旧 Rust 是 `history_river_required = 1`）；
-/// 未提交、标记集不认识、或不是河湖构建写的旁车返回 `false` —— 上游这些情况也根本
-/// 不会去读 `.river`。
-pub fn sidecar_river_required(sidecar: &Path) -> Result<bool> {
+/// 陆面和河道须对同一组重启标记作出相同的判定，返回 patch 数和陆面积累步数。
+fn sidecar_counts(
+    file: &netcdf::File,
+    format: SidecarFormat,
+    sidecar: &Path,
+    frequency: HistoryFrequency,
+    river_lake_flow: bool,
+) -> Result<Option<(usize, usize)>> {
+    if file.variable(format.complete()).is_none() {
+        // 旧格式才可能只有 `history_schema` 而没有完成标记：那是被 kill 的运行留下的半成品。
+        warn_ignored(sidecar, "no completion marker");
+        return Ok(None);
+    }
+    let complete = read_marker(file, format.complete(), sidecar)?;
+    if complete.iter().any(|&value| value != 1.0) {
+        warn_ignored(sidecar, "the completion marker is not 1");
+        return Ok(None);
+    }
+    // 频率变了：上游警告后重开窗（要求 `hacc_freq` 存在且形状对，缺失算损坏）。
+    let expected_freq = f64::from(frequency_code(frequency));
+    let freq = read_marker(file, format.freq(), sidecar)?;
+    if freq.iter().any(|&value| value != expected_freq) {
+        warn_ignored(sidecar, "DEF_HIST_FREQ changed across the restart");
+        return Ok(None);
+    }
+    if format == SidecarFormat::Legacy {
+        // 旧 Rust 用 `history_schema` 编码构建类型（1 非河湖、2 河湖）；构建变了整组累加器
+        // 的含义就变了，按与"频率变了"同样的方式丢弃。
+        let expected_schema = if river_lake_flow { 2.0 } else { 1.0 };
+        let schema = read_marker(file, LEGACY_SCHEMA, sidecar)?;
+        if schema.iter().any(|&value| value != expected_schema) {
+            warn_ignored(sidecar, "the build changed across the restart");
+            return Ok(None);
+        }
+    }
+    let counts = read_marker(file, format.nac(), sidecar)?;
+    let Some(&nac) = counts.first() else {
+        bail!("{} has no patches", sidecar.display());
+    };
+    ensure!(
+        counts
+            .iter()
+            .all(|&value| value >= 0.0 && value == value.round() && value == nac),
+        "invalid or inconsistent land-history sample counts in {}",
+        sidecar.display()
+    );
+    let patches = counts.len();
+    // 河湖构建要求 `hacc_river` 成套存在；缺失说明这份旁车是别的构建写的（上游这时
+    // `require_var` 会停机，这里按"标记集对不上"警告后重开窗，不中止分段跑）。
+    if river_lake_flow && file.variable(format.river()).is_none() {
+        warn_ignored(sidecar, "the sidecar has no river-accumulator marker");
+        return Ok(None);
+    }
+    Ok(Some((patches, nac as usize)))
+}
+
+/// 频率匹配且窗口未满时，按 `hacc_river` 决定是否读回河道求和。
+/// 陆面步数为 0 时河道仍可有独立的累加值。
+pub fn sidecar_river_required(
+    sidecar: &Path,
+    frequency: HistoryFrequency,
+    date: CalendarTime,
+    time_step_seconds: f64,
+) -> Result<bool> {
     if !sidecar.is_file() {
         return Ok(false);
     }
@@ -706,19 +723,15 @@ pub fn sidecar_river_required(sidecar: &Path) -> Result<bool> {
     let Some(format) = SidecarFormat::detect(&file) else {
         return Ok(false);
     };
-    if file.variable(format.complete()).is_none()
-        || read_marker(&file, format.complete(), sidecar)?
-            .iter()
-            .any(|&value| value != 1.0)
-    {
+    let Some((_, steps)) = sidecar_counts(&file, format, sidecar, frequency, true)? else {
+        return Ok(false);
+    };
+    if window_is_complete(frequency, time_step_seconds, date, steps)? {
         return Ok(false);
     }
-    match file.variable(format.river()) {
-        Some(_) => Ok(read_marker(&file, format.river(), sidecar)?
-            .iter()
-            .any(|&value| value > 0.0)),
-        None => Ok(false),
-    }
+    Ok(read_marker(&file, format.river(), sidecar)?
+        .iter()
+        .any(|&value| value > 0.0))
 }
 
 #[cfg(test)]

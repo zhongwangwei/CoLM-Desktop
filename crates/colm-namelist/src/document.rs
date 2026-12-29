@@ -199,10 +199,32 @@ impl Document {
     /// declared default, so removing an absent field is a harmless no-op.
     pub fn remove(&mut self, path: &str) -> Result<bool> {
         let want = Path::parse(path)?;
-        let before = self.items.len();
-        self.items
-            .retain(|item| !matches!(item, Item::Entry(entry) if entry.path == want));
-        Ok(self.items.len() != before)
+        let mut removed = false;
+        let mut line_open = false;
+        self.items.retain_mut(|item| {
+            match item {
+                Item::Entry(entry) if entry.path == want => {
+                    removed = true;
+                    // 同行的最后一个赋值带着换行，前面还有组名或赋值时要留下它。
+                    if !line_open || !entry.suffix.ends_with('\n') {
+                        return false;
+                    }
+                    let newline = if entry.suffix.ends_with("\r\n") {
+                        "\r\n"
+                    } else {
+                        "\n"
+                    };
+                    *item = Item::Verbatim(newline.into());
+                    line_open = false;
+                }
+                Item::Entry(entry) => line_open = !entry.suffix.ends_with('\n'),
+                Item::GroupStart(s) | Item::GroupEnd(s) | Item::Verbatim(s) => {
+                    line_open = !s.ends_with('\n')
+                }
+            }
+            true
+        });
+        Ok(removed)
     }
 
     /// 列出全部字段路径，按出现顺序。

@@ -446,9 +446,8 @@ pub fn record_intervals(
             HistoryFrequency::Yearly => previous_year_start(end),
             HistoryFrequency::None => unreachable!("rejected above"),
         };
-        let mut begin_assumed = index != 0;
-        if index == 0 {
-            begin_assumed = true;
+        let mut begin_assumed = index == 0;
+        if begin_assumed {
             if let Some(start) = history_start_tick {
                 if start >= begin && start < end {
                     begin = start;

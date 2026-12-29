@@ -995,6 +995,8 @@ pub fn write_spatial_pft_cold_time_restarts(
     }
     if subgrid == SpatialPftSubgrid::Pc {
         let pc_crop_split = optional_bool_or(&document, "DEF_PC_CROP_SPLIT", true)?;
+        let pc_rad_1d =
+            !config.use_hyperspectral && optional_bool_or(&document, "DEF_PC_RAD_1D", false)?;
         for patch in 0..patches.class.len() {
             let indices = pft_to_patch[patch]
                 .iter()
@@ -1059,12 +1061,18 @@ pub fn write_spatial_pft_cold_time_restarts(
             };
             for (pc_index, &pft) in indices.iter().enumerate() {
                 let state = &pc.pft[pc_index];
+                // MOD_Albedo always retains 3D shading. Bare PFTs skip twostream_mod.
+                shade[pft] = state.shade_fraction;
+                if !pc_rad_1d || inputs[pc_index].lai + inputs[pc_index].sai <= 1.0e-6 {
+                    direct_extinction[pft] = state.direct_extinction;
+                    diffuse_extinction[pft] = state.diffuse_extinction;
+                }
+                if pc_rad_1d {
+                    continue;
+                }
                 copy_pft_radiation(&mut sunlit, pft_count, pft, state.sunlit_absorption);
                 copy_pft_radiation(&mut shaded, pft_count, pft, state.shaded_absorption);
                 thermal_gap[pft] = state.thermal_gap_fraction;
-                shade[pft] = state.shade_fraction;
-                direct_extinction[pft] = state.direct_extinction;
-                diffuse_extinction[pft] = state.diffuse_extinction;
                 // twostream_wrap retains per-PFT absorption when sharing PC optics.
                 state_by_pft[pft] = Some(ColdStartRadiation {
                     sunlit_absorption: state.sunlit_absorption,

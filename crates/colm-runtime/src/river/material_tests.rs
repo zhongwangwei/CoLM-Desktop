@@ -19,7 +19,7 @@ const RIVLEN: f64 = 10_000.0;
 const AREA: f64 = 2.0e7;
 
 /// 一条 `next` 给定的链（`-9` 是河口），字段取分汊测试里的同一套几何。
-fn network(next: &[i32]) -> RiverNetwork {
+pub(in crate::river) fn network(next: &[i32]) -> RiverNetwork {
     let n = next.len();
     let rivstomax = RIVHGT * RIVWTH * RIVLEN;
     let fldhgt: Vec<f64> = (1..=10).map(|j| 0.5 * j as f64).collect();

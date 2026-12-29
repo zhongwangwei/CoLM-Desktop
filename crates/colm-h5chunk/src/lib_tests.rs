@@ -109,6 +109,16 @@ fn mismatched_inputs_are_errors() {
         let mut variable = file.add_variable::<f64>("f_x", &["time", "lon"]).unwrap();
         variable.set_chunking(&[1, 4]).unwrap();
         variable.set_compression(1, false).unwrap();
+        let mut shuffled = file
+            .add_variable::<f64>("shuffled", &["time", "lon"])
+            .unwrap();
+        shuffled.set_chunking(&[1, 4]).unwrap();
+        shuffled.set_compression(1, true).unwrap();
+        let mut single = file
+            .add_variable::<f32>("single", &["time", "lon"])
+            .unwrap();
+        single.set_chunking(&[1, 4]).unwrap();
+        single.set_compression(1, false).unwrap();
         file.close().unwrap();
     }
     let mut writer = ChunkWriter::open(&path).unwrap();
@@ -121,7 +131,26 @@ fn mismatched_inputs_are_errors() {
     assert!(writer
         .write_f64("f_y", &[2, 4], &[1, 4], &[0.0; 8], 1)
         .is_err());
+    let wrong_rank = pack_f64("f_x", &[1], &[1], &[0.0], 1).unwrap();
+    assert!(writer.write(&wrong_rank).is_err());
+    assert!(writer.write_record(&wrong_rank, 0, 1).is_err());
+    assert!(writer
+        .write_f64("f_x", &[1, 4], &[1, 2], &[0.0; 4], 1)
+        .is_err());
+    for name in ["single", "shuffled"] {
+        assert!(writer
+            .write_f64(name, &[1, 4], &[1, 4], &[0.0; 4], 1)
+            .is_err());
+    }
     writer.close().unwrap();
+    assert_eq!(
+        netcdf::open(&path)
+            .unwrap()
+            .dimension("time")
+            .unwrap()
+            .len(),
+        0
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

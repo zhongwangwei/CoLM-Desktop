@@ -193,3 +193,76 @@ fn h22_does_not_decrease_with_storage_for_a_fixed_inflow() {
         }
     }
 }
+
+#[test]
+fn only_funato_closes_at_one_ten_thousandth_of_capacity() {
+    assert_eq!(funato_reservoir().operation(0, 50.0, 1.0e4), 0.0);
+    let h22 = h22_reservoir();
+    assert!(h22.operation(0, 50.0, 1.0e4) > 0.0);
+    assert_eq!(h22.operation(0, 50.0, 0.0), 0.0);
+}
+
+#[test]
+fn cascade_dispatch_lags_one_substep_but_history_records_current_inflow() {
+    use crate::river::{
+        material::material_tests::network, network::RiverSystem, route_system, RiverHistory,
+        RiverState, SubstepGuard,
+    };
+    let net = network(&[1, -9]);
+    let system = RiverSystem {
+        cells: vec![0, 1],
+        next: net.next.clone(),
+        upstream_start: vec![0, 0, 1],
+        upstream: vec![0],
+    };
+    let mut r = funato_reservoir();
+    r.of_catchment.push(Some(1));
+    r.catchment.push(1);
+    r.dam_seq.push(2);
+    r.grand_id.push(43);
+    r.build_year.push(1990);
+    r.volume_total.push(1.0e8);
+    r.volume_emergency.push(9.4e7);
+    r.volume_adjust.push(7.7e7);
+    r.volume_normal.push(6.0e7);
+    r.q_flood = vec![800.0, 500.0];
+    r.q_adjust.push(300.0);
+    r.q_normal.push(100.0);
+    let state = RiverState {
+        wdsrf: vec![0.0; 2],
+        veloc: vec![0.0; 2],
+        volwater: vec![0.0; 2],
+        acc_rnof: vec![0.0; 2],
+        acctime_rnof: 120.0,
+        levsto: None,
+        levdph: None,
+        bifurcation: None,
+        volresv: Some(vec![9.8e7; 2]),
+        qresv_ups_prev: Some(vec![0.0, 900.0]),
+    };
+    let history = RiverHistory::zeros_for(2, false, None, Some(2));
+    let guard = SubstepGuard {
+        warn: 50,
+        abort: 99,
+        warned: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let out = route_system(
+        &net,
+        &system,
+        &state,
+        &history,
+        None,
+        Some((&r, 2000)),
+        None,
+        false,
+        false,
+        120.0,
+        &guard,
+        false,
+        None,
+    );
+    assert_eq!(out.substeps, 2);
+    assert_eq!(out.reservoir_prev, [(0, 0.0), (1, 800.0)]);
+    assert_eq!(out.reservoirs[1].2[2], 800.0 * 120.0);
+    assert_eq!(out.reservoirs[1].2[3], (900.0 + 800.0) * 60.0);
+}

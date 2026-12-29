@@ -346,7 +346,7 @@ fn record_intervals_rebuild_the_full_hourly_window() {
     let intervals = record_intervals(&labels, HistoryFrequency::Hourly, None, Some(start)).unwrap();
     assert_eq!(intervals.len(), labels.len());
     assert_eq!(intervals[0].begin_tick_seconds, start);
-    assert!(!intervals[0].begin_assumed);
+    assert!(intervals.iter().all(|interval| !interval.begin_assumed));
     assert_eq!(intervals[0].end_tick_seconds, start + 3_600);
     assert_eq!(
         intervals.last().unwrap().end_tick_seconds,
@@ -501,6 +501,9 @@ fn record_intervals_accept_a_stale_history_start_as_a_nominal_boundary() {
     assert_eq!(intervals[0].begin_tick_seconds, start);
     assert_eq!(intervals[0].end_tick_seconds, start + 3_600);
     assert!(intervals[0].begin_assumed);
+    assert!(intervals[1..]
+        .iter()
+        .all(|interval| !interval.begin_assumed));
 }
 
 #[test]

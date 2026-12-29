@@ -1786,6 +1786,7 @@ fn p5_application_map_cropland_mask_and_max_ph_filter_rock_doses() {
         StandardLctRunoffScheme,
     };
     use crate::cdr_data::SpatialApplicationMapReader;
+    use colm_core::material::step::PatchMaterialTrack;
     use colm_core::{
         HydraulicModel, LandCoverScheme, ObservationHeightMode, PlantHydraulicParameters,
         PrecipitationPhaseScheme, RootFractionScheme, StomataOptions, SurfaceLayerScheme,
@@ -1921,12 +1922,12 @@ application_map_file = {:?}
     let loaded = parse_cdr_toml(&cfg_toml, None, tmp_dir.join("cdr.toml")).unwrap();
     let mut set = MaterialSet::default();
     let idx = set.append_cdr_solutes().unwrap();
-    let rt = CdrRuntime::from_loaded(&loaded, idx).unwrap();
+    let mut rt = CdrRuntime::from_loaded(&loaded, idx).unwrap();
 
     let dz = colm_layer_grid_dz();
     let wliq = std::array::from_fn(|j| dz[j] * 280.0);
     let forcing = coupled_soil_forcing(&dz, 288.15, &wliq, 1350.0, 25.0, 0.0, 86_400.0, 0.0);
-    let (mut erw_acidic, _) = ErwPatchState::initialize_cold_start(
+    let (erw_acidic, _) = ErwPatchState::initialize_cold_start(
         &loaded.config,
         1,
         &[5.8; SOIL_LAYERS],
@@ -2017,10 +2018,43 @@ application_map_file = {:?}
     assert!((cropland_application_fraction(&template, Some(&pft_mixed_crop)) - 0.35).abs() < 1e-12);
     assert!(!rt.patch_eligible_for_application(&template, Some(&pft_forest_only), &erw_acidic));
 
-    erw_acidic.baseline_soil_ph_pw[0] = 5.8;
-    let map_rate = rt.app_map.as_ref().unwrap().sample_rate_t_ha(-85.0, 30.0);
-    let dose_kg_m2 = rt.rock_application_kg_m2_with_rate([2024, 120, 1800], 1800.0, 0.0, map_rate);
-    assert!((dose_kg_m2 - 2.5).abs() < 1.0e-12);
+    // Apply 25 t per cropped hectare and read the mass actually added to a 1 ha patch.
+    let pft_crop_only =
+        colm_core::PftPatch::new(vec![mk_pft(15, 1.0)], vec![mk_col()], SOIL_LAYERS).unwrap();
+    template.longitude_deg = -85.0;
+    template.latitude_deg = 30.0;
+    let mut initial = template.snow_state();
+    let mut material = PatchMaterialState::allocated(&set);
+    let erw =
+        init_patch_cdr_and_seed_material(&rt, &template, &mut material, 400e-6, true).unwrap();
+    initial.cdr = Some(Box::new(erw));
+    initial.material = Some(Box::new(PatchMaterialTrack::new(material)));
+    let check_mass = |rt: &CdrRuntime, expected_t: [f64; 3]| {
+        let idate = [2024, 120, 1800];
+        let applied_t = [&pft_forest_only, &pft_mixed_crop, &pft_crop_only].map(|pft| {
+            let mut state = initial.clone();
+            state.energy.pft = Some(Box::new(pft.clone()));
+            step_patch_cdr(rt, &template, &mut state, idate, 1800.0, 400e-6).unwrap();
+            state.cdr.unwrap().applied_rock_cum_kg_m2 * 10.0
+        });
+        let mode = rt.config.application.mode;
+        for (actual, expected) in applied_t.into_iter().zip(expected_t) {
+            assert!(
+                (actual - expected).abs() < 1e-12,
+                "{mode:?}: {applied_t:?} vs {expected_t:?}"
+            );
+        }
+    };
+    let cropped_t = [0.0, 8.75, 25.0];
+    check_mass(&rt, cropped_t); // Annual, using the map instead of the default 30 t/ha.
+    rt.config.application.mode = ApplicationMode::Once;
+    check_mass(&rt, cropped_t);
+    rt.app_map = None;
+    rt.config.application.mode = ApplicationMode::Schedule;
+    rt.config.application.schedule = vec![(120, 25.0)];
+    check_mass(&rt, cropped_t);
+    rt.config.application.cropland_only = false;
+    check_mass(&rt, [25.0; 3]);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

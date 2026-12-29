@@ -1009,6 +1009,10 @@ pub fn standard_lct_snow_soil_step(
     };
     // `CoLMMAIN.F90:840-859`：灌溉通量在截留之前算（只有 `patchtype == 0`）；喷灌落到冠层上，
     // 其余三种进土壤水的 `gwat`。`methods` 要借给土壤步，所以先复制一份。
+    let waterstorage_before = state
+        .irrigation
+        .as_ref()
+        .map(|irr| irr.water_storage_mm.max(0.0));
     let irrigation_methods = state
         .irrigation
         .as_ref()
@@ -1045,7 +1049,15 @@ pub fn standard_lct_snow_soil_step(
         input.material.is_some() == state.material.is_some(),
         "the material configuration and the material state must be present together"
     );
+    let sprinkler = input.energy.interception.sprinkler_irrigation_kg_m2_s;
     let mut material_scratch = crate::material::step::MaterialStepScratch {
+        // 地面灌溉由材料水文过程自行扣除，这里只扣已经进入冠层的喷灌水。
+        waterstorage_ground: (-sprinkler.max(0.0))
+            .contract(
+                input.energy.interception.time_step_seconds,
+                waterstorage_before.unwrap_or_default(),
+            )
+            .max(0.0),
         // `CoLMMAIN.F90:787-789`：截留之前的冠层水。
         ldew_rain_old: state.energy.leaf.canopy_water.rain_mm,
         ldew_snow_old: state.energy.leaf.canopy_water.snow_mm,
@@ -1071,7 +1083,7 @@ pub fn standard_lct_snow_soil_step(
                 ldew_snow: state.energy.leaf.canopy_water.snow_mm,
                 ldew_rain_old: material_scratch.ldew_rain_old,
                 ldew_snow_old: material_scratch.ldew_snow_old,
-                sprinkler: input.energy.interception.sprinkler_irrigation_kg_m2_s,
+                sprinkler,
                 // `xsc_out = xsc/deltim`；CoLM2014/2024 都不在截留里做冠层相变（`:514-515`）。
                 // `CoLMMAIN.F90:914-915` 在 patch 级取 `max(qintr+max(qdrp,0), 0)`；PFT 聚合
                 // 已在 `pft_gross_sum` 里夹过（这里是幂等），单柱路径由这里夹。
@@ -1081,8 +1093,7 @@ pub fn standard_lct_snow_soil_step(
                 xsc_snow: interception.released_snow_kg_m2_s,
                 ldew_smelt_mass: 0.0,
                 ldew_frzc_mass: 0.0,
-                // 非 CROP 内核 `waterstorage_trc_beg` 恒为 0 但照样作为实参传入。
-                waterstorage_before: Some(0.0),
+                waterstorage_before,
             },
         )?;
     }
@@ -2255,7 +2266,7 @@ fn material_after_water(host: MaterialAfterWater<'_, '_>) -> Result<()> {
                 qflx_irrig_ground: irrigation,
                 forc_us: input.energy.forcing.eastward_wind_m_s,
                 forc_vs: input.energy.forcing.northward_wind_m_s,
-                waterstorage_patch: Some(0.0),
+                waterstorage_patch: Some(scratch.waterstorage_ground),
                 snow_qout_layer: Some(&snow_qout),
                 forc_q: Some(input.energy.forcing.specific_humidity),
                 forc_psrf: Some(input.energy.forcing.surface_pressure_pa),
@@ -2374,7 +2385,7 @@ fn material_after_water(host: MaterialAfterWater<'_, '_>) -> Result<()> {
             etroot_actual: &etroot_actual,
             etroot_aquifer: diag.transpiration_aquifer_mm,
             qflx_irrig_ground: irrigation,
-            waterstorage_patch: Some(0.0),
+            waterstorage_patch: Some(scratch.waterstorage_ground),
             imperv_evap_wdsrf: Some(diag.impervious_surface_loss_mm),
             imperv_evap_soil: Some(diag.impervious_soil_evaporation_mm),
             imperv_subl_soil: Some(diag.impervious_soil_sublimation_mm),

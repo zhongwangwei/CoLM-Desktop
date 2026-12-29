@@ -626,6 +626,12 @@ fn point_downscaling(
     )
 }
 
+fn launcher_rank_count() -> Option<usize> {
+    ["SLURM_NTASKS", "OMPI_COMM_WORLD_SIZE", "PMI_SIZE"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok()?.parse::<usize>().ok())
+}
+
 /// 只有在显式 `--ranks N`（N>1）或启动器环境 size>1 时才返回 `Some`。
 ///
 /// 单进程路径必须完全不受影响：没有 `srun`/`mpiexec` 环境时这里不解析任何东西。
@@ -644,10 +650,7 @@ fn requested_rank_info(arguments: &Arguments) -> Result<Option<colm_spmd::RankIn
             arguments.ranks,
         )?));
     }
-    let size = ["SLURM_NTASKS", "OMPI_COMM_WORLD_SIZE", "PMI_SIZE"]
-        .iter()
-        .find_map(|name| std::env::var(name).ok()?.parse::<usize>().ok());
-    match size {
+    match launcher_rank_count() {
         Some(size) if size > 1 => Ok(Some(colm_spmd::RankInfo::resolve(None, None)?)),
         _ => Ok(None),
     }
@@ -782,7 +785,8 @@ fn run_spatial(
     // LULCC 下每个新段会按新 patch 重建 feedback 数组（多进程 LULCC 仍不支持）。
     // `DEF_USE_GridRiverLakeFlow`：GRID 内核的河湖汇流运行时开关（关掉时陆面照常，河道不算）。
     let grid_river = !arguments.catchment && logical_field(&document, "DEF_USE_GridRiverLakeFlow")?;
-    if logical_field(&document, "DEF_GridRiverLake_FloodFeedback")? {
+    let flood_feedback = logical_field(&document, "DEF_GridRiverLake_FloodFeedback")?;
+    if flood_feedback {
         ensure!(
             grid_river,
             "Grid flood feedback requires DEF_USE_GridRiverLakeFlow (upstream stops too)"
@@ -846,6 +850,29 @@ fn run_spatial(
                  Recommend DEF_Runoff_SCHEME = 0 (TOPMODEL) or 1 (VIC)."
             );
         }
+    }
+    if grid_river
+        && !arguments.spmd_check
+        && arguments
+            .ranks
+            .or_else(launcher_rank_count)
+            .is_some_and(|size| size > 1)
+    {
+        // CDR 也会自动挂上六种输运材料。
+        let transport = cdr.is_some()
+            || material_set
+                .as_ref()
+                .is_some_and(|set| set.transport_indices().next().is_some());
+        let sediment = material_set.as_ref().is_some_and(|set| {
+            set.materials
+                .iter()
+                .any(colm_runtime::river::sediment::is_sediment_material)
+        });
+        colm_runtime::spatial::runtime::check_spmd_river_support(
+            flood_feedback && transport,
+            sediment,
+            methane_material,
+        )?;
     }
     if lulcc {
         check_spatial_lulcc(&document, &config, arguments.land_cover)?;
@@ -2132,7 +2159,12 @@ fn run_spatial_segment(
         // `history_river_required`）为 1 时读回河道累加。
         let river_history = {
             let sidecar = history_sidecar_path(&block_files[0].time)?;
-            let required = colm_runtime::history_sidecar::sidecar_river_required(&sidecar)?;
+            let required = colm_runtime::history_sidecar::sidecar_river_required(
+                &sidecar,
+                config.history_frequency,
+                config.start,
+                config.timestep_seconds,
+            )?;
             if required {
                 let river_file = segment
                     .input
@@ -5069,8 +5101,6 @@ fn lulcc_transition(
                 }
                 _ => None,
             };
-            // `write_land_material_restart` 同样先检查状态（`wa` 取冷启动时间重启里的值）。
-            let wa = cold.floats("wa")?.to_vec();
             let patch_types = new_const
                 .integers("patchtype")?
                 .iter()
@@ -5095,7 +5125,7 @@ fn lulcc_transition(
                     })
                     .as_ref(),
                 &colm_runtime::material::RestartStateCheck {
-                    wa: &wa,
+                    wa: merged.floats("wa")?,
                     patch_types: &patch_types,
                     variably_saturated_flow: case.physics.variably_saturated_flow,
                 },
@@ -6143,7 +6173,7 @@ fn attach_land_materials(
                     wdsrf: state.soil_water.surface_water_mm,
                     wetwat: state.soil_water.wetland_water_mm,
                     scv: state.snow.water_equivalent_kg_m2,
-                    waterstorage: None,
+                    waterstorage: state.irrigation.as_ref().map(|irr| irr.water_storage_mm),
                 })?
             };
             template.with_material(std::sync::Arc::clone(material), initial)
@@ -8070,59 +8100,63 @@ fn ensure_dir_nfs_safe(dir: &Path) -> std::io::Result<()> {
     if std::fs::read_dir(dir).is_ok() {
         return Ok(());
     }
-    match std::fs::create_dir_all(dir) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            if std::fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_dir()) {
-                return Err(err);
-            }
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(65);
-            let mut backoff = std::time::Duration::from_millis(50);
-            let mut attempt: u32 = 0;
-            loop {
-                if attempt % 4 == 0 {
-                    if let Some(parent) = dir.parent() {
-                        if !parent.as_os_str().is_empty() {
-                            let probe = parent.join(format!(
-                                ".colm-nfs-revalidate-{}-{}",
-                                std::process::id(),
-                                attempt
-                            ));
-                            if std::fs::OpenOptions::new()
-                                .write(true)
-                                .create_new(true)
-                                .open(&probe)
-                                .is_ok()
-                            {
-                                let _ = std::fs::remove_file(&probe);
-                            }
-                            if let Some(grandparent) = parent.parent() {
-                                if !grandparent.as_os_str().is_empty()
-                                    && std::fs::read_dir(parent).is_err()
-                                {
-                                    revalidate_nfs_dir(grandparent, parent.file_name());
-                                }
-                            }
-                            revalidate_nfs_dir(parent, dir.file_name());
+    std::fs::create_dir_all(dir).or_else(|err| retry_nfs_mkdir(dir, err))
+}
+
+fn retry_nfs_mkdir(dir: &Path, mut err: std::io::Error) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(65);
+    let mut backoff = std::time::Duration::from_millis(50);
+    let mut attempt: u32 = 0;
+    while matches!(
+        err.kind(),
+        ErrorKind::AlreadyExists | ErrorKind::StaleNetworkFileHandle | ErrorKind::NotFound
+    ) {
+        if std::fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_dir()) {
+            break;
+        }
+        if attempt % 4 == 0 {
+            if let Some(parent) = dir.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let probe = parent.join(format!(
+                        ".colm-nfs-revalidate-{}-{}",
+                        std::process::id(),
+                        attempt
+                    ));
+                    if std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&probe)
+                        .is_ok()
+                    {
+                        let _ = std::fs::remove_file(&probe);
+                    }
+                    if let Some(grandparent) = parent.parent() {
+                        if !grandparent.as_os_str().is_empty() && std::fs::read_dir(parent).is_err()
+                        {
+                            revalidate_nfs_dir(grandparent, parent.file_name());
                         }
                     }
+                    revalidate_nfs_dir(parent, dir.file_name());
                 }
-                if std::fs::read_dir(dir).is_ok() || dir.is_dir() {
-                    return Ok(());
-                }
-                if std::fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_dir()) {
-                    return Err(err);
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Err(err);
-                }
-                std::thread::sleep(backoff);
-                backoff = (backoff * 2).min(std::time::Duration::from_secs(1));
-                attempt = attempt.saturating_add(1);
             }
         }
-        Err(err) => Err(err),
+        if std::fs::read_dir(dir).is_ok() || dir.is_dir() {
+            return Ok(());
+        }
+        // A cached negative entry for a parent can stop mkdir before the leaf was attempted.
+        match std::fs::create_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(next) => err = next,
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(std::time::Duration::from_secs(1));
+        attempt = attempt.saturating_add(1);
     }
+    Err(err)
 }
 
 fn publish_staged_checkpoint_dir(

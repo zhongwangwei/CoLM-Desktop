@@ -282,7 +282,9 @@ fn river_lake_builds_write_hacc_river() {
     assert_eq!(values("hacc_complete"), vec![1.0, 1.0]);
     assert_eq!(values("hacc_river"), vec![0.0, 0.0]);
     drop(file);
-    assert!(!sidecar_river_required(&sidecar).unwrap());
+    assert!(
+        !sidecar_river_required(&sidecar, HistoryFrequency::Monthly, mid_month(), 1800.0).unwrap()
+    );
 
     // 区间跨过重启、河道累加器有值：标记为 1，调用方据此读 `.river`（由调用方另写）。
     let open = sidecar.with_file_name("open.nc");
@@ -295,7 +297,27 @@ fn river_lake_builds_write_hacc_river() {
         .unwrap();
     assert_eq!(required, vec![1.0]);
     drop(file);
-    assert!(sidecar_river_required(&open).unwrap());
+    assert!(sidecar_river_required(&open, river.frequency, mid_month(), 1800.0).unwrap());
+    assert!(!sidecar_river_required(&open, HistoryFrequency::Yearly, mid_month(), 1800.0).unwrap());
+
+    let daily = SidecarConfig {
+        frequency: HistoryFrequency::Daily,
+        ..river
+    };
+    let complete = directory.join("complete.nc");
+    write_sidecar_with_river(&complete, 1, &daily, &[window()], true, &[false]).unwrap();
+    assert!(!sidecar_river_required(&complete, daily.frequency, mid_month(), 1800.0).unwrap());
+    let river_only = directory.join("river_only.nc");
+    write_sidecar_with_river(
+        &river_only,
+        1,
+        &daily,
+        &[HistoryWindow::default()],
+        true,
+        &[false],
+    )
+    .unwrap();
+    assert!(sidecar_river_required(&river_only, daily.frequency, mid_month(), 1800.0).unwrap());
 
     // 河湖构建读到非河湖构建写的旁车（没有 `hacc_river`）：警告后重开窗，不中止分段跑。
     let dry_primary = directory.join("dry-primary.nc");
@@ -666,7 +688,9 @@ fn a_fortran_layout_sidecar_restores_with_its_river_sums() {
     river.wdsrf.copy_from_slice(&[1.0, 2.0, 3.0]);
     crate::river::restart::write_river_history(&river_path, &river).unwrap();
 
-    assert!(sidecar_river_required(&sidecar).unwrap());
+    assert!(
+        sidecar_river_required(&sidecar, HistoryFrequency::Monthly, mid_month(), 1800.0).unwrap()
+    );
     let sums =
         crate::river::restart::read_river_history(&river_path, 3, false, None, None).unwrap();
     assert_eq!(sums.acctime, river.acctime);

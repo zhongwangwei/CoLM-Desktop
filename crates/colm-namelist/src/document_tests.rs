@@ -134,3 +134,20 @@ fn an_invalid_group_name_is_refused_instead_of_being_rendered() {
     }
     assert_eq!(d.to_string(), "&nl_colm\n/\n");
 }
+
+#[test]
+fn remove_keeps_the_line_ending_of_an_inline_assignment() {
+    for newline in ["\n", "\r\n"] {
+        for (before, after) in [
+            ("&g\n a=1,b=2 ! note\n&end\n", "&g\n a=1,\n&end\n"),
+            ("&g b=2\n&end\n", "&g \n&end\n"),
+            ("&g\n a=1,b=2,b=3\n b=4\n/\n", "&g\n a=1,\n/\n"),
+        ] {
+            let mut doc = crate::parse(&before.replace('\n', newline)).unwrap();
+            assert!(doc.remove("b").unwrap());
+            assert_eq!(doc.to_string(), after.replace('\n', newline));
+            assert!(crate::parse(&doc.to_string()).is_ok());
+            assert!(!doc.remove("b").unwrap());
+        }
+    }
+}

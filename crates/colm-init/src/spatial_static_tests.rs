@@ -1027,6 +1027,20 @@ fn spatial_pft_cold_start_writes_pft_time_and_replaces_common_optics() {
     let pc = netcdf::open(pc_files.pft.unwrap()).unwrap();
     let shade = values_f64(&pc, "fshade_p").unwrap()[0];
     assert!(shade.is_finite() && shade != crate::MISSING);
+    let pc_1d_restart = root.join("restart-pc-1d");
+    pc_config.static_config.restart_dir = &pc_1d_restart;
+    std::fs::write(
+        &namelist,
+        "&nl_colm\n DEF_USE_PC = .true.\n DEF_PC_RAD_1D = .true.\n DEF_USE_Campbell_SOIL_MODEL = .false.\n/\n",
+    )
+    .unwrap();
+    let one_d_files = crate::write_spatial_pft_cold_time_restarts(pc_config).unwrap();
+    let one_d = netcdf::open(one_d_files.pft.unwrap()).unwrap();
+    assert_eq!(values_f64(&one_d, "fshade_p").unwrap(), [shade]);
+    assert_ne!(
+        values_f64(&one_d, "ssun_p").unwrap(),
+        values_f64(&pc, "ssun_p").unwrap()
+    );
     crate::remove_test_tree(root);
 }
 

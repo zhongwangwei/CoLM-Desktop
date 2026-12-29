@@ -1291,11 +1291,7 @@ impl BgcRuntime {
                 [0.0; colm_core::cdr::SOIL_LAYERS],
             ),
         };
-        let is_cropland = physics
-            .pftclass
-            .iter()
-            .any(|&ivt| ivt >= colm_core::bgc_driver::NPCROPMIN)
-            || matches!(self.statics.patchclass, 12 | 14);
+        let is_cropland = is_cropland_for_ph(&physics.pftclass, self.statics.patchclass);
         {
             let mut trace = self.trace.lock().expect("trace lock");
             let mut record = |tag: &str, s: &BgcState, p: &BgcPhysics| {
@@ -2008,6 +2004,11 @@ pub fn crop_readin(
         methods,
         allocation,
     }))
+}
+
+// 非 CROP 模式也有农田 PFT 15/16，NPCROPMIN 只标记从 17 开始的具体作物。
+fn is_cropland_for_ph(pft_classes: &[i32], patch_class: i32) -> bool {
+    pft_classes.iter().any(|&ivt| ivt >= 15) || matches!(patch_class, 12 | 14)
 }
 
 #[cfg(test)]

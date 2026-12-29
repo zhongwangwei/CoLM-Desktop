@@ -14,7 +14,7 @@
 //! **消息上限**：16 GiB/条。0.1° 全球的 history 单记录约 8 GB 仍可一次发；再大或要降内存
 //! 占用时改分块流式发送（Phase 4 的任务，不在本模块假装支持）。
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -182,9 +182,18 @@ impl Comms {
         // 上一次运行（可能被 kill 掉）留下的端点文件指向旧端口。worker 先读到它就会一直
         // 连旧地址；先删掉能把窗口缩到最小，剩下的竞态由 worker 每轮重读端点兜底。
         let _ = std::fs::remove_file(rendezvous);
-        write_rendezvous(rendezvous, &host, port)?;
-
         let deadline = Instant::now() + timeout;
+        while let Err(error) = write_rendezvous(rendezvous, &host, port) {
+            if !error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == ErrorKind::StaleNetworkFileHandle)
+                || Instant::now() >= deadline
+            {
+                return Err(error);
+            }
+            refresh_rendezvous(rendezvous);
+            std::thread::sleep(CONNECT_RETRY);
+        }
         let mut streams = (0..size).map(|_| None).collect::<Vec<_>>();
         let mut connected = 0;
         while connected + 1 < size {
@@ -253,7 +262,12 @@ impl Comms {
         let mut stream = loop {
             let (host, port) = match read_endpoint(rendezvous) {
                 Ok(endpoint) => endpoint,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::NotFound | ErrorKind::StaleNetworkFileHandle
+                    ) =>
+                {
                     ensure!(
                         Instant::now() < deadline,
                         "timed out after {} s waiting for the rendezvous file {} (is rank 0 running?)",
@@ -262,15 +276,7 @@ impl Comms {
                     );
                     if last_revalidate.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
                         last_revalidate = Some(Instant::now());
-                        if let Some(parent) = rendezvous.parent() {
-                            if let Some(grandparent) = parent.parent() {
-                                // Revalidate the parent directory too in case `.colm-spmd/` was
-                                // recreated and cached as a negative dentry on another NFS node.
-                                revalidate_nfs_dir(grandparent, parent.file_name());
-                            }
-                            // Force NFS client dentry/directory cache revalidation across nodes.
-                            revalidate_nfs_dir(parent, rendezvous.file_name());
-                        }
+                        refresh_rendezvous(rendezvous);
                     }
                     std::thread::sleep(CONNECT_RETRY);
                     continue;
@@ -473,6 +479,16 @@ fn revalidate_nfs_dir(dir: &Path, target: Option<&std::ffi::OsStr>) {
                 let _ = std::fs::symlink_metadata(entry.path());
             }
         }
+    }
+}
+
+fn refresh_rendezvous(path: &Path) {
+    if let Some(parent) = path.parent() {
+        // Both the endpoint and its .colm-spmd directory can be stale on another node.
+        if let Some(grandparent) = parent.parent() {
+            revalidate_nfs_dir(grandparent, parent.file_name());
+        }
+        revalidate_nfs_dir(parent, path.file_name());
     }
 }
 

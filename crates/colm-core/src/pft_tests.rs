@@ -256,4 +256,26 @@ fn pc_rad_1d_uses_two_stream_for_all_pfts_and_preserves_shade_fraction() {
     assert_eq!(patch_1d.columns[2].shade_fraction, MISSING);
     // 1D two-stream differs from 3D on the same optics/state.
     assert_ne!(rad_1d.albedo[1][0], rad_3d.albedo[1][0]);
+
+    // A bare natural PFT skips twostream_mod and retains the 3D extinction.
+    for (patch, radiation) in [(&mut patch_1d, &mut rad_1d), (&mut patch_3d, &mut rad_3d)] {
+        patch.columns[1] = column(0.0, 0.0);
+        pc_canopy_radiation(
+            patch,
+            ground,
+            cosine_zenith,
+            lsai - 0.3 * 2.3,
+            false,
+            radiation,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        patch_1d.columns[1].direct_extinction,
+        patch_3d.columns[1].direct_extinction
+    );
+    assert_eq!(
+        patch_1d.columns[1].diffuse_extinction,
+        patch_3d.columns[1].diffuse_extinction
+    );
 }

@@ -18,6 +18,44 @@ fn temp_dir(label: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn snicar_restart_keeps_only_the_selected_patch() -> Result<()> {
+    let dir = temp_dir("snicar");
+    let path = dir.join("restart.nc");
+    let mut file = netcdf::create(&path)?;
+    for (name, len) in [
+        ("patch", 2),
+        ("snow", 5),
+        ("snowp1", 6),
+        ("rtyp", 2),
+        ("band", 2),
+    ] {
+        file.add_dimension(name, len)?;
+    }
+    for (index, name) in std::iter::once("snw_rds")
+        .chain(SNICAR_AEROSOL_NAMES)
+        .enumerate()
+    {
+        let values: Vec<_> = (0..10).map(|i| (index * 10 + i) as f64).collect();
+        file.add_variable::<f64>(name, &["patch", "snow"])?
+            .put_values(&values, ..)?;
+    }
+    let layers: Vec<_> = (0..48).map(f64::from).collect();
+    file.add_variable::<f64>("ssno_lyr", &["patch", "snowp1", "rtyp", "band"])?
+        .put_values(&layers, ..)?;
+    file.close()?;
+    let source = colm_init::RestartFile::open(&path)?;
+    let template = SnicarTemplate::read(&source, 1)?;
+    assert_eq!(template.initial.layer_absorption[1][0][1], 29.0);
+    let overrides = SnicarTemplate::overrides(&template.initial);
+    assert_eq!(overrides.len(), 10);
+    for field in overrides {
+        assert_eq!(field.values, source.patch_block(&field.name, 1)?);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 fn physics(timestep_seconds: f64) -> LandPhysicsParameters {
     LandPhysicsParameters {
         use_pft: false,

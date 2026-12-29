@@ -243,6 +243,51 @@ fn save_storage_then_check_closes_a_simple_budget() {
 }
 
 #[test]
+fn sprinkler_withdraws_from_the_pre_application_inventory() {
+    use crate::material::step::{after_interception, MaterialStepContext, PatchMaterialTrack};
+    let mut solute = descriptor(MaterialFamily::Solute, 1.0, 0.5);
+    solute.max_dissolved_conc = 0.5;
+    let set = set_of(vec![
+        descriptor(MaterialFamily::Isotope, 0.125, 0.0),
+        solute,
+    ]);
+    let mut track = PatchMaterialTrack::new(PatchMaterialState::allocated(&set));
+    track.state.pools[1].waterstorage = 5.0;
+    let ctx = MaterialStepContext {
+        set: &set,
+        physics: MaterialPhysics::default(),
+        soil_options: Default::default(),
+        canopy_equilibration: 0.0,
+        rain_ratio: &[0.0; 2],
+        snow_ratio: &[0.0; 2],
+        vapor_ratio: &[0.0; 2],
+        has_vapor: &[false; 2],
+        runtime_forced: &[false; 2],
+        debug: false,
+        vegetation_snow: false,
+        flood: None,
+    };
+    after_interception(
+        &ctx,
+        &mut track,
+        0,
+        &crate::material::PrecipInput {
+            deltim: 2.0,
+            sprinkler: 1.0,
+            pg_rain: 1.0,
+            waterstorage_before: Some(10.0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (i, ratio) in [0.125, 0.5].into_iter().enumerate() {
+        assert_eq!(track.state.pools[i].waterstorage, 8.0 * ratio);
+        assert_eq!(track.state.pools[i].waterstorage_solid, 0.0);
+        assert_eq!(track.state.step[i].pg_rain_ground, 2.0 * ratio);
+    }
+}
+
+#[test]
 fn fixed_signature_resyncs_waterstorage_only_for_isotopes() {
     let set = set_of(vec![
         descriptor(MaterialFamily::Isotope, 2.0e-3, 0.0),

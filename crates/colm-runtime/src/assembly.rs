@@ -3288,8 +3288,8 @@ impl StandardLctRestartTemplate {
         if let (Some(template), Some(lake)) = (&self.lake, &state.lake) {
             overrides.extend(template.overrides(OWN, lake)?);
         }
-        if let (Some(template), Some(snicar)) = (&self.snicar, &state.snicar) {
-            overrides.extend(template.overrides(self.patch, snicar));
+        if let (Some(_), Some(snicar)) = (&self.snicar, &state.snicar) {
+            overrides.extend(SnicarTemplate::overrides(snicar));
         }
         Ok(overrides)
     }
@@ -3531,9 +3531,6 @@ pub struct SnicarTemplate {
     pub tables: Option<std::sync::Arc<colm_init::SnicarInitialization>>,
     /// `DEF_Aerosol_Readin` 的月度沉降源（colm-rs 挂上）。
     pub aerosol: Option<std::sync::Arc<crate::aerosol::AerosolSource>>,
-    restart_grain_radius_um: Vec<f64>,
-    restart_aerosol_mass: [Vec<f64>; 8],
-    restart_layer_absorption: Vec<f64>,
 }
 
 /// 物种顺序（与 `SnicarColumnState::aerosol_mass_kg_m2` 同）对应的重启变量名。
@@ -3550,11 +3547,6 @@ const SNICAR_AEROSOL_NAMES: [&str; 8] = [
 
 impl SnicarTemplate {
     fn read(time: &colm_init::RestartFile, patch: usize) -> Result<Self> {
-        let grain = time.floats("snw_rds")?.to_vec();
-        ensure!(
-            grain.len() >= (patch + 1) * 5,
-            "the time restart's snw_rds is too short for patch {patch}"
-        );
         let mut initial = colm_core::SnicarColumnState {
             grain_radius_um: [0.0; 5],
             aerosol_mass_kg_m2: [[0.0; 8]; 5],
@@ -3563,29 +3555,22 @@ impl SnicarTemplate {
         };
         initial
             .grain_radius_um
-            .copy_from_slice(&grain[patch * 5..patch * 5 + 5]);
-        let mut restart_aerosol_mass: [Vec<f64>; 8] = Default::default();
+            .copy_from_slice(&time.layer_column("snw_rds", patch, 5)?);
         for (species, name) in SNICAR_AEROSOL_NAMES.iter().enumerate() {
-            let values = time.floats(name)?.to_vec();
-            ensure!(
-                values.len() >= (patch + 1) * 5,
-                "the time restart's {name} is too short for patch {patch}"
-            );
-            for slot in 0..5 {
-                initial.aerosol_mass_kg_m2[slot][species] = values[patch * 5 + slot];
+            let values = time.layer_column(name, patch, 5)?;
+            for (row, value) in initial.aerosol_mass_kg_m2.iter_mut().zip(values) {
+                row[species] = value;
             }
-            restart_aerosol_mass[species] = values;
         }
-        let layers = time.floats("ssno_lyr")?.to_vec();
+        let layers = time.patch_block("ssno_lyr", patch)?;
         ensure!(
-            layers.len() >= (patch + 1) * 24,
-            "the time restart's ssno_lyr is too short for patch {patch}"
+            layers.len() == 24,
+            "expected 24 ssno_lyr values for patch {patch}"
         );
         for slot in 0..6 {
             for kind in 0..2 {
                 for band in 0..2 {
-                    initial.layer_absorption[band][kind][slot] =
-                        layers[patch * 24 + slot * 4 + kind * 2 + band];
+                    initial.layer_absorption[band][kind][slot] = layers[slot * 4 + kind * 2 + band];
                 }
             }
         }
@@ -3593,34 +3578,28 @@ impl SnicarTemplate {
             initial,
             tables: None,
             aerosol: None,
-            restart_grain_radius_um: grain,
-            restart_aerosol_mass,
-            restart_layer_absorption: layers,
         })
     }
 
-    /// 以原文件为底，只换本 patch 的 SNICAR 状态。
-    fn overrides(
-        &self,
-        patch: usize,
-        state: &colm_core::SnicarColumnState,
-    ) -> Vec<RestartOverride> {
-        let mut grain = self.restart_grain_radius_um.clone();
-        grain[patch * 5..patch * 5 + 5].copy_from_slice(&state.grain_radius_um);
-        let mut overrides = vec![RestartOverride::new("snw_rds", grain)];
+    /// 只写本 patch，整块由 merge_overrides 按重启里的位置拼回。
+    fn overrides(state: &colm_core::SnicarColumnState) -> Vec<RestartOverride> {
+        let mut overrides = vec![RestartOverride::new(
+            "snw_rds",
+            state.grain_radius_um.to_vec(),
+        )];
         for (species, name) in SNICAR_AEROSOL_NAMES.iter().enumerate() {
-            let mut values = self.restart_aerosol_mass[species].clone();
-            for slot in 0..5 {
-                values[patch * 5 + slot] = state.aerosol_mass_kg_m2[slot][species];
-            }
+            let values = state
+                .aerosol_mass_kg_m2
+                .iter()
+                .map(|row| row[species])
+                .collect();
             overrides.push(RestartOverride::new(*name, values));
         }
-        let mut layers = self.restart_layer_absorption.clone();
+        let mut layers = vec![0.0; 24];
         for slot in 0..6 {
             for kind in 0..2 {
                 for band in 0..2 {
-                    layers[patch * 24 + slot * 4 + kind * 2 + band] =
-                        state.layer_absorption[band][kind][slot];
+                    layers[slot * 4 + kind * 2 + band] = state.layer_absorption[band][kind][slot];
                 }
             }
         }

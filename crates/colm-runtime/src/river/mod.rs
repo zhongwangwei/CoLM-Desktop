@@ -1382,6 +1382,8 @@ fn route_system<'a>(
                         ],
                     ));
                     qresv.push((0.0, 0.0));
+                    let prev = state.qresv_ups_prev.as_ref().map_or(0.0, |v| v[r]);
+                    reservoir_prev.push((r, prev));
                 }
             }
         }
@@ -1596,18 +1598,13 @@ fn route_system<'a>(
                 let Some(j) = built[k] else { continue };
                 let (r, volresv, _) = reservoirs[j];
                 // 级联：上一子步直接上游水库的泄放量也算入本水库的调度入流。
-                let upstream_prev = state.qresv_ups_prev.as_ref().map_or(0.0, |prev| prev[r]);
-                let qin = -sums[k].0 + upstream_prev;
+                let qin = -sums[k].0 + reservoir_prev[j].1;
                 if system.next[k] == INLAND_DEPRESSION {
-                    qresv[j] = (qin, 0.0);
+                    qresv[j].1 = 0.0;
                     continue;
                 }
-                let qout = if volresv > 1.0e-4 * table.volume_total[r] {
-                    table.operation(r, qin, volresv)
-                } else {
-                    0.0
-                };
-                qresv[j] = (qin, qout);
+                let qout = table.operation(r, qin, volresv);
+                qresv[j].1 = qout;
                 faces[k].hflux = qout;
                 faces[k].mflux = qout * (2.0 * GRAV * wdsrf[k]).sqrt();
                 sums[k].0 += faces[k].hflux;
@@ -1632,11 +1629,16 @@ fn route_system<'a>(
                 total
             };
             for k in 0..n {
-                if let Some(j) = built[k] {
-                    reservoir_prev.push((reservoirs[j].0, push_resv(k, |face| face.hflux)));
-                }
-                sums[k].0 -= push_resv(k, |face| face.hflux);
+                let upstream_release = push_resv(k, |face| face.hflux);
+                sums[k].0 -= upstream_release;
                 sums[k].1 -= push_resv(k, |face| face.mflux);
+                if let Some(j) = built[k] {
+                    if dt_group_buf[groups[net.river_system[cells[k]]]] > 0.0 {
+                        reservoir_prev[j].1 = upstream_release;
+                    }
+                    // 历史入流用本子步实际水量平衡，分汊限流后还会再算一次。
+                    qresv[j].0 = faces[k].hflux - sums[k].0;
+                }
             }
         }
         // 子步长：CFL 与蓄量两道限制，逐单元流域取最小。

@@ -16,6 +16,27 @@ use super::mapping::AreaWeightedMapping;
 use crate::assembly::{StandardLctRestartTemplate, StandardLctStepBinding};
 use crate::{PatchOutput, PatchStepOutput, PointRuntimeStep};
 
+/// 预检与主循环共用同一组复制河网限制。
+pub fn check_spmd_river_support(
+    flood_material: bool,
+    sediment: bool,
+    methane_flood: bool,
+) -> Result<()> {
+    ensure!(
+        !flood_material,
+        "multi-process river flood material exchange is not supported yet"
+    );
+    ensure!(
+        !sediment,
+        "multi-process river sediment is not supported yet"
+    );
+    ensure!(
+        !methane_flood,
+        "multi-process river methane flood is not supported yet"
+    );
+    Ok(())
+}
+
 /// 空间主循环的运行态。
 pub struct SpatialRuntime {
     clock: RuntimeClock,
@@ -527,18 +548,11 @@ impl SpatialRuntime {
                         if let Some(exchange) = exchange.as_deref_mut() {
                             // 复制河网方案：各 rank 拿同一份全局输入、同一份全局河网状态，
                             // 跑同一个 `RiverModel::step`，所以结果与单进程逐位相同。
-                            ensure!(
-                                river.flood.as_ref().is_none_or(|f| f.material.is_none()),
-                                "multi-process river flood material exchange is not supported yet"
-                            );
-                            ensure!(
-                                river.sediment.is_none(),
-                                "multi-process river sediment is not supported yet"
-                            );
-                            ensure!(
-                                river.methane_flood.is_none(),
-                                "multi-process river methane flood is not supported yet"
-                            );
+                            check_spmd_river_support(
+                                river.flood.as_ref().is_some_and(|f| f.material.is_some()),
+                                river.sediment.is_some(),
+                                river.methane_flood.is_some(),
+                            )?;
                             let transport_indices: Vec<usize> = river
                                 .materials
                                 .as_ref()
@@ -1370,4 +1384,12 @@ impl SpatialRuntimeConfig {
         )?
         .with_restart_frequency(self.restart_frequency))
     }
+}
+
+#[test]
+fn replicated_river_rejects_each_unsupported_exchange() {
+    assert!(check_spmd_river_support(false, false, false).is_ok());
+    assert!(check_spmd_river_support(true, false, false).is_err());
+    assert!(check_spmd_river_support(false, true, false).is_err());
+    assert!(check_spmd_river_support(false, false, true).is_err());
 }

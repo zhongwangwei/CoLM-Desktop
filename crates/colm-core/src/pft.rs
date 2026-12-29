@@ -623,8 +623,21 @@ fn pc_canopy_radiation(
             vegetation_snow,
         );
         if patch.pc_rad_1d {
-            for (column, pft) in patch.columns[..natural].iter_mut().zip(&three_d.pft) {
+            for (i, pft) in three_d.pft.iter().enumerate() {
+                let column = &mut patch.columns[i];
                 column.shade_fraction = pft.shade_fraction;
+                states.push(pft_two_stream(
+                    &patch.parameters[i],
+                    column,
+                    ground,
+                    cosine_zenith,
+                    vegetation_snow,
+                )?);
+                // twostream_wrap skips twostream_mod for bare PFTs.
+                if !PftParameters::has_canopy(column.leaf_area_index, column.stem_area_index) {
+                    column.direct_extinction = pft.direct_extinction;
+                    column.diffuse_extinction = pft.diffuse_extinction;
+                }
             }
         } else {
             for (column, pft) in patch.columns[..natural].iter_mut().zip(&three_d.pft) {
@@ -649,10 +662,9 @@ fn pc_canopy_radiation(
             }
         }
     }
-    let two_stream_start = if patch.pc_rad_1d { 0 } else { natural };
-    for (parameters, column) in patch.parameters[two_stream_start..]
+    for (parameters, column) in patch.parameters[natural..]
         .iter()
-        .zip(patch.columns[two_stream_start..].iter_mut())
+        .zip(patch.columns[natural..].iter_mut())
     {
         states.push(pft_two_stream(
             parameters,

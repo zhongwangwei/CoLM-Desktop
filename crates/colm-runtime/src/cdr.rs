@@ -1074,17 +1074,18 @@ pub fn step_patch_cdr(
             Some(map) => map.sample_rate_t_ha(template.longitude_deg, template.latitude_deg),
             None => runtime.config.application.rate_t_ha,
         };
-        let rate_t_ha = if runtime.config.application.cropland_only && pft_ref.is_some() {
-            base_rate_t_ha * cropland_application_fraction(template, pft_ref)
-        } else {
-            base_rate_t_ha
-        };
-        runtime.rock_application_kg_m2_with_rate(
+        let dose_kg_m2 = runtime.rock_application_kg_m2_with_rate(
             idate,
             dt_s,
             erw_state.applied_rock_cum_kg_m2,
-            rate_t_ha,
-        )
+            base_rate_t_ha,
+        );
+        // Schedule supplies its own rates, so weight the selected dose by cropped area.
+        if runtime.config.application.cropland_only && pft_ref.is_some() {
+            dose_kg_m2 * cropland_application_fraction(template, pft_ref)
+        } else {
+            dose_kg_m2
+        }
     } else {
         0.0
     };

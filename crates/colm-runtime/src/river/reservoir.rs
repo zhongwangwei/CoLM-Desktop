@@ -314,8 +314,11 @@ impl Reservoir {
     /// `reservoir_operation`：由入流与库容求出流（m³/s）。
     pub fn operation(&self, r: usize, qin: f64, vol: f64) -> f64 {
         match self.method {
-            Method::Funato => self.operation_funato(r, qin, vol),
-            Method::H22 => self.operation_h22(r, qin, vol),
+            Method::Funato if vol > 1.0e-4 * self.volume_total[r] => {
+                self.operation_funato(r, qin, vol)
+            }
+            Method::H22 if vol > 0.0 => self.operation_h22(r, qin, vol),
+            _ => 0.0,
         }
     }
 
