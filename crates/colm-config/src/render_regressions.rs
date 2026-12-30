@@ -197,6 +197,8 @@ fn scheduler_preflight_and_segments_use_the_actual_case_mode() {
                     .replace("unstructured", mode),
             )
             .unwrap();
+            loaded.config.execution.host = Some("cluster".into());
+            loaded.config.paths.root = "/srv/runs".into();
             loaded.config.modules.hybrid = Some(
                 serde_json::json!({"slot":[{"name":"land_class","kind":"param","features":["temp"],"outputs":[{"name":"alpha"}],"model":"model.onnx","sha256":"0".repeat(64)}]}),
             );

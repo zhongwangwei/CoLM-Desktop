@@ -1,7 +1,7 @@
 # CoLM Desktop 用户手册
 
-**适用版本：** `0.3.0-beta.22`（测试版）\
-**平台：** macOS（Apple Silicon / Intel）、Windows x86_64、Linux x86_64  
+**适用版本：** `0.3.0-beta.23`（测试版）\
+**平台：** macOS（Apple Silicon）、Windows x86_64、Linux x86_64\
 **手册截图：** 2026-11-07/08 在 macOS 上由真实窗口采集；示例项目为 `~/Desktop/Github/CoLM-Desktop/tmp/manual-project`（CN-Cng 示例算例，缩到 2008-01-01 → 2008-01-03 便于演示）。  
 **附录：** [CLI 命令参考](#appendix-c) · [配置字段总表（966 项）](#appendix-a) · [参数库索引（1371 项）](#appendix-b)
 
@@ -59,7 +59,7 @@
 
 | 项目 | 要求 |
 |---|---|
-| 操作系统 | macOS 12+（Apple Silicon / Intel）、Windows 10/11 x86_64、主流 Linux x86_64 |
+| 操作系统 | macOS 12+（Apple Silicon）、Windows 10/11 x86_64、主流 Linux x86_64 |
 | 磁盘 | 安装包约 0.5–1 GB；每个官方模型修订的源码快照约 126 MB；OpenBench 环境约 400 MB（可选） |
 | 内存 | 站点算例 4 GB 起；空间/全球算例按网格规模准备 32 GB 以上 |
 | 网络 | 下载安装包与首次获取模型修订需要；OpenBench、AI 助手、远程服务器按需 |
@@ -74,7 +74,6 @@
 | 平台 | 文件 | 安装方式 |
 |---|---|---|
 | macOS Apple Silicon | `CoLM-Desktop_*_aarch64.dmg` | 打开 DMG，把 CoLM Desktop 拖进"应用程序" |
-| macOS Intel | `CoLM-Desktop_*_x64.dmg` | 同上 |
 | Windows x86_64 | `.msi` 或 `.exe` | 双击安装 |
 | Linux x86_64 | `.AppImage` / `.deb` / `.rpm` | AppImage 加执行权限直接运行；deb/rpm 用系统包管理器安装 |
 
@@ -425,7 +424,7 @@ tmp/manual-project/CN-Cng/runs/07fddf66…/
 - 安装完成后在"本次评估"选择模拟、参考数据、指标/评分、时间尺度（可到年/月气候态），可本机或服务器运行；日志实时显示、可停止，只取回报告；
 - 支持登记模型变量、非标准模拟与多参考数据；评估报告在结果页/比较页查看。
 
-展开“安装、重装与维护”可查看安装位置。OpenBench 就绪后可填写“本次评估”。已有环境可以原地更新，更新完成后会显示“OpenBench 已安装最新版”。
+本版默认安装 OpenBench 3.5.0。升级已有环境时，先选择本机或目标服务器，展开“安装、重装与维护”，点击“安装最新版”。每台机器单独升级。看到“OpenBench 已安装最新版”后即可填写“本次评估”。
 
 ---
 
@@ -1055,7 +1054,7 @@ simulation/cases/Demo/            # 预演或运行时生成的算例
 | CLI `history-catalog` | 实际执行 | 输出 48 步、变量目录 JSON |
 | 真实远程 Slurm（Rust/Fortran、pack、ranks=1） | 已在 tianhe 实测 | 见 `docs/implementation-verification.md` 2026-11-07 验收章节 |
 
-*手册生成日期：2026-12-30；软件版本 0.3.0-beta.22。*
+*手册生成日期：2026-12-30；软件版本 0.3.0-beta.23。*
 
 
 <div class="appendix-a">

@@ -18,6 +18,7 @@ import {
   layerVariableProblems,
   unreferencedVariableProblems,
   simulationKey,
+  supportsStandaloneReportOption,
   KNOWN_BROKEN_STATISTICS_ITEMS,
   VALID_COMPARISON_ITEMS,
   VALID_STATISTICS_ITEMS,
@@ -81,6 +82,7 @@ export interface ConfigProject {
   minYearThreshold: number | null;
   timeAlignment: string | null;
   numCores: number | null;
+  standaloneReport?: boolean;
 }
 
 export interface EffectiveConfig {
@@ -818,6 +820,7 @@ function validateRoot(root: { [key: string]: Yaml }, problems: Problem[]): Effec
       'min_year_threshold',
       'time_alignment',
       'num_cores',
+      'standalone_report',
     ]),
     'project',
     problems,
@@ -889,6 +892,13 @@ function validateRoot(root: { [key: string]: Yaml }, problems: Problem[]): Effec
           integer: true,
           minimum: 0,
         });
+
+  const standaloneReport = project.standalone_report;
+  if (standaloneReport != null && typeof standaloneReport !== 'boolean')
+    problems.push([
+      'project.standalone_report 应该是 true 或 false。',
+      'project.standalone_report should be true or false.',
+    ]);
 
   const evaluation = root.evaluation;
   if (!isMap(evaluation)) {
@@ -1033,6 +1043,7 @@ function validateRoot(root: { [key: string]: Yaml }, problems: Problem[]): Effec
       minYearThreshold,
       timeAlignment,
       numCores,
+      ...(typeof standaloneReport === 'boolean' ? { standaloneReport } : {}),
     },
     variables,
     reference,
@@ -1072,6 +1083,14 @@ export function structuralProblems(
   sites?: BenchSite[],
 ): Problem[] {
   const problems: Problem[] = [];
+  if (
+    config.project.standaloneReport != null &&
+    !supportsStandaloneReportOption(design.openbenchVersion)
+  )
+    problems.push([
+      'project.standalone_report 需要 OpenBench 3.2.4 或更高版本，请升级或删除该字段。',
+      'project.standalone_report requires OpenBench 3.2.4 or later. Upgrade or remove this field.',
+    ]);
   // 页面选的变量若映射到制备会跳过的层/类别维度变量，运行前明确拒绝（C05）。
   for (const [zh, en] of layerVariableProblems(design)) problems.push([zh, en]);
   // 变量被取消到最后一条参考也没有：生成器会过滤掉它，不能让用户以为它还在评估里（C-05）。

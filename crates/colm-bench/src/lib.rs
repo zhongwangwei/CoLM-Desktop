@@ -43,7 +43,7 @@ pub const UV_ARCHIVES: [(&str, &str, &str); 6] = [
     ),
 ];
 /// 固定经过评估回归验证的 PyPI 发布版，升级时重跑站点和格点评估。
-pub const OPENBENCH_VERSION: &str = "3.1.2";
+pub const OPENBENCH_VERSION: &str = "3.5.0";
 /// OpenBench 要求 Python ≥ 3.10；3.12 的科学计算轮子（cartopy、netCDF4）三个平台都齐。
 pub const PYTHON_VERSION: &str = "3.12";
 /// 这个平台（`macos-aarch64` 这样的写法，同 `std::env::consts` 的 OS 与 ARCH）该下载的 uv 压缩包与它的 SHA-256。

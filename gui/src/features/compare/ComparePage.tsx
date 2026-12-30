@@ -1311,6 +1311,7 @@ export default function ComparePage() {
     minYear: minYear.trim() === '' ? null : Number(minYear),
     timeAlignment: timeAlignment || null,
     numCores: numCores.trim() === '' ? null : Number(numCores),
+    openbenchVersion: status?.openbench ?? undefined,
     metrics,
     scores,
     comparisonItems,

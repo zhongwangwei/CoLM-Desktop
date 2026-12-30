@@ -393,7 +393,7 @@ fn pbs_and_lsf_submit_scripts_emit_scheduler_dependencies() {
             r#"
 api_version: colm/v1
 name: sched_demo
-paths: {{ root: /tmp/sched_demo }}
+paths: {{ root: . }}
 case:
   kind: latlon
   latlon:
@@ -408,6 +408,7 @@ time:
   segment: yearly
 execution:
   target: {target}
+  host: cluster
   resources: {{ partition: batch, nodes: 2, ntasks_per_node: 3, cpus_per_task: 4, mem: 32G, time: 2-12:00:00 }}
 "#
         );
@@ -419,6 +420,7 @@ execution:
         assert!(submit.contains(expected_ext), "{target}: {submit}");
         let segment =
             std::fs::read_to_string(root.join(format!("scripts/run_segment.{target}"))).unwrap();
+        assert!(segment.contains("./logs/sched_demo_seg.log"), "{segment}");
         assert!(segment.contains("mpirun -np 6 "), "{segment}");
         assert!(
             segment.contains("export RAYON_NUM_THREADS=4\n"),
@@ -443,6 +445,7 @@ execution:
         #[cfg(unix)]
         {
             let run = std::process::Command::new("bash")
+                .current_dir(&root)
                 .args([
                     "-c",
                     r#"
@@ -736,6 +739,7 @@ time:
   segment: none
 execution:
   target: {target}
+  host: cluster
   resources: {{ partition: batch, nodes: 1, cpus_per_task: 32, time: 12:00:00 }}
 "#
         );
