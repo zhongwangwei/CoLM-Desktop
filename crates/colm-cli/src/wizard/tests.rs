@@ -112,6 +112,12 @@ fn back_rebuilds_dependent_choices_and_invalid_values_retry_without_overwriting(
 fn spatial_inputs_render_with_scheduler_and_shared_spinup() {
     let dir = directory("spatial");
     let root = dir.to_str().unwrap();
+    // The runner's temp directory can include spaces or a DOS short name like RUNNER~1.
+    let scheduler_root = if cfg!(windows) {
+        r"C:\runs"
+    } else {
+        "/srv/runs"
+    };
     for (choice, kind) in [
         ("2", CaseKind::LatLon),
         ("3", CaseKind::Unstructured),
@@ -128,7 +134,7 @@ fn spatial_inputs_render_with_scheduler_and_shared_spinup() {
             "3",
             "1",
             "2",
-            root,
+            scheduler_root,
             root,
             root,
             "1",
@@ -162,11 +168,12 @@ fn spatial_inputs_render_with_scheduler_and_shared_spinup() {
         assert_eq!(cfg.case.kind, kind);
         assert!(cfg.case.physics.bgc.as_ref().unwrap().enabled);
         assert_eq!(cfg.execution.target, ExecutionTarget::Slurm);
+        assert_eq!(cfg.paths.root, scheduler_root);
         assert_eq!(
             cfg.time.spinup.as_ref().unwrap().mode,
             SpinupMode::SharedPrefix
         );
-        let rendered = render_project(&loaded, None).unwrap();
+        let rendered = render_project(&loaded, Some(&dir)).unwrap();
         assert_eq!(rendered.cases.len(), 2);
         assert!(rendered.submit_script.unwrap().is_file());
     }
