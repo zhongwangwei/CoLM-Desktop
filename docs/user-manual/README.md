@@ -1,7 +1,7 @@
 # CoLM Desktop 用户手册
 
 **适用版本：** `0.3.0-beta.23`（测试版）\
-**平台：** macOS（Apple Silicon / Intel）、Windows x86_64、Linux x86_64  
+**平台：** macOS（Apple Silicon）、Windows x86_64、Linux x86_64\
 **手册截图：** 2026-11-07/08 在 macOS 上由真实窗口采集；示例项目为 `~/Desktop/Github/CoLM-Desktop/tmp/manual-project`（CN-Cng 示例算例，缩到 2008-01-01 → 2008-01-03 便于演示）。  
 **附录：** [CLI 命令参考](appendices/appendix-cli.md) · [配置字段总表（966 项）](appendices/appendix-config-fields.md) · [参数库索引（1371 项）](appendices/appendix-tuning-parameters.md)
 
@@ -59,7 +59,7 @@
 
 | 项目 | 要求 |
 |---|---|
-| 操作系统 | macOS 12+（Apple Silicon / Intel）、Windows 10/11 x86_64、主流 Linux x86_64 |
+| 操作系统 | macOS 12+（Apple Silicon）、Windows 10/11 x86_64、主流 Linux x86_64 |
 | 磁盘 | 安装包约 0.5–1 GB；每个官方模型修订的源码快照约 126 MB；OpenBench 环境约 400 MB（可选） |
 | 内存 | 站点算例 4 GB 起；空间/全球算例按网格规模准备 32 GB 以上 |
 | 网络 | 下载安装包与首次获取模型修订需要；OpenBench、AI 助手、远程服务器按需 |
@@ -74,7 +74,6 @@
 | 平台 | 文件 | 安装方式 |
 |---|---|---|
 | macOS Apple Silicon | `CoLM-Desktop_*_aarch64.dmg` | 打开 DMG，把 CoLM Desktop 拖进"应用程序" |
-| macOS Intel | `CoLM-Desktop_*_x64.dmg` | 同上 |
 | Windows x86_64 | `.msi` 或 `.exe` | 双击安装 |
 | Linux x86_64 | `.AppImage` / `.deb` / `.rpm` | AppImage 加执行权限直接运行；deb/rpm 用系统包管理器安装 |
 

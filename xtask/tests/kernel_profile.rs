@@ -330,13 +330,17 @@ fn release_installs_the_official_windows_mpi_runtime() {
 }
 
 #[test]
-fn release_builds_native_macos_installers_for_both_architectures() {
+fn release_only_requires_apple_silicon_on_macos() {
     let release = read(".github/workflows/release.yml");
-    assert!(release.contains("os: macos-15-intel\n            label: macos-x86_64"));
-    assert!(release.contains("for suffix in _aarch64.dmg _x64.dmg"));
+    assert!(release
+        .contains("os: macos-latest\n            label: macos-aarch64\n            arch: arm64"));
+    assert!(!release.contains("macos-15-intel"));
+    assert!(!release.contains("macos-x86_64"));
+    assert!(!release.contains("_x64.dmg"));
+    assert!(release.contains("for suffix in _aarch64.dmg .AppImage .deb .rpm .msi .exe;"));
 
     let script = read("oracle/scripts/build_kernel.sh");
-    assert!(script.contains("Darwin-arm64|Darwin-x86_64)"));
+    assert!(script.contains("Darwin-arm64"));
 
     let makeoptions = read("vendor/CoLM202X/include/Makeoptions.Mac-arm");
     assert!(makeoptions.contains("NETCDF_PREFIX ?= $(shell brew --prefix)"));

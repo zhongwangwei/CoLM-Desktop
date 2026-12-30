@@ -32,7 +32,6 @@ CoLM Desktop 将 CoLM202X 的站点与空间建例、参数约束、三阶段运
 | 平台 | 架构 | 发行格式 |
 |---|---|---|
 | macOS | Apple Silicon | `.dmg` |
-| macOS | Intel x86_64 | `.dmg` |
 | Windows | x86_64 | `.msi` / `.exe` |
 | Linux | x86_64 | `.AppImage` / `.deb` / `.rpm` |
 
@@ -430,7 +429,7 @@ python3 scripts/gui-multisite-e2e.py --data-root examples --runtime examples/Run
 
 ## 发布
 
-`main` 上出现尚未发布的新版本号（或推送 `v*` 标签）时，`.github/workflows/release.yml` 自动为 macOS（Apple Silicon / Intel）、Windows 和 Linux 构建安装包，检查 sidecar 与示例数据随包分发后发布。本地打包：
+`main` 上出现尚未发布的新版本号（或推送 `v*` 标签）时，`.github/workflows/release.yml` 自动为 macOS（Apple Silicon）、Windows 和 Linux 构建安装包，检查 sidecar 与示例数据随包分发后发布。本地打包：
 
 ```bash
 npm --prefix gui ci

@@ -32,7 +32,6 @@ Get the installer for your platform from the [v0.3.0-beta.23 prerelease page](ht
 | Platform | Architecture | Format |
 |---|---|---|
 | macOS | Apple Silicon | `.dmg` |
-| macOS | Intel x86_64 | `.dmg` |
 | Windows | x86_64 | `.msi` / `.exe` |
 | Linux | x86_64 | `.AppImage` / `.deb` / `.rpm` |
 
@@ -421,7 +420,7 @@ The design documents are in Chinese.
 
 ## Releases
 
-When `main` carries a version that has not been released yet, or a `v*` tag is pushed, `.github/workflows/release.yml` builds installers for macOS (Apple Silicon and Intel), Windows and Linux. It checks that the sidecars and example data are bundled, then publishes the release. To package locally:
+When `main` carries a version that has not been released yet, or a `v*` tag is pushed, `.github/workflows/release.yml` builds installers for macOS (Apple Silicon), Windows and Linux. It checks that the sidecars and example data are bundled, then publishes the release. To package locally:
 
 ```bash
 npm --prefix gui ci
