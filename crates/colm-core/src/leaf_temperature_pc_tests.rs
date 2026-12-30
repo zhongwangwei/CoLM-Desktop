@@ -206,6 +206,8 @@ fn pc_preserves_eroot_inputs_always_on_clai_and_tl_old_storage() {
         "PC non-PHS transpiration must use eroot limit instead of 0: {}",
         fluxes[0].etr
     );
+    assert!(fluxes[0].etrsun > 0.0 && fluxes[0].etrsha > 0.0);
+    assert!((fluxes[0].etrsun + fluxes[0].etrsha - fluxes[0].etr).abs() < 1.0e-15);
     let expected_clai = 0.2 * (2.0 + 0.5) * WATER_HEAT_CAPACITY_J_KG_K;
     let expected_dheatl =
         expected_clai / leaf.time_step_seconds * (cols[0].leaf.leaf_temperature_k - tl_old);
@@ -304,4 +306,45 @@ fn pc_relative_height_and_rsl_cap_match_fortran_contract() {
     );
     assert!(patch.qref <= stable_leaf.reference_specific_humidity);
     assert!(patch.qref >= stable_leaf.ground_specific_humidity);
+}
+
+#[test]
+fn pc_non_phs_enforces_transpiration_cap_and_splits_sun_sha() {
+    let htop = 15.0;
+    let (params, col, mut drive) = pc_sample_pft(htop);
+    let leaf = pc_sample_input(htop, crate::ObservationHeightMode::Absolute, 30.0);
+
+    // 第一个上限仅在最后一次叶温线性修正后被突破，旧代码超出约 6.44e-12 kg m⁻² s⁻¹。
+    for limit in [3.114_472_911_612_599_4e-5, 0.0] {
+        drive.maximum_transpiration_kg_m2_s = limit;
+        let (patch, fluxes) = leaf_temperature_pc(
+            leaf,
+            292.0,
+            0.01,
+            0.3,
+            std::slice::from_ref(&params),
+            &mut [col],
+            &[drive],
+        )
+        .unwrap()
+        .unwrap();
+        let f = &fluxes[0];
+        assert_eq!(f.etr, limit);
+        assert_eq!(f.fevpl, f.etr); // 干冠层无截留水蒸发。
+        if limit > 0.0 {
+            assert!(f.etrsun > f.etrsha && f.etrsha > 0.0);
+            assert!((f.etrsun + f.etrsha - f.etr).abs() < 1.0e-15);
+        } else {
+            assert_eq!((f.etrsun, f.etrsha), (0.0, 0.0));
+        }
+
+        // 单 PFT、无降水时，冠层净辐射应等于感热、潜热和热储变化之和。
+        let ground_longwave = leaf.ground_emissivity
+            * (patch.dlrad - STEFAN_BOLTZMANN * fourth(leaf.ground_temperature_k));
+        let net_radiation = drive.absorbed_solar_w_m2 + leaf.atmospheric_longwave_w_m2
+            - patch.ulrad
+            - ground_longwave;
+        let energy = f.fsenl + LATENT_HEAT_VAPORIZATION_J_KG * f.fevpl + f.dheatl;
+        assert!((net_radiation - energy).abs() < 1.0e-9);
+    }
 }

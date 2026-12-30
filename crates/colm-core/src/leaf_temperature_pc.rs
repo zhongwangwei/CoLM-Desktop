@@ -1392,6 +1392,23 @@ pub(crate) fn leaf_temperature_pc(
                 fluxes[i].rootflux.fill(0.0);
             }
         }
+        // 非 PHS 收尾段再次执行蒸腾上限截断（超出潜热折回感热），并按导度比例拆分阳叶/阴叶蒸腾。
+        if plant_hydraulics.is_none() {
+            let etrdif = (fluxes[i].etr - drive[i].maximum_transpiration_kg_m2_s).max(0.0);
+            fluxes[i].etr = fluxes[i].etr.min(drive[i].maximum_transpiration_kg_m2_s);
+            fevpl -= etrdif;
+            fsenl = etrdif.contract(LATENT_HEAT_VAPORIZATION_J_KG, fsenl);
+            let gsun_tr = laisun[i] / (rb[i] + rssun[i]);
+            let gsha_tr = laisha[i] / (rb[i] + rssha[i]);
+            let gtot_tr = gsun_tr + gsha_tr;
+            if fluxes[i].etr > 0.0 && gtot_tr > 0.0 {
+                fluxes[i].etrsun = fluxes[i].etr * (gsun_tr / gtot_tr);
+                fluxes[i].etrsha = fluxes[i].etr - fluxes[i].etrsun;
+            } else {
+                fluxes[i].etrsun = 0.0;
+                fluxes[i].etrsha = 0.0;
+            }
+        }
         let ldew = columns[i].leaf.canopy_water.total_mm;
         let elwmax = ldew / deltim;
         let elwdif = (evplwet[i] - elwmax).max(0.0);

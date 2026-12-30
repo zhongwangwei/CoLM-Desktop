@@ -426,7 +426,7 @@ CONTAINS
 
    integer it, nmozsgn
 
-   real(r8) w, csoilcn, z0mg, z0hg, z0qg, elwmax, elwdif, sumrootflux
+   real(r8) w, csoilcn, z0mg, z0hg, z0qg, elwmax, elwdif, etrdif, gsun_tr, gsha_tr, gtot_tr, sumrootflux
    real(r8) cintsun(3, ps:pe), cintsha(3, ps:pe)
    real(r8),dimension(ps:pe)   :: delta, fac, etr0
    real(r8),dimension(ps:pe)   :: irab, dirab_dtl, fsenl_dtl, fevpl_dtl
@@ -1891,6 +1891,25 @@ ENDIF
                etrsun(i) = 0._r8
                etrsha(i) = 0._r8
                IF (DEF_USE_PLANTHYDRAULICS) rootflux(:,i) = 0._r8
+            ENDIF
+
+            ! Re-enforce the non-PHS transpiration cap after the final linearised dtl update
+            ! (returning excess latent heat to sensible heat) and partition etr into sunlit/shaded.
+            IF (.not. DEF_USE_PLANTHYDRAULICS) THEN
+               etrdif   = max(0._r8, etr(i) - etrc(i))
+               etr(i)   = min(etr(i), etrc(i))
+               fevpl(i) = fevpl(i) - etrdif
+               fsenl(i) = fsenl(i) + hvap*etrdif
+               gsun_tr  = laisun(i) / (rb(i) + rssun(i))
+               gsha_tr  = laisha(i) / (rb(i) + rssha(i))
+               gtot_tr  = gsun_tr + gsha_tr
+               IF (etr(i) > 0._r8 .and. gtot_tr > 0._r8) THEN
+                  etrsun(i) = etr(i) * (gsun_tr / gtot_tr)
+                  etrsha(i) = etr(i) - etrsun(i)
+               ELSE
+                  etrsun(i) = 0._r8
+                  etrsha(i) = 0._r8
+               ENDIF
             ENDIF
 
             elwmax = ldew(i)/deltim

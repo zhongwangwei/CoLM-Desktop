@@ -475,3 +475,34 @@ fn roughness_sublayer_caps_zeta_and_bounds_2m_diagnostics() {
     assert!(output.air_specific_humidity_2m <= input.reference_specific_humidity);
     assert!(output.air_specific_humidity_2m >= input.ground_specific_humidity);
 }
+
+#[test]
+fn non_phs_post_iteration_transpiration_limit_is_enforced_with_energy_closure() {
+    let mut base_state = sample_state();
+    let base_out = leaf_temperature(sample_input(), &mut base_state).unwrap();
+    // 把蒸腾上限设在未截断收敛值下方微小量（触发迭代后线性修正段截断 etrdif > 0）。
+    let limit = base_out.transpiration_kg_m2_s - 5.0e-10;
+    let mut clamped_in = sample_input();
+    clamped_in.transpiration_limit_kg_m2_s = limit;
+    let mut clamped_state = sample_state();
+    let clamped_out = leaf_temperature(clamped_in, &mut clamped_state).unwrap();
+    assert!(
+        clamped_out.transpiration_kg_m2_s <= limit,
+        "post-iteration etr {} exceeded limit {limit}",
+        clamped_out.transpiration_kg_m2_s
+    );
+    assert!(
+        clamped_out.energy_balance_error_w_m2.abs() < 0.2,
+        "clamped canopy energy balance drifted: {}",
+        clamped_out.energy_balance_error_w_m2
+    );
+    assert!(
+        (clamped_out.leaf_sensible_heat_w_m2
+            + LATENT_HEAT_VAPORIZATION_J_KG * clamped_out.leaf_evaporation_kg_m2_s
+            - (base_out.leaf_sensible_heat_w_m2
+                + LATENT_HEAT_VAPORIZATION_J_KG * base_out.leaf_evaporation_kg_m2_s))
+            .abs()
+            < 1.0e-3,
+        "returning etrdif latent heat to sensible heat must preserve H + LE"
+    );
+}

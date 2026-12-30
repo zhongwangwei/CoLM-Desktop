@@ -414,7 +414,7 @@ CONTAINS
    integer it, nmozsgn
 
    real(r8) delta, fac
-   real(r8) evplwet, evplwet_dtl, etr_dtl, elwmax, elwdif, etr0, sumrootr
+   real(r8) evplwet, evplwet_dtl, etr_dtl, etrdif, elwmax, elwdif, etr0, sumrootr
    real(r8) irab, dirab_dtl, fsenl_dtl, fevpl_dtl
    real(r8) w, csoilcn, z0mg, cintsun(3), cintsha(3)
    real(r8) fevpl_bef, fevpl_noadj, dtl_noadj, htvpl, erre
@@ -1115,6 +1115,15 @@ ENDIF
          etrsun = 0._r8
          etrsha = 0._r8
          IF (DEF_USE_PLANTHYDRAULICS) rootflux = 0._r8
+      ENDIF
+
+      ! Re-enforce the non-PHS transpiration cap after the final linearised dtl update
+      ! and return any excess latent heat to sensible heat to keep canopy energy closed.
+      IF (.not. DEF_USE_PLANTHYDRAULICS) THEN
+         etrdif = max(0._r8, etr - etrc)
+         etr    = min(etr, etrc)
+         fevpl  = fevpl - etrdif
+         fsenl  = fsenl + hvap*etrdif
       ENDIF
 
       elwmax  = ldew/deltim

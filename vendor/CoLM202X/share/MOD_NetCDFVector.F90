@@ -76,6 +76,8 @@ MODULE MOD_NetCDFVector
    PRIVATE :: flat_block_owner
 #endif
 
+   PRIVATE :: check_vector_read_dims
+
    ! PUBLIC subroutines
 
    INTERFACE ncio_read_vector
@@ -105,6 +107,32 @@ MODULE MOD_NetCDFVector
    END INTERFACE ncio_write_vector
 
 CONTAINS
+
+   !---------------------------------------------------------
+   SUBROUTINE check_vector_read_dims (filename, dataname, expected_dims)
+
+   USE MOD_NetCDFSerial, only: ncio_inquire_varsize
+   USE MOD_SPMD_Task,    only: CoLM_stop
+   IMPLICIT NONE
+
+   character(len=*), intent(in) :: filename
+   character(len=*), intent(in) :: dataname
+   integer,          intent(in) :: expected_dims(:)
+
+   integer, allocatable :: actual_dims(:)
+
+      CALL ncio_inquire_varsize (filename, dataname, actual_dims)
+      ! Fortran may evaluate both operands of .or. even for nonconformable arrays.
+      IF (size(actual_dims) == size(expected_dims)) THEN
+         IF (all(actual_dims == expected_dims)) RETURN
+      ENDIF
+      write(*,*) 'Error : NetCDF dimension mismatch for '//trim(dataname) &
+         //' in '//trim(filename)
+      write(*,*) '  expected dims:', expected_dims
+      write(*,*) '  actual dims  :', actual_dims
+      CALL CoLM_stop ()
+
+   END SUBROUTINE check_vector_read_dims
 
 #ifdef FLAT_SPMD
    !---------------------------------------------------------
@@ -198,7 +226,8 @@ CONTAINS
    integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    integer, allocatable :: sbuff(:), rbuff(:)
-   logical :: any_data_exists
+   logical :: any_data_exists, any_missing
+   integer :: ntot_io
 #ifdef FLAT_SPMD
    integer :: owner, vlen_me, ntot
    integer :: sdummy(1)
@@ -213,6 +242,7 @@ CONTAINS
       ENDIF
 
       any_data_exists = .false.
+      any_missing = .false.
 
 #ifdef FLAT_SPMD
       sdummy = 0
@@ -224,19 +254,26 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
             IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
 
+            ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+            IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL check_vector_read_dims (fileblock, dataname, (/ntot/))
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
-               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
                allocate (blks(iblkgrp)%v (ntot))
                blks(iblkgrp)%v(:) = defval
+            ELSE
+               any_missing = .true.
+               write(*,*) 'Error : required data '//trim(dataname) &
+                  //' missing in '//trim(fileblock)
             ENDIF
          ENDDO
       ENDIF
 
       CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+      CALL mpi_allreduce (MPI_IN_PLACE, any_missing, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
 
       IF (.not. any_data_exists) THEN
          IF (allocated(blks)) deallocate (blks)
@@ -255,6 +292,16 @@ CONTAINS
          RETURN
       ENDIF
 
+      IF (any_missing) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            write(*,*) 'Error : required data '//trim(dataname) &
+               //' missing in one or more blocks of '//trim(filename)
+            CALL CoLM_stop ()
+         ENDIF
+         CALL mpi_barrier (p_comm_glb, p_err)
+      ENDIF
+
       IF (pixelset%nblkgrp > 0) THEN
          allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
          scnt = 0
@@ -268,6 +315,8 @@ CONTAINS
 
             IF (owner == p_iam_glb) THEN
                IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ! Reached only for empty (ntot == 0) blocks; missing required
+                  ! variables in non-empty blocks were already aborted above.
                   ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
                   allocate (blks(iblkgrp)%v (ntot))
                   blks(iblkgrp)%v(:) = 0
@@ -299,13 +348,21 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
 
             allocate (sbuff (pixelset%vecgs%vlen(iblk,jblk)))
+            ntot_io = pixelset%vecgs%vlen(iblk,jblk)
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL ncio_read_serial (fileblock, dataname, sbuff)
-               any_data_exists = .true.
-            ELSEIF (present(defval)) THEN
-               sbuff(:) = defval
+            IF (ntot_io > 0) THEN
+               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+                  CALL check_vector_read_dims (fileblock, dataname, (/ntot_io/))
+                  CALL ncio_read_serial (fileblock, dataname, sbuff)
+                  any_data_exists = .true.
+               ELSEIF (present(defval)) THEN
+                  sbuff(:) = defval
+               ELSE
+                  write(*,*) 'Error : required data '//trim(dataname) &
+                     //' missing in '//trim(fileblock)
+                  CALL CoLM_stop ()
+               ENDIF
             ENDIF
 
 #ifdef USEMPI
@@ -396,7 +453,8 @@ CONTAINS
    integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    integer*8, allocatable :: sbuff(:), rbuff(:)
-   logical :: any_data_exists
+   logical :: any_data_exists, any_missing
+   integer :: ntot_io
 #ifdef FLAT_SPMD
    integer :: owner, vlen_me, ntot
    integer*8 :: sdummy(1)
@@ -411,6 +469,7 @@ CONTAINS
       ENDIF
 
       any_data_exists = .false.
+      any_missing = .false.
 
 #ifdef FLAT_SPMD
       sdummy = 0_8
@@ -422,19 +481,26 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
             IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
 
+            ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+            IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL check_vector_read_dims (fileblock, dataname, (/ntot/))
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
-               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
                allocate (blks(iblkgrp)%v (ntot))
                blks(iblkgrp)%v(:) = defval
+            ELSE
+               any_missing = .true.
+               write(*,*) 'Error : required data '//trim(dataname) &
+                  //' missing in '//trim(fileblock)
             ENDIF
          ENDDO
       ENDIF
 
       CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+      CALL mpi_allreduce (MPI_IN_PLACE, any_missing, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
 
       IF (.not. any_data_exists) THEN
          IF (allocated(blks)) deallocate (blks)
@@ -453,6 +519,16 @@ CONTAINS
          RETURN
       ENDIF
 
+      IF (any_missing) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            write(*,*) 'Error : required data '//trim(dataname) &
+               //' missing in one or more blocks of '//trim(filename)
+            CALL CoLM_stop ()
+         ENDIF
+         CALL mpi_barrier (p_comm_glb, p_err)
+      ENDIF
+
       IF (pixelset%nblkgrp > 0) THEN
          allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
          scnt = 0
@@ -466,6 +542,8 @@ CONTAINS
 
             IF (owner == p_iam_glb) THEN
                IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ! Reached only for empty (ntot == 0) blocks; missing required
+                  ! variables in non-empty blocks were already aborted above.
                   ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
                   allocate (blks(iblkgrp)%v (ntot))
                   blks(iblkgrp)%v(:) = 0_8
@@ -497,13 +575,21 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
 
             allocate (sbuff (pixelset%vecgs%vlen(iblk,jblk)))
+            ntot_io = pixelset%vecgs%vlen(iblk,jblk)
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL ncio_read_serial (fileblock, dataname, sbuff)
-               any_data_exists = .true.
-            ELSEIF (present(defval)) THEN
-               sbuff(:) = defval
+            IF (ntot_io > 0) THEN
+               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+                  CALL check_vector_read_dims (fileblock, dataname, (/ntot_io/))
+                  CALL ncio_read_serial (fileblock, dataname, sbuff)
+                  any_data_exists = .true.
+               ELSEIF (present(defval)) THEN
+                  sbuff(:) = defval
+               ELSE
+                  write(*,*) 'Error : required data '//trim(dataname) &
+                     //' missing in '//trim(fileblock)
+                  CALL CoLM_stop ()
+               ENDIF
             ENDIF
 
 #ifdef USEMPI
@@ -594,7 +680,8 @@ CONTAINS
    integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    integer(1), allocatable :: sbuff(:), rbuff(:)
-   logical :: any_data_exists
+   logical :: any_data_exists, any_missing
+   integer :: ntot_io
 #ifdef FLAT_SPMD
    integer :: owner, vlen_me, ntot
    integer(1) :: sdummy(1)
@@ -609,6 +696,7 @@ CONTAINS
       ENDIF
 
       any_data_exists = .false.
+      any_missing = .false.
 
 #ifdef FLAT_SPMD
       sdummy = 0_1
@@ -620,19 +708,26 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
             IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
 
+            ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+            IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL check_vector_read_dims (fileblock, dataname, (/ntot/))
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
-               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
                allocate (blks(iblkgrp)%v (ntot))
                blks(iblkgrp)%v(:) = merge(1_1, 0_1, defval)
+            ELSE
+               any_missing = .true.
+               write(*,*) 'Error : required data '//trim(dataname) &
+                  //' missing in '//trim(fileblock)
             ENDIF
          ENDDO
       ENDIF
 
       CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+      CALL mpi_allreduce (MPI_IN_PLACE, any_missing, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
 
       IF (.not. any_data_exists) THEN
          IF (allocated(blks)) deallocate (blks)
@@ -651,6 +746,16 @@ CONTAINS
          RETURN
       ENDIF
 
+      IF (any_missing) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            write(*,*) 'Error : required data '//trim(dataname) &
+               //' missing in one or more blocks of '//trim(filename)
+            CALL CoLM_stop ()
+         ENDIF
+         CALL mpi_barrier (p_comm_glb, p_err)
+      ENDIF
+
       IF (pixelset%nblkgrp > 0) THEN
          allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
          scnt = 0
@@ -664,6 +769,8 @@ CONTAINS
 
             IF (owner == p_iam_glb) THEN
                IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ! Reached only for empty (ntot == 0) blocks; missing required
+                  ! variables in non-empty blocks were already aborted above.
                   ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
                   allocate (blks(iblkgrp)%v (ntot))
                   blks(iblkgrp)%v(:) = 0_1
@@ -695,16 +802,24 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
 
             allocate (sbuff (pixelset%vecgs%vlen(iblk,jblk)))
+            ntot_io = pixelset%vecgs%vlen(iblk,jblk)
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL ncio_read_serial (fileblock, dataname, sbuff)
-               any_data_exists = .true.
-            ELSEIF (present(defval)) THEN
-               IF (defval) THEN
-                  sbuff(:) = 1
+            IF (ntot_io > 0) THEN
+               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+                  CALL check_vector_read_dims (fileblock, dataname, (/ntot_io/))
+                  CALL ncio_read_serial (fileblock, dataname, sbuff)
+                  any_data_exists = .true.
+               ELSEIF (present(defval)) THEN
+                  IF (defval) THEN
+                     sbuff(:) = 1
+                  ELSE
+                     sbuff(:) = 0
+                  ENDIF
                ELSE
-                  sbuff(:) = 0
+                  write(*,*) 'Error : required data '//trim(dataname) &
+                     //' missing in '//trim(fileblock)
+                  CALL CoLM_stop ()
                ENDIF
             ENDIF
 
@@ -798,7 +913,8 @@ CONTAINS
    integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    real(r8), allocatable :: sbuff(:), rbuff(:)
-   logical :: any_data_exists
+   logical :: any_data_exists, any_missing
+   integer :: ntot_io
 #ifdef FLAT_SPMD
    integer :: owner, vlen_me, ntot
    real(r8) :: sdummy(1)
@@ -814,6 +930,7 @@ CONTAINS
       ENDIF
 
       any_data_exists = .false.
+      any_missing = .false.
       IF (present(known_present)) any_data_exists = known_present
 
 #ifdef FLAT_SPMD
@@ -828,16 +945,23 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
             IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
 
+            ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+            IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
             IF (present(known_present)) THEN
+               CALL check_vector_read_dims (fileblock, dataname, (/ntot/))
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
             ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL check_vector_read_dims (fileblock, dataname, (/ntot/))
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
-               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
                allocate (blks(iblkgrp)%v (ntot))
                blks(iblkgrp)%v(:) = defval
+            ELSE
+               any_missing = .true.
+               write(*,*) 'Error : required data '//trim(dataname) &
+                  //' missing in '//trim(fileblock)
             ENDIF
          ENDDO
       ENDIF
@@ -846,6 +970,7 @@ CONTAINS
       ! already knew the field exists left the non-IO ranks with a
       ! stale any_data_exists.
       CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+      CALL mpi_allreduce (MPI_IN_PLACE, any_missing, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
 
       IF (.not. any_data_exists) THEN
          IF (allocated(blks)) deallocate (blks)
@@ -864,6 +989,16 @@ CONTAINS
          RETURN
       ENDIF
 
+      IF (any_missing) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            write(*,*) 'Error : required data '//trim(dataname) &
+               //' missing in one or more blocks of '//trim(filename)
+            CALL CoLM_stop ()
+         ENDIF
+         CALL mpi_barrier (p_comm_glb, p_err)
+      ENDIF
+
       IF (pixelset%nblkgrp > 0) THEN
          allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
          scnt = 0
@@ -877,6 +1012,8 @@ CONTAINS
 
             IF (owner == p_iam_glb) THEN
                IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ! Reached only for empty (ntot == 0) blocks; missing required
+                  ! variables in non-empty blocks were already aborted above.
                   ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
                   allocate (blks(iblkgrp)%v (ntot))
                   blks(iblkgrp)%v(:) = 0._r8
@@ -908,19 +1045,32 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
 
             allocate (sbuff (pixelset%vecgs%vlen(iblk,jblk)))
+            ntot_io = pixelset%vecgs%vlen(iblk,jblk)
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
-            IF (present(known_present)) THEN
-               IF (known_present) THEN
+            IF (ntot_io > 0) THEN
+               IF (present(known_present)) THEN
+                  IF (known_present) THEN
+                     CALL check_vector_read_dims (fileblock, dataname, (/ntot_io/))
+                     CALL ncio_read_serial (fileblock, dataname, sbuff)
+                  ELSEIF (present(defval)) THEN
+                     sbuff(:) = defval
+                  ELSE
+                     write(*,*) 'Error : required data '//trim(dataname) &
+                        //' missing in '//trim(fileblock)
+                     CALL CoLM_stop ()
+                  ENDIF
+               ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+                  CALL check_vector_read_dims (fileblock, dataname, (/ntot_io/))
                   CALL ncio_read_serial (fileblock, dataname, sbuff)
+                  any_data_exists = .true.
                ELSEIF (present(defval)) THEN
                   sbuff(:) = defval
+               ELSE
+                  write(*,*) 'Error : required data '//trim(dataname) &
+                     //' missing in '//trim(fileblock)
+                  CALL CoLM_stop ()
                ENDIF
-            ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL ncio_read_serial (fileblock, dataname, sbuff)
-               any_data_exists = .true.
-            ELSEIF (present(defval)) THEN
-               sbuff(:) = defval
             ENDIF
 
 #ifdef USEMPI
@@ -1017,7 +1167,8 @@ CONTAINS
    integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    real(r8), allocatable :: sbuff(:,:), rbuff(:,:)
-   logical :: any_data_exists
+   logical :: any_data_exists, any_missing
+   integer :: ntot_io
 #ifdef FLAT_SPMD
    integer :: owner, vlen_me, ntot, scale
    real(r8) :: sdummy(1,1)
@@ -1033,6 +1184,7 @@ CONTAINS
       ENDIF
 
       any_data_exists = .false.
+      any_missing = .false.
       IF (present(known_present)) any_data_exists = known_present
 
 #ifdef FLAT_SPMD
@@ -1048,16 +1200,23 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
             IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
 
+            ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+            IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
             IF (present(known_present)) THEN
+               CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ntot/))
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
             ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ntot/))
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
-               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
                allocate (blks(iblkgrp)%v (ndim1, ntot))
                blks(iblkgrp)%v(:,:) = defval
+            ELSE
+               any_missing = .true.
+               write(*,*) 'Error : required data '//trim(dataname) &
+                  //' missing in '//trim(fileblock)
             ENDIF
          ENDDO
       ENDIF
@@ -1066,6 +1225,7 @@ CONTAINS
       ! already knew the field exists left the non-IO ranks with a
       ! stale any_data_exists.
       CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+      CALL mpi_allreduce (MPI_IN_PLACE, any_missing, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
 
       IF (.not. any_data_exists) THEN
          IF (allocated(blks)) deallocate (blks)
@@ -1082,6 +1242,16 @@ CONTAINS
          IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
          IF (present(defval) .and. pixelset%nset > 0) rdata(:,:) = defval
          RETURN
+      ENDIF
+
+      IF (any_missing) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            write(*,*) 'Error : required data '//trim(dataname) &
+               //' missing in one or more blocks of '//trim(filename)
+            CALL CoLM_stop ()
+         ENDIF
+         CALL mpi_barrier (p_comm_glb, p_err)
       ENDIF
 
       IF (pixelset%nblkgrp > 0) THEN
@@ -1101,6 +1271,8 @@ CONTAINS
 
             IF (owner == p_iam_glb) THEN
                IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ! Reached only for empty (ntot == 0) blocks; missing required
+                  ! variables in non-empty blocks were already aborted above.
                   ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
                   allocate (blks(iblkgrp)%v (ndim1, ntot))
                   blks(iblkgrp)%v(:,:) = 0._r8
@@ -1132,19 +1304,32 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
 
             allocate (sbuff (ndim1, pixelset%vecgs%vlen(iblk,jblk)))
+            ntot_io = pixelset%vecgs%vlen(iblk,jblk)
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
-            IF (present(known_present)) THEN
-               IF (known_present) THEN
+            IF (ntot_io > 0) THEN
+               IF (present(known_present)) THEN
+                  IF (known_present) THEN
+                     CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ntot_io/))
+                     CALL ncio_read_serial (fileblock, dataname, sbuff)
+                  ELSEIF (present(defval)) THEN
+                     sbuff(:,:) = defval
+                  ELSE
+                     write(*,*) 'Error : required data '//trim(dataname) &
+                        //' missing in '//trim(fileblock)
+                     CALL CoLM_stop ()
+                  ENDIF
+               ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+                  CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ntot_io/))
                   CALL ncio_read_serial (fileblock, dataname, sbuff)
+                  any_data_exists = .true.
                ELSEIF (present(defval)) THEN
                   sbuff(:,:) = defval
+               ELSE
+                  write(*,*) 'Error : required data '//trim(dataname) &
+                     //' missing in '//trim(fileblock)
+                  CALL CoLM_stop ()
                ENDIF
-            ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL ncio_read_serial (fileblock, dataname, sbuff)
-               any_data_exists = .true.
-            ELSEIF (present(defval)) THEN
-               sbuff(:,:) = defval
             ENDIF
 
 #ifdef USEMPI
@@ -1240,7 +1425,8 @@ CONTAINS
    integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    real(r8), allocatable :: sbuff(:,:,:), rbuff(:,:,:)
-   logical :: any_data_exists
+   logical :: any_data_exists, any_missing
+   integer :: ntot_io
 #ifdef FLAT_SPMD
    integer :: owner, vlen_me, ntot, scale
    real(r8) :: sdummy(1,1,1)
@@ -1255,6 +1441,7 @@ CONTAINS
       ENDIF
 
       any_data_exists = .false.
+      any_missing = .false.
 
 #ifdef FLAT_SPMD
       sdummy = 0._r8
@@ -1267,19 +1454,26 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
             IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
 
+            ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+            IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ntot/))
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
-               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
                allocate (blks(iblkgrp)%v (ndim1, ndim2, ntot))
                blks(iblkgrp)%v(:,:,:) = defval
+            ELSE
+               any_missing = .true.
+               write(*,*) 'Error : required data '//trim(dataname) &
+                  //' missing in '//trim(fileblock)
             ENDIF
          ENDDO
       ENDIF
 
       CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+      CALL mpi_allreduce (MPI_IN_PLACE, any_missing, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
 
       IF (.not. any_data_exists) THEN
          IF (allocated(blks)) deallocate (blks)
@@ -1296,6 +1490,16 @@ CONTAINS
          IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
          IF (present(defval) .and. pixelset%nset > 0) rdata(:,:,:) = defval
          RETURN
+      ENDIF
+
+      IF (any_missing) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            write(*,*) 'Error : required data '//trim(dataname) &
+               //' missing in one or more blocks of '//trim(filename)
+            CALL CoLM_stop ()
+         ENDIF
+         CALL mpi_barrier (p_comm_glb, p_err)
       ENDIF
 
       IF (pixelset%nblkgrp > 0) THEN
@@ -1315,6 +1519,8 @@ CONTAINS
 
             IF (owner == p_iam_glb) THEN
                IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ! Reached only for empty (ntot == 0) blocks; missing required
+                  ! variables in non-empty blocks were already aborted above.
                   ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
                   allocate (blks(iblkgrp)%v (ndim1, ndim2, ntot))
                   blks(iblkgrp)%v(:,:,:) = 0._r8
@@ -1346,13 +1552,21 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
 
             allocate (sbuff (ndim1,ndim2, pixelset%vecgs%vlen(iblk,jblk)))
+            ntot_io = pixelset%vecgs%vlen(iblk,jblk)
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL ncio_read_serial (fileblock, dataname, sbuff)
-               any_data_exists = .true.
-            ELSEIF (present(defval)) THEN
-               sbuff(:,:,:) = defval
+            IF (ntot_io > 0) THEN
+               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+                  CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ntot_io/))
+                  CALL ncio_read_serial (fileblock, dataname, sbuff)
+                  any_data_exists = .true.
+               ELSEIF (present(defval)) THEN
+                  sbuff(:,:,:) = defval
+               ELSE
+                  write(*,*) 'Error : required data '//trim(dataname) &
+                     //' missing in '//trim(fileblock)
+                  CALL CoLM_stop ()
+               ENDIF
             ENDIF
 
 #ifdef USEMPI
@@ -1445,7 +1659,8 @@ CONTAINS
    integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    real(r8), allocatable :: sbuff(:,:,:,:), rbuff(:,:,:,:)
-   logical :: any_data_exists
+   logical :: any_data_exists, any_missing
+   integer :: ntot_io
 #ifdef FLAT_SPMD
    integer :: owner, vlen_me, ntot, scale
    real(r8) :: sdummy(1,1,1,1)
@@ -1460,6 +1675,7 @@ CONTAINS
       ENDIF
 
       any_data_exists = .false.
+      any_missing = .false.
 
 #ifdef FLAT_SPMD
       sdummy = 0._r8
@@ -1472,19 +1688,26 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
             IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
 
+            ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+            IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ndim3, ntot/))
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
-               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
                allocate (blks(iblkgrp)%v (ndim1, ndim2, ndim3, ntot))
                blks(iblkgrp)%v(:,:,:,:) = defval
+            ELSE
+               any_missing = .true.
+               write(*,*) 'Error : required data '//trim(dataname) &
+                  //' missing in '//trim(fileblock)
             ENDIF
          ENDDO
       ENDIF
 
       CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+      CALL mpi_allreduce (MPI_IN_PLACE, any_missing, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
 
       IF (.not. any_data_exists) THEN
          IF (allocated(blks)) deallocate (blks)
@@ -1501,6 +1724,16 @@ CONTAINS
          IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
          IF (present(defval) .and. pixelset%nset > 0) rdata(:,:,:,:) = defval
          RETURN
+      ENDIF
+
+      IF (any_missing) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            write(*,*) 'Error : required data '//trim(dataname) &
+               //' missing in one or more blocks of '//trim(filename)
+            CALL CoLM_stop ()
+         ENDIF
+         CALL mpi_barrier (p_comm_glb, p_err)
       ENDIF
 
       IF (pixelset%nblkgrp > 0) THEN
@@ -1520,6 +1753,8 @@ CONTAINS
 
             IF (owner == p_iam_glb) THEN
                IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ! Reached only for empty (ntot == 0) blocks; missing required
+                  ! variables in non-empty blocks were already aborted above.
                   ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
                   allocate (blks(iblkgrp)%v (ndim1, ndim2, ndim3, ntot))
                   blks(iblkgrp)%v(:,:,:,:) = 0._r8
@@ -1551,13 +1786,21 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
 
             allocate (sbuff (ndim1,ndim2,ndim3, pixelset%vecgs%vlen(iblk,jblk)))
+            ntot_io = pixelset%vecgs%vlen(iblk,jblk)
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL ncio_read_serial (fileblock, dataname, sbuff)
-               any_data_exists = .true.
-            ELSEIF (present(defval)) THEN
-               sbuff(:,:,:,:) = defval
+            IF (ntot_io > 0) THEN
+               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+                  CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ndim3, ntot_io/))
+                  CALL ncio_read_serial (fileblock, dataname, sbuff)
+                  any_data_exists = .true.
+               ELSEIF (present(defval)) THEN
+                  sbuff(:,:,:,:) = defval
+               ELSE
+                  write(*,*) 'Error : required data '//trim(dataname) &
+                     //' missing in '//trim(fileblock)
+                  CALL CoLM_stop ()
+               ENDIF
             ENDIF
 
 #ifdef USEMPI
@@ -1651,7 +1894,8 @@ CONTAINS
    integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    real(r8), allocatable :: sbuff(:,:,:,:,:), rbuff(:,:,:,:,:)
-   logical :: any_data_exists
+   logical :: any_data_exists, any_missing
+   integer :: ntot_io
 #ifdef FLAT_SPMD
    integer :: owner, vlen_me, ntot, scale
    real(r8) :: sdummy(1,1,1,1,1)
@@ -1666,6 +1910,7 @@ CONTAINS
       ENDIF
 
       any_data_exists = .false.
+      any_missing = .false.
 
 #ifdef FLAT_SPMD
       sdummy = 0._r8
@@ -1678,19 +1923,26 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
             IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
 
+            ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+            IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ndim3, ndim4, ntot/))
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
-               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
                allocate (blks(iblkgrp)%v (ndim1, ndim2, ndim3, ndim4, ntot))
                blks(iblkgrp)%v(:,:,:,:,:) = defval
+            ELSE
+               any_missing = .true.
+               write(*,*) 'Error : required data '//trim(dataname) &
+                  //' missing in '//trim(fileblock)
             ENDIF
          ENDDO
       ENDIF
 
       CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+      CALL mpi_allreduce (MPI_IN_PLACE, any_missing, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
 
       IF (.not. any_data_exists) THEN
          IF (allocated(blks)) deallocate (blks)
@@ -1707,6 +1959,16 @@ CONTAINS
          IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
          IF (present(defval) .and. pixelset%nset > 0) rdata(:,:,:,:,:) = defval
          RETURN
+      ENDIF
+
+      IF (any_missing) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            write(*,*) 'Error : required data '//trim(dataname) &
+               //' missing in one or more blocks of '//trim(filename)
+            CALL CoLM_stop ()
+         ENDIF
+         CALL mpi_barrier (p_comm_glb, p_err)
       ENDIF
 
       IF (pixelset%nblkgrp > 0) THEN
@@ -1726,6 +1988,8 @@ CONTAINS
 
             IF (owner == p_iam_glb) THEN
                IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ! Reached only for empty (ntot == 0) blocks; missing required
+                  ! variables in non-empty blocks were already aborted above.
                   ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
                   allocate (blks(iblkgrp)%v (ndim1, ndim2, ndim3, ndim4, ntot))
                   blks(iblkgrp)%v(:,:,:,:,:) = 0._r8
@@ -1757,13 +2021,21 @@ CONTAINS
             jblk = pixelset%yblkgrp(iblkgrp)
 
             allocate (sbuff (ndim1,ndim2,ndim3,ndim4, pixelset%vecgs%vlen(iblk,jblk)))
+            ntot_io = pixelset%vecgs%vlen(iblk,jblk)
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL ncio_read_serial (fileblock, dataname, sbuff)
-               any_data_exists = .true.
-            ELSEIF (present(defval)) THEN
-               sbuff(:,:,:,:,:) = defval
+            IF (ntot_io > 0) THEN
+               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+                  CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ndim3, ndim4, ntot_io/))
+                  CALL ncio_read_serial (fileblock, dataname, sbuff)
+                  any_data_exists = .true.
+               ELSEIF (present(defval)) THEN
+                  sbuff(:,:,:,:,:) = defval
+               ELSE
+                  write(*,*) 'Error : required data '//trim(dataname) &
+                     //' missing in '//trim(fileblock)
+                  CALL CoLM_stop ()
+               ENDIF
             ENDIF
 
 #ifdef USEMPI

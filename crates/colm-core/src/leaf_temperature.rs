@@ -34,8 +34,8 @@ const MAX_TEMPERATURE_STEP_K: f64 = 3.0;
 const TEMPERATURE_TOLERANCE_K: f64 = 0.01;
 const FLUX_TOLERANCE_W_M2: f64 = 0.1;
 
-/// Whether forcing observation heights are absolute elevations or heights above
-/// the canopy top, matching `DEF_forcing%HEIGHT_mode`.
+/// 观测高度基准模式，对应 `DEF_forcing%HEIGHT_mode`：`RelativeToCanopy` 表示相对于
+/// 零平面位移高度的高度，并保护在冠层顶上方至少 1 m（`max(displa + h, htop + 1)`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObservationHeightMode {
     Absolute,
@@ -1214,6 +1214,18 @@ pub fn leaf_temperature(
     let leaf_evaporation = last
         .leaf_evaporation_temperature_slope
         .contract(final_temperature_change, last.leaf_evaporation_unadjusted);
+    // 非 PHS 收尾段再次执行蒸腾上限截断，并把超出的潜热折回感热以保持冠层能量闭合。
+    let (transpiration, leaf_evaporation, leaf_sensible_heat) = if input.plant_hydraulics.is_none()
+    {
+        let excessive_transpiration = (transpiration - input.transpiration_limit_kg_m2_s).max(0.0);
+        (
+            transpiration.min(input.transpiration_limit_kg_m2_s),
+            leaf_evaporation - excessive_transpiration,
+            leaf_latent_heat_j_kg.contract(excessive_transpiration, leaf_sensible_heat),
+        )
+    } else {
+        (transpiration, leaf_evaporation, leaf_sensible_heat)
+    };
     let wet_evaporation_limit = state.canopy_water.total_mm / input.time_step_seconds;
     let excessive_wet_evaporation = (wet_evaporation - wet_evaporation_limit).max(0.0);
     wet_evaporation = wet_evaporation.min(wet_evaporation_limit);
