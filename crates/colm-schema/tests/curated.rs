@@ -92,7 +92,8 @@ fn vendored_source_keeps_upstream_numeric_fixes() {
 
     let mapping = std::fs::read_to_string(root.join("share/MOD_SpatialMapping.F90"))
         .expect("MOD_SpatialMapping.F90");
-    assert!(mapping.contains(".and.(sumdata%blk(xblk,yblk)%val /= 0.)"));
+    assert!(mapping.contains("sumdata%blk(xblk,yblk)%val /= 0."));
+    assert!(mapping.contains(".not. ieee_is_nan(sumdata%blk(xblk,yblk)%val)"));
 
     let generator = std::fs::read_to_string(root.join(".github/workflows/create_defineh.bash"))
         .expect("create_defineh.bash");

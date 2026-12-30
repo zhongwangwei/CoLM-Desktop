@@ -316,7 +316,7 @@ impl Series<'_> {
                 break;
             }
         }
-        (count >= 3 && sides == [true, true]).then(|| Estimate {
+        (count >= 3 && sides == [true, true]).then_some(Estimate {
             method: if !self.sun.is_empty() { Solar } else { Mdv },
             value: sum / count as f64,
             n: count,
@@ -577,10 +577,10 @@ fn rain_scores(
             _ => (),
         }
     }
-    rain.hit_mae_mm = (rain.hits > 0).then(|| hit_error / rain.hits as f64);
+    rain.hit_mae_mm = (rain.hits > 0).then_some(hit_error / rain.hits as f64);
     let wet_count = rain.hits + rain.misses;
-    rain.wet_mae_mm = (wet_count > 0).then(|| wet_error / wet_count as f64);
-    rain.amount_mae_mm = (rain.windows > 0).then(|| total / rain.windows as f64);
+    rain.wet_mae_mm = (wet_count > 0).then_some(wet_error / wet_count as f64);
+    rain.amount_mae_mm = (rain.windows > 0).then_some(total / rain.windows as f64);
     rain
 }
 

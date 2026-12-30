@@ -47,12 +47,19 @@ pub(crate) struct StationStage(pub PathBuf);
 impl StationStage {
     pub(crate) fn new() -> Result<Self, String> {
         let dir = std::env::temp_dir().join(format!("colm-table-{}", staging_nonce()));
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
+        let builder = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = std::fs::DirBuilder::new();
+                builder.mode(0o700);
+                builder
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::DirBuilder::new()
+            }
+        };
         builder
             .create(&dir)
             .map_err(|e| format!("无法建立站点数据暂存目录：{e}"))?;

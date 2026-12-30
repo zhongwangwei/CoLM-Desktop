@@ -260,15 +260,21 @@ pub struct StationPublishOptions {
 
 // Also detect hard links and case aliases on case-insensitive macOS volumes.
 fn same_station_file(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return true;
-    }
     #[cfg(unix)]
-    if let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) {
-        use std::os::unix::fs::MetadataExt;
-        return (a.dev(), a.ino()) == (b.dev(), b.ino());
+    {
+        if a == b {
+            return true;
+        }
+        if let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) {
+            use std::os::unix::fs::MetadataExt;
+            return (a.dev(), a.ino()) == (b.dev(), b.ino());
+        }
+        false
     }
-    false
+    #[cfg(not(unix))]
+    {
+        a == b
+    }
 }
 
 fn protect_station_inputs(path: &Path, inputs: &[PathBuf]) -> Result<(), String> {

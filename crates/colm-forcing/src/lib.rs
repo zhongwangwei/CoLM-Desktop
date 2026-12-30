@@ -58,6 +58,72 @@ pub use tabular::{
     TabularSlot,
 };
 
+#[cfg(windows)]
+fn same_windows_file(left: &std::path::Path, right: &std::path::Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(
+            file: std::os::windows::io::RawHandle,
+            info: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let open = |path: &std::path::Path| {
+        std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+    };
+    let info = |file: &std::fs::File| {
+        let mut out = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+        // SAFETY: `file` is a valid open handle and `out` is properly aligned and writable.
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), out.as_mut_ptr()) };
+        if ok != 0 {
+            // SAFETY: Win32 filled the struct on non-zero return.
+            let out = unsafe { out.assume_init() };
+            Some((
+                out.volume_serial_number,
+                out.file_index_high,
+                out.file_index_low,
+            ))
+        } else {
+            None
+        }
+    };
+
+    // Keep both handles open simultaneously so Windows cannot reuse a file index.
+    let (Ok(left), Ok(right)) = (open(left), open(right)) else {
+        return false;
+    };
+    matches!((info(&left), info(&right)), (Some(a), Some(b)) if a == b)
+}
+
 fn same_existing_file(left: &std::path::Path, right: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
@@ -67,6 +133,10 @@ fn same_existing_file(left: &std::path::Path, right: &std::path::Path) -> bool {
                 return true;
             }
         }
+    }
+    #[cfg(windows)]
+    if same_windows_file(left, right) {
+        return true;
     }
     left == right
         || std::fs::canonicalize(left)
@@ -82,10 +152,14 @@ mod path_tests {
         let dir = std::env::temp_dir().join(format!("colm-forcing-path-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("forcing.nc");
+        let alias = dir.join("alias.nc");
         std::fs::write(&file, b"test").unwrap();
+        std::fs::hard_link(&file, &alias).unwrap();
         assert!(super::same_existing_file(
             &file,
             &dir.join(".").join("forcing.nc")
         ));
+        assert!(super::same_existing_file(&file, &alias));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
