@@ -301,6 +301,7 @@ dependencies = [
  "colm-namelist",
  "colm-numeric",
  "netcdf",
+ "same-file",
  "serde_json",
 ]
 

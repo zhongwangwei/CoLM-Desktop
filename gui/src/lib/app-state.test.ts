@@ -350,6 +350,7 @@ function booting(
         : promise,
     bilingual: (_zh: string, en: string) => en,
     errorText: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    plainError,
     tidyModelsAfterStartup,
     selectionAfterPrune,
     withoutRevisions,
@@ -459,6 +460,18 @@ test('startup reports model versions while their initialization is still pending
   release([{ version: { id: 'official', revision: 1 } }]);
   await startup;
   assert.equal(app.state.startup, undefined);
+});
+
+test('the startup cover explains a stale official build even for a CLI error string', async () => {
+  const app = booting(async () => ({ removed: [] }), '', '', {
+    modelList: async () => {
+      throw 'Error: official programs were not built from the current source; rebuild before freezing this model';
+    },
+  });
+  await app.boot();
+  const { error } = app.state.startup as { error: string };
+  assert.match(error, /stage-sidecar/);
+  assert.doesNotMatch(error, /Error: /);
 });
 
 test('a failed startup stage is kept on the cover state, and retrying can recover', async () => {

@@ -719,6 +719,44 @@ fn a_time_restart_without_the_soil_column_is_refused_by_name() {
 }
 
 #[test]
+fn restart_patch_scalars_reject_an_extra_axis_even_when_the_value_count_matches() -> Result<()> {
+    let root = temp_dir("scalar-rank");
+    let fixture = SyntheticRestart::write(root.join("restart"))?;
+    let source = RestartFile::open(&fixture.time.block)?;
+    for field in ["t_grnd", "fveg", "green", "tref"] {
+        let time = root.join(format!("{field}.nc"));
+        let mut file = netcdf::create(&time)?;
+        for (name, &len) in source.dimensions() {
+            file.add_dimension(name, len)?;
+        }
+        file.add_dimension("extra", 1)?;
+        for name in source.float_names() {
+            let mut dims: Vec<_> = source
+                .variable_dimensions(&name)?
+                .iter()
+                .map(String::as_str)
+                .collect();
+            if name == field {
+                dims.push("extra");
+            }
+            file.add_variable::<f64>(&name, &dims)?
+                .put_values(source.floats(&name)?, ..)?;
+        }
+        file.close()?;
+        let files = RestartStateFiles {
+            constant: fixture.constant.block.clone(),
+            time,
+        };
+        let error = assemble_standard_lct_template(&files, 1, physics(1800.0))
+            .err()
+            .with_context(|| format!("accepted {field} with an extra axis"))?;
+        assert!(error.to_string().contains(field), "{error:#}");
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn a_constant_restart_without_the_patch_classification_is_refused_by_name() {
     let root = temp_dir("missing-patchtype");
     let fixture = SyntheticRestart::write(root.join("restart")).unwrap();

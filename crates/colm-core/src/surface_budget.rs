@@ -93,8 +93,7 @@ pub fn surface_budget(energy: &StandardLctEnergyOutput) -> Result<SurfaceBudget>
     // 随步输出带出来；这里照抄，不再自己判一次。写成无条件的 `hvap + hfus`
     // 会把所有液态地表的地面蒸发按升华计价 —— 实测冬季窗口 `f_lfevpa` 差 34 W/m²。
     let sublimation_heat = energy.leaf.ground_latent_heat_j_kg;
-    // 叶面那一项同样是**内核自己判定**的 `htvpl`（`lfevpl = htvpl*fevpl`），
-    // 不是 `hvap`。见 [`colm_core::LeafTemperatureOutput::leaf_latent_heat_j_kg`]。
+    // 沿用叶温求解器的潜热，保证与冠层能量收支一致。
     let leaf_latent_heat = energy.leaf.leaf_latent_heat_j_kg;
     let leaf_evaporation = energy.leaf.leaf_evaporation_kg_m2_s;
     // **必须取订正后的地面蒸发**，与 `set_lct_energy_fluxes` 写进 `f_fevpg` 的那一列同源。

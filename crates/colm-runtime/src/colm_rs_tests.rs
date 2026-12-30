@@ -2,6 +2,41 @@
 
 use super::*;
 
+#[test]
+fn optional_baseflow_defaults_only_for_missing_files_or_fields() -> Result<()> {
+    let root = std::env::temp_dir().join(colm_runtime::cdr_io::new_cdr_checkpoint_id());
+    let layout = colm_case::Layout::new(&root);
+    let read = |block| read_block_baseflow_scales(&layout, "site", block, 2);
+    assert_eq!(read("missing")?, None);
+    let dir = layout.out().join("site/restart/ParaOpt");
+    std::fs::create_dir_all(&dir)?;
+    let path = |block| dir.join(format!("site_baseflow_{block}.nc"));
+    netcdf::create(path("empty"))?.close()?;
+    assert_eq!(read("empty")?, None);
+    std::fs::write(path("bad"), b"invalid NetCDF")?;
+    assert!(read("bad").is_err());
+    for (block, patches, dims) in [
+        ("valid", 2, &["patch"][..]),
+        ("long", 3, &["patch"]),
+        ("short", 1, &["patch"]),
+        ("rank", 2, &["patch", "extra"]),
+    ] {
+        let mut file = netcdf::create(path(block))?;
+        file.add_dimension("patch", patches)?;
+        file.add_dimension("extra", 1)?;
+        file.add_variable::<f64>("scale_baseflow", dims)?
+            .put_values(&[0.5, 1.5, 2.5][..patches], ..)?;
+        file.close()?;
+        if block == "valid" {
+            assert_eq!(read(block)?, Some(vec![0.5, 1.5]));
+        } else {
+            assert!(read(block).is_err(), "accepted {block} baseflow");
+        }
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 fn day(year: i32, julian_day: u16) -> CalendarTime {
     CalendarTime {
         year,

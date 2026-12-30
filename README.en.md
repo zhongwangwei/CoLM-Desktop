@@ -274,6 +274,8 @@ cargo tauri dev
 
 `cargo tauri dev` starts the Vite server and native window. Staging builds the CLI, engines and assistant and binds their source/program hashes. Restage after Rust source changes so old binaries are not treated as results from new source. A browser preview has no native model or assistant backend.
 
+For local debugging, run `cargo run -p xtask -- build-dev-sidecars` at the repository root to rebuild the development binaries incrementally and record their source and program hashes. Repeat after model source changes and restart the app. Use `stage-sidecar` for release packages.
+
 To use the built frontend without Vite, run `cargo tauri build --no-bundle` in `gui/`, then start the native program reported by the build (default `src-tauri/target/release/colm-desktop-gui`, with `.exe` on Windows). The configured command rebuilds the frontend; Cargo settings may change the output directory.
 
 The startup log reports the WebView/backend connection, resolved `colm-cli` path and available kernels. Model, case and assistant entry points follow the workbench workflow above.

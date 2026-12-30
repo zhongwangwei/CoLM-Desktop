@@ -621,9 +621,10 @@ impl SurfaceDiagnostics {
     fn read(time: &RestartFile, patch: usize) -> Result<Self> {
         let mut columns = Vec::with_capacity(Self::NAMES.len());
         for name in Self::NAMES {
-            let column = match time.variable_dimensions(name) {
-                Ok(_) => Some(time.patch_block(name, patch)?),
-                Err(_) => None,
+            let column = if time.contains(name) {
+                Some(vec![scalar(time, name, patch)?])
+            } else {
+                None
             };
             columns.push((name, column));
         }
@@ -1281,13 +1282,13 @@ fn assemble(
         snow_water_equivalent_mm: time.patch_block("scv", patch)?,
         snow_cover_fraction: time.patch_block("fsno", patch)?,
         snow_age: time.patch_block("sag", patch)?,
-        ground_temperature_k: time.patch_block("t_grnd", patch)?,
+        ground_temperature_k: vec![scalar(&time, "t_grnd", patch)?],
         leaf_temperature_k: time.patch_block("tleaf", patch)?,
         canopy_water_mm: time.patch_block("ldew", patch)?,
         canopy_rain_mm: time.patch_block("ldew_rain", patch)?,
         canopy_snow_mm: time.patch_block("ldew_snow", patch)?,
-        vegetation_fraction: time.patch_block("fveg", patch)?,
-        greenness: time.patch_block("green", patch)?,
+        vegetation_fraction: vec![scalar(&time, "fveg", patch)?],
+        greenness: vec![scalar(&time, "green", patch)?],
         // `smp`/`hk` 的维度是 `(patch, soil)` —— 与 `t_soisno` 的 `soilsnow`
         // **不同**，没有雪槽。上游把它们写进重启并在续跑时读回
         // （`MOD_Vars_TimeVariables.F90:1154-1155` 写、`:1363-1364` 读），

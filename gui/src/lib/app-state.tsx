@@ -633,13 +633,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
               `Reading model kernels failed: ${errorText(kernelResult.reason)}`,
             ),
           );
-        if (versionResult.status === 'rejected' && !gotVersions)
+        if (versionResult.status === 'rejected' && !gotVersions) {
+          const reason = plainError(errorText(versionResult.reason));
           problems.push(
-            bilingual(
-              `模型版本读取失败：${errorText(versionResult.reason)}`,
-              `Reading model versions failed: ${errorText(versionResult.reason)}`,
-            ),
+            bilingual(`模型版本读取失败：${reason}`, `Reading model versions failed: ${reason}`),
           );
+        }
         if (problems.length) throw new Error(problems.join('；'));
         update({ startup: undefined });
         // 版本列表到手之后，在后台整理没人用的旧官方修订（运行或创建中时后端会拒绝，只记日志）。

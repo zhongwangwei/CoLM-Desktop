@@ -304,7 +304,7 @@ CONTAINS
 
 
    !---------------------------------------------------------
-   SUBROUTINE ncio_inquire_varsize (filename, dataname, varsize)
+   SUBROUTINE ncio_inquire_varsize (filename, dataname, varsize, found)
 
    USE netcdf
    IMPLICIT NONE
@@ -312,13 +312,30 @@ CONTAINS
    character(len=*), intent(in) :: filename
    character(len=*), intent(in) :: dataname
    integer, allocatable, intent(out) :: varsize(:)
+   logical, optional, intent(out) :: found
 
    ! Local variables
-   integer :: ncid, varid, ndims, idm
+   integer :: ncid, varid, ndims, idm, status
    integer, allocatable :: dimids(:)
+   ! Local NetCDF opens can return system ENOENT or NC_ENOTFOUND (not exported by netcdf-fortran).
+   integer, parameter :: system_enoent = 2, nc_notfound = -90
 
-      CALL nccheck( nf90_open(trim(filename), NF90_NOWRITE, ncid) )
-      CALL nccheck( nf90_inq_varid(ncid, trim(dataname), varid), trim(dataname) )
+      status = nf90_open(trim(filename), NF90_NOWRITE, ncid)
+      IF (present(found) .and. (status == system_enoent .or. status == nc_notfound)) THEN
+         ! INQUIRE alone can also report missing when a parent directory denies access.
+         inquire (file=trim(filename), exist=found)
+         IF (.not. found) RETURN
+      ENDIF
+      CALL nccheck(status, trim(filename))
+      status = nf90_inq_varid(ncid, trim(dataname), varid)
+      IF (present(found)) THEN
+         found = status == NF90_NOERR
+         IF (status == NF90_ENOTVAR) THEN
+            CALL nccheck( nf90_close(ncid) )
+            RETURN
+         ENDIF
+      ENDIF
+      CALL nccheck(status, trim(dataname)//' in '//trim(filename))
 
       CALL nccheck( nf90_inquire_variable(ncid, varid, ndims = ndims) )
       allocate (dimids(ndims))

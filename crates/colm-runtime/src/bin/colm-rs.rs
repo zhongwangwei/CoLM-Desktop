@@ -275,6 +275,7 @@ fn run() -> Result<()> {
         &physics,
         &document,
     )?;
+    let baseflow = read_block_baseflow_scales(&layout, &name, SINGLE_POINT_BLOCK, patch_count)?;
     let mut templates = patches
         .iter()
         .zip(patch_physics)
@@ -290,7 +291,7 @@ fn run() -> Result<()> {
                 false,
                 None,
                 None,
-                None,
+                baseflow.as_deref(),
             )
             .with_context(|| format!("cannot assemble patch {patch}"))
         })
@@ -1525,7 +1526,7 @@ fn run_spatial_segment(
                     true,
                     Some(spatial_patch),
                     cached_bgc_pft_constants.as_ref(),
-                    Some(block_baseflow.as_ref().map_or(1.0, |values| values[patch])),
+                    block_baseflow.as_deref(),
                 )
                 .with_context(|| format!("cannot assemble patch {patch} of block {block}"))?,
             );
@@ -5475,7 +5476,7 @@ fn assemble_patch(
     spatial: bool,
     spatial_patch: Option<SpatialPatch<'_>>,
     cached_bgc_pft_constants: Option<&std::sync::Arc<colm_core::bgc_driver::BgcPftConstants>>,
-    baseflow_scale_override: Option<f64>,
+    baseflow_scales: Option<&[f64]>,
 ) -> Result<StandardLctRestartTemplate> {
     // 两支装配的**断言**不同（一支要求启动时有雪、另一支要求没有），但返回的是同一个
     // 模板类型；运行时只走通用入口（能长雪的那一支），所以这里按启动时的雪列选断言。
@@ -5711,11 +5712,9 @@ fn assemble_patch(
     // `DEF_dir_restart/ParaOpt/<case>_baseflow.nc` 读一个长度 `landpatch` 的向量，
     // 文件或变量缺失时取 `defval = 1.`（`MOD_Opt_Baseflow.F90:37-38`）。
     // 它直接乘在 `rsubst`/`rsub` 上，参数标定过的算例差别是物理量级的。
-    let baseflow_scale = match baseflow_scale_override {
-        Some(scale) => scale,
-        None => read_baseflow_scale(layout, name, patch, block)?,
-    };
-    template = template.with_baseflow_scale(baseflow_scale);
+    if let Some(scales) = baseflow_scales {
+        template = template.with_baseflow_scale(scales[patch]);
+    }
     // `DEF_USE_OZONEDATA` 与 `DEF_USE_SatelliteEmissivity` 共用的定位器：
     // 单点取站点所在格，空间按 patch 的像元面积加权。
     let build_locator = || -> Result<colm_runtime::bgc_step::Locator<'_>> {
@@ -9394,52 +9393,26 @@ fn read_block_baseflow_scales(
         .join(name)
         .join("restart/ParaOpt")
         .join(format!("{name}_baseflow_{block}.nc"));
-    if !path.is_file() {
+    if !path
+        .try_exists()
+        .with_context(|| format!("cannot inspect {}", path.display()))?
+    {
         return Ok(None);
-    }
-    let file = colm_init::RestartFile::open_cached(&path)?;
-    if file.variable_dimensions("scale_baseflow").is_err() {
-        return Ok(None);
-    }
-    let values = file.floats("scale_baseflow")?.to_vec();
-    ensure!(
-        values.len() >= patch_count,
-        "{} carries {} `scale_baseflow` value(s), too few for {patch_count} patch(es)",
-        path.display(),
-        values.len()
-    );
-    Ok(Some(values))
-}
-
-fn read_baseflow_scale(
-    layout: &colm_case::Layout,
-    name: &str,
-    patch: usize,
-    block: &str,
-) -> Result<f64> {
-    // 文件名与重启同一套块后缀约定：`MOD_Block.F90:641-645` 的
-    // `get_filename_block` 把 `_<block>` 插在 `.nc` 之前，单点算例是 `w180_s90`。
-    // 写成不带后缀的 `..._baseflow.nc` 内核根本不会读（会打 "not found" 走默认值）。
-    let path = layout
-        .out()
-        .join(name)
-        .join("restart/ParaOpt")
-        .join(format!("{name}_baseflow_{block}.nc"));
-    if !path.is_file() {
-        return Ok(1.0);
     }
     let file = colm_init::RestartFile::open(&path)?;
-    if file.variable_dimensions("scale_baseflow").is_err() {
-        return Ok(1.0);
+    if !file.contains("scale_baseflow") {
+        return Ok(None);
     }
-    let values = file.floats("scale_baseflow")?;
+    let values = file
+        .patch_scalars("scale_baseflow")
+        .with_context(|| format!("invalid scale_baseflow in {}", path.display()))?;
     ensure!(
-        patch < values.len(),
-        "{} carries {} `scale_baseflow` value(s), too few for patch {patch}",
+        values.len() == patch_count,
+        "{} carries {} `scale_baseflow` value(s), expected {patch_count}",
         path.display(),
         values.len()
     );
-    Ok(values[patch])
+    Ok(Some(values.to_vec()))
 }
 
 /// 窗口终点写成 `sec = 86400` 时，上游写续跑文件用的 `idate` 已经被 `TICKTIME`

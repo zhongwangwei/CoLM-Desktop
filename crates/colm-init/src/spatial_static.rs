@@ -426,7 +426,6 @@ pub(crate) fn write_spatial_lct_constant_restart_with_canopy(
                 config.landdata,
                 "cstructure",
                 "ncd_patches",
-                "ncd_patches",
                 config.land_cover_year,
                 config.block_label,
                 patch_count,
@@ -436,7 +435,6 @@ pub(crate) fn write_spatial_lct_constant_restart_with_canopy(
                 config.landdata,
                 "cstructure",
                 "ncw_patches",
-                "ncw_patches",
                 config.land_cover_year,
                 config.block_label,
                 patch_count,
@@ -445,7 +443,6 @@ pub(crate) fn write_spatial_lct_constant_restart_with_canopy(
             read_optional_f64(
                 config.landdata,
                 "cstructure",
-                "bcw_patches",
                 "bcw_patches",
                 config.land_cover_year,
                 config.block_label,
@@ -938,6 +935,11 @@ pub(crate) fn read_soil(
     ];
     let mut data = Vec::with_capacity(FIELDS.len());
     for field in FIELDS {
+        let default = match field {
+            "vf_clay_s" | "wf_clay_s" => Some(0.1),
+            "wf_om_s" => Some(0.01),
+            _ => None,
+        };
         let mut layers = Vec::with_capacity(8);
         for layer in 1..=8 {
             if !van_genuchten && VAN_GENUCHTEN_ONLY.contains(&field) {
@@ -945,9 +947,12 @@ pub(crate) fn read_soil(
                 continue;
             }
             let name = format!("{field}_l{layer}_patches");
-            layers.push(read_f64(
-                landdata, "soil", &name, &name, year, block, patches,
-            )?);
+            layers.push(match default {
+                Some(value) => {
+                    read_optional_f64(landdata, "soil", &name, year, block, patches, value)?
+                }
+                None => read_f64(landdata, "soil", &name, &name, year, block, patches)?,
+            });
         }
         data.push(layers);
     }
@@ -1036,18 +1041,16 @@ pub(crate) fn read_f64(
     Ok(values)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn read_optional_f64(
     landdata: &Path,
     directory: &str,
-    stem: &str,
     variable: &str,
     year: i32,
     block: &str,
     expected: usize,
     default: f64,
 ) -> Result<Vec<f64>> {
-    let path = block_path(landdata, directory, stem, year, block);
+    let path = block_path(landdata, directory, variable, year, block);
     if !path.try_exists()? {
         return Ok(vec![default; expected]);
     }
@@ -1055,14 +1058,13 @@ fn read_optional_f64(
     let Some(variable) = file.variable(variable) else {
         return Ok(vec![default; expected]);
     };
-    let values = variable.get_values::<f64, _>(..)?;
+    let dims = variable.dimensions();
     ensure!(
-        values.len() == expected,
-        "{} has {} values; expected {expected}",
-        path.display(),
-        values.len()
+        dims.len() == 1 && dims[0].len() == expected,
+        "{} must contain a vector of {expected} patch values",
+        path.display()
     );
-    Ok(values)
+    Ok(variable.get_values::<f64, _>(..)?)
 }
 
 fn read_layered_f64(

@@ -26,6 +26,7 @@ jobs:
           python3 oracle/scripts/test_kernel_source_copy.py
           python3 oracle/scripts/test_ensure_native_kernels.py
           python3 oracle/scripts/test_netcdf_initialization.py
+          python3 oracle/scripts/test_netcdf_vector_read.py
           python3 oracle/scripts/test_longitude_normalization.py
           python3 oracle/scripts/test_physics_audit.py
           python3 oracle/scripts/test_cama_finite.py

@@ -219,7 +219,7 @@ pub struct GriddedForcingConfig {
     pub height_wind_m: f64,
     pub height_temperature_m: f64,
     pub height_humidity_m: f64,
-    /// `DEF_forcing%HEIGHT_mode`（ERA5、ERA5LAND 的 vendor namelist 写 `'relative'`）。
+    /// `DEF_forcing%HEIGHT_mode`（ERA5 模板为 `absolute`，ERA5LAND 模板为 `relative`）。
     pub height_mode: colm_core::ObservationHeightMode,
     /// `DEF_USE_ClimForcing_for_Spinup`（在 case namelist 里，由运行配置填）。
     pub clim_spinup: bool,

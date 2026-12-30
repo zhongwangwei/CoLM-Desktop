@@ -274,6 +274,8 @@ cargo tauri dev
 
 `cargo tauri dev` 启动 Vite 开发服务和原生窗口；sidecar 暂存步骤编译配套 CLI、引擎与助手，并绑定源码/程序摘要。修改 Rust 源码后重新暂存，避免把旧程序当成新源码的执行结果。只打开浏览器预览没有原生模型和助手后端。
 
+本地调试时，可在仓库根目录执行 `cargo run -p xtask -- build-dev-sidecars`，增量编译开发版程序并更新对应的源码和程序摘要。每次修改模型源码后，重新执行此命令并重启桌面端。发布包仍使用 `stage-sidecar`。
+
 要使用构建后的前端而不运行 Vite，在 `gui/` 执行 `cargo tauri build --no-bundle`，再运行构建输出中的原生程序（默认 `src-tauri/target/release/colm-desktop-gui`，Windows 加 `.exe`）。此命令按配置重建前端；构建目录可随 Cargo 配置变化。
 
 启动日志报告 WebView 与后端连接、解析到的 `colm-cli` 路径和可用内核。启动后的模型、算例和助手入口与上面的工作台流程一致。

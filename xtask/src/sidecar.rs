@@ -12,22 +12,19 @@ use std::process::{Command, Stdio};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
-pub fn stage(root: &Path) -> Result<()> {
+pub fn stage(root: &Path, dev: bool) -> Result<()> {
     let triple = host_triple()?;
     let source_before = colm_remote::engine::source_content_sha256(root)?;
-    println!("building desktop sidecars --release for {triple}");
+    let profile = if dev { "dev" } else { "release" };
+    println!("building desktop sidecars ({profile}) for {triple}");
     // `cargo build -p A -p B --bin x` selects only the named binaries, not
     // every default binary from A and B.  Build each required sidecar directly.
     let mut built = Vec::new();
-    for (package, binary) in [
-        ("colm-cli", "colm-cli"),
-        ("colm-srfdata", "mksrfdata-rs"),
-        ("colm-init", "mkinidata-rs"),
-        ("colm-runtime", "colm-rs"),
-        ("colm-agent", "colm-agent"),
-        ("colm-agent", "colm-mcp"),
-    ] {
-        built.push((binary, build_sidecar(root, package, binary)?));
+    for (package, binary) in colm_remote::engine::BINARIES
+        .into_iter()
+        .chain([("colm-agent", "colm-agent"), ("colm-agent", "colm-mcp")])
+    {
+        built.push((binary, build_sidecar(root, package, binary, profile)?));
     }
 
     if colm_remote::engine::source_content_sha256(root)? != source_before {
@@ -38,6 +35,10 @@ pub fn stage(root: &Path) -> Result<()> {
         bail!("desktop sidecars must be built into the same program directory");
     }
     write_build_stamp(bin_dir, &source_before)?;
+    // 开发版从工作区直接加载，不能覆盖发布包的程序和源码快照。
+    if dev {
+        return Ok(());
+    }
 
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let dir = root.join("gui/src-tauri/binaries");
@@ -75,11 +76,12 @@ fn built_executable(message: &serde_json::Value, binary: &str) -> Option<PathBuf
     .flatten()
 }
 
-fn build_sidecar(root: &Path, package: &str, binary: &str) -> Result<PathBuf> {
+fn build_sidecar(root: &Path, package: &str, binary: &str, profile: &str) -> Result<PathBuf> {
     let mut child = Command::new("cargo")
         .args([
             "build",
-            "--release",
+            "--profile",
+            profile,
             "-p",
             package,
             "--bin",

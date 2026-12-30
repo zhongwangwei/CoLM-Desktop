@@ -106,6 +106,44 @@ fn lct_spatial_block_becomes_a_constant_restart() {
 }
 
 #[test]
+fn soil_fractions_default_only_for_missing_files_or_variables() -> Result<()> {
+    let _netcdf_guard = crate::netcdf_test_guard();
+    let root = temp_dir("optional-soil");
+    let block = "w180_s90";
+    write_landdata(&root, 2005, block);
+    let path = |name| block_path(&root, "soil", name, 2005, block);
+    let read = || read_soil(&root, 2005, block, 1, true);
+    let clay = "vf_clay_s_l1_patches";
+    std::fs::remove_file(path(clay))?;
+    std::fs::remove_file(path("wf_om_s_l1_patches"))?;
+    write_f64(
+        &root,
+        "soil",
+        "wf_clay_s_l1_patches",
+        "other",
+        2005,
+        block,
+        0.7,
+    );
+    let layers = read()?;
+    let fractions = |s: &SoilLayerInput| (s.vf_clay, s.wf_clay, s.wf_om);
+    assert_eq!(fractions(&layers[0]), (0.1, 0.1, 0.01));
+    assert_eq!(fractions(&layers[1]), (0.2, 0.2, 0.02));
+
+    std::fs::write(path(clay), b"not NetCDF")?;
+    assert!(read().unwrap_err().to_string().contains(clay));
+    let mut file = netcdf::create(path(clay))?;
+    file.add_dimension("patch", 1)?;
+    file.add_dimension("extra", 1)?;
+    file.add_variable::<f64>(clay, &["patch", "extra"])?
+        .put_values(&[0.2], ..)?;
+    file.close()?;
+    assert!(read().unwrap_err().to_string().contains(clay));
+    crate::remove_test_tree(root);
+    Ok(())
+}
+
+#[test]
 fn spatial_lake_soil_carbon_preserves_source_and_only_defaults_absent_data() {
     let _netcdf_guard = crate::netcdf_test_guard();
     let root = temp_dir("lake-soil-carbon");

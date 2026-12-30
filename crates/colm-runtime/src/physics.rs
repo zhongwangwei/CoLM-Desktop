@@ -450,7 +450,8 @@ fn thermal_conductivity_scheme(scheme: i64) -> Result<ThermalConductivityScheme>
     })
 }
 
-/// `DEF_forcing%HEIGHT_mode`：观测高度是绝对高度还是相对冠层顶。`forcing` 是 forcing namelist。
+/// `DEF_forcing%HEIGHT_mode` 来自驱动配置。绝对高度从地面起算，植被相对高度从零平面
+/// 位移高度起算且至少高出冠层顶 1 m，城市相对高度从屋顶起算。
 pub fn observation_height_mode(forcing: &Document) -> Result<ObservationHeightMode> {
     // 上游是 `trim(HEIGHT_mode) == 'absolute'`（`MOD_LeafTemperature.F90:573` 等四处），
     // 区分大小写，其余任何写法都进 relative 分支。这里只认上游 namelist 里出现的两种

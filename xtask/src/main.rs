@@ -45,10 +45,11 @@ fn main() -> Result<()> {
             println!("{}", engine_source_id(&root)?);
             Ok(())
         },
-        "stage-sidecar" => sidecar::stage(&repo_root()?),
+        "stage-sidecar" => sidecar::stage(&repo_root()?, false),
+        "build-dev-sidecars" => sidecar::stage(&repo_root()?, true),
         "stage-xerj" => xerj::command(&repo_root()?),
         _ => bail!(
-            "usage: cargo run -p xtask -- <gen-schema|gen-histmap|gen-landcover|gen-co2mlo|check-gui|audit-vendor|parameter-audit|engine-source-id [SRC]|stage-sidecar|stage-xerj>"
+            "usage: cargo run -p xtask -- <gen-schema|gen-histmap|gen-landcover|gen-co2mlo|check-gui|audit-vendor|parameter-audit|engine-source-id [SRC]|build-dev-sidecars|stage-sidecar|stage-xerj>"
         ),
     }
 }

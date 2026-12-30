@@ -76,7 +76,7 @@ MODULE MOD_NetCDFVector
    PRIVATE :: flat_block_owner
 #endif
 
-   PRIVATE :: check_vector_read_dims
+   PRIVATE :: vector_field_present
 
    ! PUBLIC subroutines
 
@@ -109,7 +109,7 @@ MODULE MOD_NetCDFVector
 CONTAINS
 
    !---------------------------------------------------------
-   SUBROUTINE check_vector_read_dims (filename, dataname, expected_dims)
+   logical FUNCTION vector_field_present (filename, dataname, expected_dims, known_present)
 
    USE MOD_NetCDFSerial, only: ncio_inquire_varsize
    USE MOD_SPMD_Task,    only: CoLM_stop
@@ -118,10 +118,17 @@ CONTAINS
    character(len=*), intent(in) :: filename
    character(len=*), intent(in) :: dataname
    integer,          intent(in) :: expected_dims(:)
+   logical, optional, intent(in) :: known_present
 
    integer, allocatable :: actual_dims(:)
 
-      CALL ncio_inquire_varsize (filename, dataname, actual_dims)
+      ! A positive history hint may refer to a different block.
+      IF (present(known_present)) THEN
+         vector_field_present = known_present
+         IF (.not. known_present) RETURN
+      ENDIF
+      CALL ncio_inquire_varsize (filename, dataname, actual_dims, vector_field_present)
+      IF (.not. vector_field_present) RETURN
       ! Fortran may evaluate both operands of .or. even for nonconformable arrays.
       IF (size(actual_dims) == size(expected_dims)) THEN
          IF (all(actual_dims == expected_dims)) RETURN
@@ -132,7 +139,7 @@ CONTAINS
       write(*,*) '  actual dims  :', actual_dims
       CALL CoLM_stop ()
 
-   END SUBROUTINE check_vector_read_dims
+   END FUNCTION vector_field_present
 
 #ifdef FLAT_SPMD
    !---------------------------------------------------------
@@ -257,8 +264,7 @@ CONTAINS
             ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
             IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL check_vector_read_dims (fileblock, dataname, (/ntot/))
+            IF (vector_field_present(fileblock, dataname, (/ntot/))) THEN
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
@@ -352,8 +358,7 @@ CONTAINS
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ntot_io > 0) THEN
-               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-                  CALL check_vector_read_dims (fileblock, dataname, (/ntot_io/))
+               IF (vector_field_present(fileblock, dataname, (/ntot_io/))) THEN
                   CALL ncio_read_serial (fileblock, dataname, sbuff)
                   any_data_exists = .true.
                ELSEIF (present(defval)) THEN
@@ -484,8 +489,7 @@ CONTAINS
             ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
             IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL check_vector_read_dims (fileblock, dataname, (/ntot/))
+            IF (vector_field_present(fileblock, dataname, (/ntot/))) THEN
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
@@ -579,8 +583,7 @@ CONTAINS
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ntot_io > 0) THEN
-               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-                  CALL check_vector_read_dims (fileblock, dataname, (/ntot_io/))
+               IF (vector_field_present(fileblock, dataname, (/ntot_io/))) THEN
                   CALL ncio_read_serial (fileblock, dataname, sbuff)
                   any_data_exists = .true.
                ELSEIF (present(defval)) THEN
@@ -711,8 +714,7 @@ CONTAINS
             ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
             IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL check_vector_read_dims (fileblock, dataname, (/ntot/))
+            IF (vector_field_present(fileblock, dataname, (/ntot/))) THEN
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
@@ -806,8 +808,7 @@ CONTAINS
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ntot_io > 0) THEN
-               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-                  CALL check_vector_read_dims (fileblock, dataname, (/ntot_io/))
+               IF (vector_field_present(fileblock, dataname, (/ntot_io/))) THEN
                   CALL ncio_read_serial (fileblock, dataname, sbuff)
                   any_data_exists = .true.
                ELSEIF (present(defval)) THEN
@@ -948,11 +949,7 @@ CONTAINS
             ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
             IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
-            IF (present(known_present)) THEN
-               CALL check_vector_read_dims (fileblock, dataname, (/ntot/))
-               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
-            ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL check_vector_read_dims (fileblock, dataname, (/ntot/))
+            IF (vector_field_present(fileblock, dataname, (/ntot/), known_present)) THEN
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
@@ -1049,19 +1046,7 @@ CONTAINS
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ntot_io > 0) THEN
-               IF (present(known_present)) THEN
-                  IF (known_present) THEN
-                     CALL check_vector_read_dims (fileblock, dataname, (/ntot_io/))
-                     CALL ncio_read_serial (fileblock, dataname, sbuff)
-                  ELSEIF (present(defval)) THEN
-                     sbuff(:) = defval
-                  ELSE
-                     write(*,*) 'Error : required data '//trim(dataname) &
-                        //' missing in '//trim(fileblock)
-                     CALL CoLM_stop ()
-                  ENDIF
-               ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-                  CALL check_vector_read_dims (fileblock, dataname, (/ntot_io/))
+               IF (vector_field_present(fileblock, dataname, (/ntot_io/), known_present)) THEN
                   CALL ncio_read_serial (fileblock, dataname, sbuff)
                   any_data_exists = .true.
                ELSEIF (present(defval)) THEN
@@ -1203,11 +1188,7 @@ CONTAINS
             ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
             IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
-            IF (present(known_present)) THEN
-               CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ntot/))
-               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
-            ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ntot/))
+            IF (vector_field_present(fileblock, dataname, (/ndim1, ntot/), known_present)) THEN
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
@@ -1308,19 +1289,7 @@ CONTAINS
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ntot_io > 0) THEN
-               IF (present(known_present)) THEN
-                  IF (known_present) THEN
-                     CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ntot_io/))
-                     CALL ncio_read_serial (fileblock, dataname, sbuff)
-                  ELSEIF (present(defval)) THEN
-                     sbuff(:,:) = defval
-                  ELSE
-                     write(*,*) 'Error : required data '//trim(dataname) &
-                        //' missing in '//trim(fileblock)
-                     CALL CoLM_stop ()
-                  ENDIF
-               ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-                  CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ntot_io/))
+               IF (vector_field_present(fileblock, dataname, (/ndim1, ntot_io/), known_present)) THEN
                   CALL ncio_read_serial (fileblock, dataname, sbuff)
                   any_data_exists = .true.
                ELSEIF (present(defval)) THEN
@@ -1457,8 +1426,7 @@ CONTAINS
             ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
             IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ntot/))
+            IF (vector_field_present(fileblock, dataname, (/ndim1, ndim2, ntot/))) THEN
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
@@ -1556,8 +1524,7 @@ CONTAINS
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ntot_io > 0) THEN
-               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-                  CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ntot_io/))
+               IF (vector_field_present(fileblock, dataname, (/ndim1, ndim2, ntot_io/))) THEN
                   CALL ncio_read_serial (fileblock, dataname, sbuff)
                   any_data_exists = .true.
                ELSEIF (present(defval)) THEN
@@ -1691,8 +1658,7 @@ CONTAINS
             ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
             IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ndim3, ntot/))
+            IF (vector_field_present(fileblock, dataname, (/ndim1, ndim2, ndim3, ntot/))) THEN
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
@@ -1790,8 +1756,7 @@ CONTAINS
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ntot_io > 0) THEN
-               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-                  CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ndim3, ntot_io/))
+               IF (vector_field_present(fileblock, dataname, (/ndim1, ndim2, ndim3, ntot_io/))) THEN
                   CALL ncio_read_serial (fileblock, dataname, sbuff)
                   any_data_exists = .true.
                ELSEIF (present(defval)) THEN
@@ -1926,8 +1891,7 @@ CONTAINS
             ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
             IF (ntot <= 0) CYCLE
             CALL get_filename_block (filename, iblk, jblk, fileblock)
-            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-               CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ndim3, ndim4, ntot/))
+            IF (vector_field_present(fileblock, dataname, (/ndim1, ndim2, ndim3, ndim4, ntot/))) THEN
                CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
                any_data_exists = .true.
             ELSEIF (present(defval)) THEN
@@ -2025,8 +1989,7 @@ CONTAINS
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ntot_io > 0) THEN
-               IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
-                  CALL check_vector_read_dims (fileblock, dataname, (/ndim1, ndim2, ndim3, ndim4, ntot_io/))
+               IF (vector_field_present(fileblock, dataname, (/ndim1, ndim2, ndim3, ndim4, ntot_io/))) THEN
                   CALL ncio_read_serial (fileblock, dataname, sbuff)
                   any_data_exists = .true.
                ELSEIF (present(defval)) THEN

@@ -219,17 +219,7 @@ pub struct LeafTemperatureOutput {
     /// 随输入原样带出来，好让 history 的 `lfevpa`/`fgrnd` 与物理用的是**同一个**
     /// `htvp` —— 自己再判一次表层冰水比就会有两份判据。
     pub ground_latent_heat_j_kg: f64,
-    /// 本步冠层蒸发/凝华用的潜热，即上游的 **`lfevpl / fevpl`**（`htvpl`）。
-    ///
-    /// 上游在 `MOD_LeafTemperature_Extended.F90:1584` 导出 `lfevpl = htvpl*fevpl`，
-    /// 而编译进来的 `extends/interception/MOD_Thermal_CanopyPhase_Extended.F90:1343`
-    /// 写的是 **`lfevpa = lfevpl + htvp*fevpg`** —— 叶面那一项用的是 `htvpl`
-    /// （叶温在冰点以下时按升华计价），**不是** `hvap`。
-    ///
-    /// `main/MOD_Thermal.F90:1333` 的 `lfevpa = hvap*fevpl + htvp*fevpg` 是**旧版**，
-    /// 从不参与编译（`Makefile` 用 `extends/` 顶掉了 `MOD_Thermal*`）。照旧版写会让
-    /// `f_lfevpa` 差 `(hsub-hvap)*fevpl ≈ 3.3e5*fevpl`，实测冬季窗口最大 3.14 W/m²；
-    /// 更隐蔽的是它还会让 `f_zerr` 差出同一个量（冠层能量收支是按 `htvpl` 闭合的）。
+    /// 标准 LCT 冠层能量收支使用的汽化潜热 `hvap`，叶温低于冰点时也保持不变。
     pub leaf_latent_heat_j_kg: f64,
     /// `laisun = lai*fsun`、`laisha = lai*(1-fsun)`。
     ///
