@@ -317,21 +317,17 @@ pub fn leaf_temperature(
     //   `_53 = .FMA(ldew_rain, cpliq, 0.2*(lai+sai)*cpliq)`、
     //   `clai = .FMA(ldew_snow, cpice, _53)`
     // —— `0.2*(lai+sai)*cpliq` 那条链独立舍入，另两个乘积各自熔进当时的累加值。
-    let clai = if input.options.vegetation_snow {
-        // `clai = 0.2*(lai+sai)*cpliq + ldew_rain*cpliq + ldew_snow*cpice`（`main/…:500`）：
-        // GIMPLE 是 `.FMA (lsai*0.2, cpliq, ldew_rain*cpliq)` 再 `.FMA (ldew_snow, cpice, …)`
-        // —— 熔进去的是冠层项，雨项先舍入（AT-Neu 2 月第 189 步差 1 ULP）。
-        let canopy_capacity = (lsai * 0.2).contract(
-            WATER_HEAT_CAPACITY_J_KG_K,
-            state.canopy_water.rain_mm * WATER_HEAT_CAPACITY_J_KG_K,
-        );
-        state
-            .canopy_water
-            .snow_mm
-            .contract(ICE_HEAT_CAPACITY_J_KG_K, canopy_capacity)
-    } else {
-        0.0
-    };
+    // 无论是否开启 `DEF_VEG_SNOW`，均计入 0.2 mm * LSAI 等效水层与截留雨雪热容 [J m-2 K-1]。
+    // GIMPLE 是 `.FMA (lsai*0.2, cpliq, ldew_rain*cpliq)` 再 `.FMA (ldew_snow, cpice, …)`
+    // —— 熔进去的是冠层项，雨项先舍入（AT-Neu 2 月第 189 步差 1 ULP）。
+    let canopy_capacity = (lsai * 0.2).contract(
+        WATER_HEAT_CAPACITY_J_KG_K,
+        state.canopy_water.rain_mm * WATER_HEAT_CAPACITY_J_KG_K,
+    );
+    let clai = state
+        .canopy_water
+        .snow_mm
+        .contract(ICE_HEAT_CAPACITY_J_KG_K, canopy_capacity);
     // `dewfraction` 的两种调用形状（`MOD_LeafTemperature.F90:504-510`）：只有
     // `DEF_Interception_scheme == 8` 才把 CoLM2024 雨容量当 `satcap_rain_override`
     // 传进去，其余方案走 `(dewmxi/vegt)*ldew` 的原始结合顺序。两者数学等价但舍入
@@ -391,10 +387,11 @@ pub fn leaf_temperature(
                     .max(input.canopy_top_height_m + 1.0),
                 input.humidity_height_m.max(input.canopy_top_height_m + 1.0),
             ),
+            // 相对高度按零平面位移高度起算，并保护在冠层顶上方至少 1 m。
             ObservationHeightMode::RelativeToCanopy => (
-                input.canopy_top_height_m + input.wind_height_m,
-                input.canopy_top_height_m + input.temperature_height_m,
-                input.canopy_top_height_m + input.humidity_height_m,
+                (displacement + input.wind_height_m).max(input.canopy_top_height_m + 1.0),
+                (displacement + input.temperature_height_m).max(input.canopy_top_height_m + 1.0),
+                (displacement + input.humidity_height_m).max(input.canopy_top_height_m + 1.0),
             ),
         };
     let reference_height = wind_height - displacement;
@@ -437,7 +434,15 @@ pub fn leaf_temperature(
         momentum_roughness_m: z0mv,
     })?;
     let mut stability_wind = initial.stability_adjusted_wind_m_s;
-    let mut obukhov = initial.obukhov_length_m;
+    // 粗糙度子层稳定度上限：裸地/短草（z0mv -> z0mg）取 5.0，粗糙林冠（z0mv >= 0.3 m）
+    // 连续过渡到 1.0，避免高冠层尾流湍流被强稳定层结过度抑制。
+    let zeta_max = 1.0 + 4.0 * (-(((z0mv - z0mg).max(0.0) / 0.15).powi(2))).exp();
+    let mut obukhov = if initial.obukhov_length_m > 0.0 {
+        initial.obukhov_length_m.max(reference_height / zeta_max)
+    } else {
+        initial.obukhov_length_m
+    };
+    let leaf_temperature_start_k = state.leaf_temperature_k;
     let mut prior_obukhov = 0.0;
     let mut obukhov_sign_changes = 0;
     let mut prior_temperature_change = 0.0;
@@ -947,7 +952,8 @@ pub fn leaf_temperature(
                     input.canopy_absorbed_solar_w_m2 + net_longwave - leaf_sensible_heat,
                 ),
             ),
-        );
+        ) - clai / input.time_step_seconds
+            * (state.leaf_temperature_k - leaf_temperature_start_k);
         dtl[iteration] = numerator / denominator;
         let unbounded_temperature_change = dtl[iteration];
         if dtl[iteration].abs() > MAX_TEMPERATURE_STEP_K {
@@ -1046,7 +1052,7 @@ pub fn leaf_temperature(
         let mut zeta = reference_height * VON_KARMAN * GRAVITY_M_S2 * virtual_temperature_scale
             / (surface.friction_velocity_m_s.powi(2) * input.virtual_potential_temperature_k);
         zeta = if zeta >= 0.0 {
-            zeta.clamp(1.0e-6, 5.0)
+            zeta.clamp(1.0e-6, zeta_max)
         } else {
             zeta.clamp(-100.0, -1.0e-6)
         };
@@ -1229,7 +1235,9 @@ pub fn leaf_temperature(
         precipitation_temperature_difference,
         ICE_HEAT_CAPACITY_J_KG_K * intercepted_snow * precipitation_temperature_difference,
     );
-    let canopy_heat_storage = clai / input.time_step_seconds * final_temperature_change;
+    // 冠层热储变化以时间步初叶温 `tl_old` 为基准，与迭代分子中的蓄热项保持严格一致。
+    let canopy_heat_storage =
+        clai / input.time_step_seconds * (state.leaf_temperature_k - leaf_temperature_start_k);
     let energy_balance_error = input.canopy_absorbed_solar_w_m2
         + last.net_longwave
         + last.net_longwave_temperature_slope * final_temperature_change
@@ -1423,22 +1431,19 @@ pub fn leaf_temperature(
             * last.ground_moisture_conductance
             * (1.0 - last.ground_moisture_weight)
             * input.ground_humidity_temperature_slope_k,
-        // `MOD_LeafTemperature.F90:1271-1272` 的 `tref`/`qref`：GIMPLE（dump 第
-        // 3169/3181 处）是 `_825 = dth*fl(vonkar/(fh-fht))`、
-        // `_832 = FMA(_825, fh2m/vonkar-fh/vonkar, thm)` —— 左边那个乘积被吸收、
-        // `thm`/`qm` 是已舍入的加数。原先是平铺加法，少一次融合。
-        air_temperature_2m_k: (VON_KARMAN / (last.surface.heat - last.top_heat)
-            * temperature_difference)
-            .contract(
-                last.heat_at_2m / VON_KARMAN - last.surface.heat / VON_KARMAN,
-                input.reference_air_temperature_k,
-            ),
-        air_specific_humidity_2m: (VON_KARMAN / (last.surface.moisture - last.top_moisture)
-            * humidity_difference)
-            .contract(
-                last.moisture_at_2m / VON_KARMAN - last.surface.moisture / VON_KARMAN,
-                input.reference_specific_humidity,
-            ),
+        // 2 m 气温/比湿诊断采用截断在 `[0, 1]` 的插值权重，避免强稳定或高冠层下的外推过冲。
+        air_temperature_2m_k: {
+            let w2m_h = ((last.surface.heat - last.heat_at_2m)
+                / (last.surface.heat - last.top_heat).max(1.0e-6))
+            .clamp(0.0, 1.0);
+            input.reference_air_temperature_k - w2m_h * temperature_difference
+        },
+        air_specific_humidity_2m: {
+            let w2m_q = ((last.surface.moisture - last.moisture_at_2m)
+                / (last.surface.moisture - last.top_moisture).max(1.0e-6))
+            .clamp(0.0, 1.0);
+            input.reference_specific_humidity - w2m_q * humidity_difference
+        },
         canopy_stomatal_resistance_s_m: canopy_stomatal_resistance,
         sunlit_stomatal_conductance_mol_m2_s: sunlit_stomatal_conductance,
         shaded_stomatal_conductance_mol_m2_s: shaded_stomatal_conductance,

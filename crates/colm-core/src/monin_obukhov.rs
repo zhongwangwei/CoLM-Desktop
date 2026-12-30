@@ -177,7 +177,24 @@ pub fn canopy_monin_obukhov_with_scheme(
                 > input.surface.displacement_height_m,
         "canopy Monin-Obukhov geometry is invalid"
     );
-    let surface = monin_obukhov_with_scheme(input.surface, scheme)?;
+    let mut surface = monin_obukhov_with_scheme(input.surface, scheme)?;
+    // 与 `MOD_FrictionVelocity:moninobukm` 和 `MOD_TurbulenceLEddy:moninobukm_leddy` 对齐：
+    // 冠层 2 m 诊断高度相对于顶层冠层源汇面计算，而非直接沿用单层 `moninobuk` 的 `2 + z0h`。
+    let top_above_displacement = input.top_layer_displacement_m + input.top_layer_roughness_m
+        - input.surface.displacement_height_m;
+    surface.heat_at_2m = heat_integral(
+        2.0 + input.surface.heat_roughness_m.max(top_above_displacement),
+        input.surface.heat_roughness_m,
+        input.surface.obukhov_length_m,
+    );
+    surface.moisture_at_2m = heat_integral(
+        2.0 + input
+            .surface
+            .moisture_roughness_m
+            .max(top_above_displacement),
+        input.surface.moisture_roughness_m,
+        input.surface.obukhov_length_m,
+    );
     let momentum_at_canopy_top = MomentumScheme::new(input.surface, scheme)?.integral(
         input.canopy_top_height_m - input.surface.displacement_height_m,
         input.surface.momentum_roughness_m,
@@ -464,39 +481,36 @@ fn heat_similarity(zeta: f64) -> f64 {
     }
 }
 
-/// Beljaars & Holtslag (1991) integrated momentum stability function (zeta >= 0).
+/// Cheng & Brutsaert (2005) 稳定动量积分函数（`zeta >= 0`），
+/// 与 MPAS `sf_sfclayrev` 同源（`a = 6.1, b = 2.5`）。
 fn psi_m_stable(zeta: f64) -> f64 {
-    const A: f64 = 1.0;
-    const B: f64 = 2.0 / 3.0;
-    const C: f64 = 5.0;
-    const D: f64 = 0.35;
+    const A: f64 = 6.1;
+    const B: f64 = 2.5;
     let z = zeta.max(0.0);
-    -(A * z + B * (z - C / D) * (-(D * z).min(50.0)).exp() + B * C / D)
+    -A * (z + (1.0 + z.lpow(B)).lpow(1.0 / B)).ln()
 }
 
-/// Beljaars & Holtslag (1991) integrated heat/moisture stability function (zeta >= 0).
+/// Cheng & Brutsaert (2005) 稳定热量/水汽积分函数（`zeta >= 0`），
+/// 与 MPAS `sf_sfclayrev` 同源（`c = 5.3, d = 1.1`）。
 fn psi_h_stable(zeta: f64) -> f64 {
-    const A: f64 = 1.0;
-    const B: f64 = 2.0 / 3.0;
-    const C: f64 = 5.0;
-    const D: f64 = 0.35;
+    const C: f64 = 5.3;
+    const D: f64 = 1.1;
     let z = zeta.max(0.0);
-    -((1.0 + (2.0 / 3.0) * A * z).lpow(1.5)
-        + B * (z - C / D) * (-(D * z).min(50.0)).exp()
-        + B * C / D
-        - 1.0)
+    -C * (z + (1.0 + z.lpow(D)).lpow(1.0 / D)).ln()
 }
 
-/// Beljaars & Holtslag (1991) differential heat stability function (zeta >= 0).
+/// Cheng & Brutsaert (2005) 稳定热量微分相似函数（`zeta >= 0`）：
+/// 精确导数 `phi_h = 1 - zeta * d(psi_h)/dzeta`，渐近上界为 `1 + c = 6.3`。
 fn phi_h_stable(zeta: f64) -> f64 {
-    const A: f64 = 1.0;
-    const B: f64 = 2.0 / 3.0;
-    const C: f64 = 5.0;
-    const D: f64 = 0.35;
+    const C: f64 = 5.3;
+    const D: f64 = 1.1;
     let z = zeta.max(0.0);
-    1.0 + z
-        * (A * (1.0 + (2.0 / 3.0) * A * z).sqrt()
-            + B * (1.0 + C - D * z) * (-(D * z).min(50.0)).exp())
+    if z <= 0.0 {
+        return 1.0;
+    }
+    let z_pow = z.lpow(D);
+    let s = (1.0 + z_pow).lpow(1.0 / D);
+    1.0 + C * z * (1.0 + z.lpow(D - 1.0) * s / (1.0 + z_pow)) / (z + s)
 }
 
 /// GIMPLE（内核本体）：`FNMA(zeta, 16, 1)` 得 `1-16ζ`，`FMA(chik, chik, 1)` 得

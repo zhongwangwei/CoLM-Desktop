@@ -52,10 +52,13 @@ fn monin_obukhov_matches_current_fortran_in_unstable_and_stable_air() {
         ..unstable()
     })
     .unwrap();
-    close(stable.friction_velocity_m_s, 2.244_625_310_932_921e-1);
-    close(stable.momentum, 7.128_138_456_814_43);
-    close(stable.heat, 9.287_860_097_796_864);
-    close(stable.moisture, 9.120_386_561_930_951);
+    close(stable.friction_velocity_m_s, 2.165_491_711_720_943_8e-1);
+    close(stable.momentum, 7.388_622_137_595_068);
+    close(stable.heat, 1.009_200_492_237_069_5e1);
+    close(stable.moisture, 9.884_928_137_342_612);
+    close(stable.heat_at_2m, 5.471_864_186_876_311);
+    close(stable.moisture_at_2m, 5.471_864_186_876_311);
+    close(stable.momentum_at_10m, 5.203_131_980_177_149);
 }
 
 #[test]
@@ -199,13 +202,16 @@ fn moninobukini_rib_keeps_the_kernels_association() {
 }
 
 #[test]
-fn beljaars_holtslag_stable_functions_and_zeta_max_five() {
-    for z in [0.5_f64, 2.0, 5.0] {
+fn cheng_brutsaert_stable_functions_are_bounded_and_consistent() {
+    for z in [0.5_f64, 2.0, 5.0, 50.0] {
         let pm = psi_m_stable(z);
         let ph = psi_h_stable(z);
         let fh = phi_h_stable(z);
-        assert!(pm < 0.0 && ph < 0.0 && fh > 1.0, "z={z}: {pm}, {ph}, {fh}");
-        // Verify phi_h_stable matches z * d(ln(z) - psi_h_stable)/dz = 1 - z * psi_h_stable'(z)
+        assert!(
+            pm < 0.0 && ph < 0.0 && fh > 1.0 && fh < 6.3,
+            "z={z}: {pm}, {ph}, {fh}"
+        );
+        // 验证 phi_h_stable 等于精确导数 1 - z * d(psi_h_stable)/dz。
         let h = 1.0e-6;
         let num_fh = 1.0 - z * (psi_h_stable(z + h) - psi_h_stable(z - h)) / (2.0 * h);
         assert!((fh - num_fh).abs() < 1.0e-6, "z={z}: fh={fh}, num={num_fh}");
@@ -215,4 +221,32 @@ fn beljaars_holtslag_stable_functions_and_zeta_max_five() {
     assert_eq!(phi_h_stable(0.0), 1.0);
     assert!(psi_m_stable(5.0) < psi_m_stable(2.0));
     assert!(psi_h_stable(5.0) < psi_h_stable(2.0));
+    let far = phi_h_stable(1.0e4);
+    assert!(
+        far > 6.2 && far < 6.3,
+        "asymptotic CB05 phi_h must approach 6.3, got {far}"
+    );
+}
+
+#[test]
+fn canopy_monin_obukhov_recomputes_2m_diagnostics_above_top_layer() {
+    let surface_input = MoninObukhovInput {
+        obukhov_length_m: 100.0,
+        ..unstable()
+    };
+    let single = monin_obukhov(surface_input).unwrap();
+    let canopy = canopy_monin_obukhov(CanopyMoninObukhovInput {
+        surface: surface_input,
+        top_layer_displacement_m: 12.0,
+        top_layer_roughness_m: 0.5,
+        canopy_top_height_m: 15.0,
+    })
+    .unwrap();
+    // displat + z0mt - displa = 12.5 > z0h/z0q = 0.01，因此 2 m 诊断高度必须抬升。
+    let expected_h = heat_integral(2.0 + 12.5, surface_input.heat_roughness_m, 100.0);
+    let expected_q = heat_integral(2.0 + 12.5, surface_input.moisture_roughness_m, 100.0);
+    close(canopy.surface.heat_at_2m, expected_h);
+    close(canopy.surface.moisture_at_2m, expected_q);
+    assert!(canopy.surface.heat_at_2m > single.heat_at_2m);
+    assert!(canopy.surface.moisture_at_2m > single.moisture_at_2m);
 }

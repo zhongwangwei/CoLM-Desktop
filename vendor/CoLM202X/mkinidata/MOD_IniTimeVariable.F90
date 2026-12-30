@@ -9,7 +9,7 @@ MODULE MOD_IniTimeVariable
    SAVE
 
 ! PUBLIC MEMBER FUNCTIONS:
-   PUBLIC :: IniTimeVar
+   PUBLIC :: IniTimeVar, snow_ini
 
 
 CONTAINS

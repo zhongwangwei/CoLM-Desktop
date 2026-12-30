@@ -110,7 +110,7 @@ CONTAINS
       ELSEIF (zeta < 0.)THEN          ! zetam2 <= zeta < 0
          fm    = log(zldis/z0m) - psi(1,zeta) + psi(1,z0m/obu)
          ustar = vonkar*um / fm
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fm    = max(log(zldis/z0m) - psi_m_stable(zeta) + psi_m_stable(z0m/obu), 1.e-6_r8)
          ustar = vonkar*um / fm
       ENDIF
@@ -129,7 +129,7 @@ CONTAINS
 !
       ELSEIF (zeta < 0.)THEN          ! zetam2 <= zeta < 0
          fm10m  = log(zldis/z0m) - psi(1,zeta) + psi(1,z0m/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fm10m  = max(log(zldis/z0m) - psi_m_stable(zeta) + psi_m_stable(z0m/obu), 1.e-6_r8)
       ENDIF
 
@@ -142,7 +142,7 @@ CONTAINS
             + psi(2,z0h/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fh = log(zldis/z0h) - psi(2,zeta) + psi(2,z0h/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fh = max(log(zldis/z0h) - psi_h_stable(zeta) + psi_h_stable(z0h/obu), 1.e-6_r8)
       ENDIF
 
@@ -155,7 +155,7 @@ CONTAINS
               + psi(2,z0h/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fh2m = log(zldis/z0h) - psi(2,zeta) + psi(2,z0h/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fh2m = max(log(zldis/z0h) - psi_h_stable(zeta) + psi_h_stable(z0h/obu), 1.e-6_r8)
       ENDIF
 
@@ -168,7 +168,7 @@ CONTAINS
              + psi(2,z0q/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fq  = log(zldis/z0q) - psi(2,zeta) + psi(2,z0q/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fq  = max(log(zldis/z0q) - psi_h_stable(zeta) + psi_h_stable(z0q/obu), 1.e-6_r8)
       ENDIF
 
@@ -181,7 +181,7 @@ CONTAINS
               + psi(2,z0q/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.) THEN         ! -1 <= zeta < 0
          fq2m = log(zldis/z0q)-psi(2,zeta)+psi(2,z0q/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fq2m = max(log(zldis/z0q) - psi_h_stable(zeta) + psi_h_stable(z0q/obu), 1.e-6_r8)
       ENDIF
 
@@ -287,7 +287,7 @@ CONTAINS
       ELSEIF (zeta < 0.)THEN          ! zetam2 <= zeta < 0
          fm    = log(zldis/z0m) - psi(1,zeta) + psi(1,z0m/obu)
          ustar = vonkar*um / fm
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fm    = max(log(zldis/z0m) - psi_m_stable(zeta) + psi_m_stable(z0m/obu), 1.e-6_r8)
          ustar = vonkar*um / fm
       ENDIF
@@ -308,7 +308,7 @@ CONTAINS
 !
       ELSEIF (zeta < 0.)THEN          ! zetam2 <= zeta < 0
          fmtop  = log(zldis/z0m) - psi(1,zeta) + psi(1,z0m/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fmtop  = max(log(zldis/z0m) - psi_m_stable(zeta) + psi_m_stable(z0m/obu), 1.e-6_r8)
       ENDIF
 
@@ -321,12 +321,12 @@ CONTAINS
                + psi(2,z0h/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fh    = log(zldis/z0h) - psi(2,zeta) + psi(2,z0h/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fh    = max(log(zldis/z0h) - psi_h_stable(zeta) + psi_h_stable(z0h/obu), 1.e-6_r8)
       ENDIF
 
 ! for 2 meter screen temperature
-      zldis=2.+z0h  ! ht-displa
+      zldis = 2._r8 + max(z0h, displat + z0mt - displa)  ! above top-layer source height
       zeta=zldis/obu
       zetat=0.465
       IF(zeta < -zetat)THEN           ! zeta < -1
@@ -334,7 +334,7 @@ CONTAINS
               + psi(2,z0h/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fh2m = log(zldis/z0h) - psi(2,zeta) + psi(2,z0h/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fh2m = max(log(zldis/z0h) - psi_h_stable(zeta) + psi_h_stable(z0h/obu), 1.e-6_r8)
       ENDIF
 
@@ -347,7 +347,7 @@ CONTAINS
              + psi(2,z0h/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fht = log(zldis/z0h) - psi(2,zeta) + psi(2,z0h/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fht = max(log(zldis/z0h) - psi_h_stable(zeta) + psi_h_stable(z0h/obu), 1.e-6_r8)
       ENDIF
 
@@ -360,7 +360,7 @@ CONTAINS
          phih = 0.9*vonkar**(1.333)*(-zeta)**(-0.333)
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          phih = (1. - 16.*zeta)**(-0.5)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          phih = phi_h_stable(zeta)
       ENDIF
 
@@ -373,12 +373,12 @@ CONTAINS
                + psi(2,z0q/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.)THEN          ! -1 <= zeta < 0
          fq    = log(zldis/z0q) - psi(2,zeta) + psi(2,z0q/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fq    = max(log(zldis/z0q) - psi_h_stable(zeta) + psi_h_stable(z0q/obu), 1.e-6_r8)
       ENDIF
 
 ! for 2 meter screen humidity
-      zldis=2.+z0h
+      zldis = 2._r8 + max(z0q, displat + z0mt - displa)  ! above top-layer source height
       zeta=zldis/obu
       zetat=0.465
       IF(zeta < -zetat)THEN           ! zeta < -1
@@ -386,7 +386,7 @@ CONTAINS
               + psi(2,z0q/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.) THEN         ! -1 <= zeta < 0
          fq2m = log(zldis/z0q)-psi(2,zeta)+psi(2,z0q/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fq2m = max(log(zldis/z0q) - psi_h_stable(zeta) + psi_h_stable(z0q/obu), 1.e-6_r8)
       ENDIF
 
@@ -399,7 +399,7 @@ CONTAINS
              + psi(2,z0q/obu) + 0.8*((zetat)**(-0.333)-(-zeta)**(-0.333))
       ELSEIF (zeta < 0.) THEN         ! -1 <= zeta < 0
          fqt = log(zldis/z0q)-psi(2,zeta)+psi(2,z0q/obu)
-      ELSE                            !  0 <= zeta, Beljaars & Holtslag (1991)
+      ELSE                            !  0 <= zeta, Cheng & Brutsaert (2005)
          fqt = max(log(zldis/z0q) - psi_h_stable(zeta) + psi_h_stable(z0q/obu), 1.e-6_r8)
       ENDIF
 
@@ -430,38 +430,47 @@ CONTAINS
 
 
    pure real(r8) FUNCTION psi_m_stable(zeta)
-   ! Beljaars & Holtslag (1991) integrated momentum stability function (zeta >= 0)
+   ! Cheng & Brutsaert (2005) integrated momentum stability function (zeta >= 0),
+   ! matching MPAS sf_sfclayrev (a = 6.1, b = 2.5).
    USE MOD_Precision
    IMPLICIT NONE
    real(r8), intent(in) :: zeta
-   real(r8), parameter :: a = 1.0_r8, b = 2.0_r8/3.0_r8, c = 5.0_r8, d = 0.35_r8
+   real(r8), parameter :: a = 6.1_r8, b = 2.5_r8
    real(r8) :: z
       z = max(zeta, 0._r8)
-      psi_m_stable = -(a*z + b*(z - c/d)*exp(-min(d*z, 50._r8)) + b*c/d)
+      psi_m_stable = -a * log(z + (1._r8 + z**b)**(1._r8/b))
    END FUNCTION psi_m_stable
 
 
    pure real(r8) FUNCTION psi_h_stable(zeta)
-   ! Beljaars & Holtslag (1991) integrated heat/moisture stability function (zeta >= 0)
+   ! Cheng & Brutsaert (2005) integrated heat/moisture stability function (zeta >= 0),
+   ! matching MPAS sf_sfclayrev (c = 5.3, d = 1.1).
    USE MOD_Precision
    IMPLICIT NONE
    real(r8), intent(in) :: zeta
-   real(r8), parameter :: a = 1.0_r8, b = 2.0_r8/3.0_r8, c = 5.0_r8, d = 0.35_r8
+   real(r8), parameter :: c = 5.3_r8, d = 1.1_r8
    real(r8) :: z
       z = max(zeta, 0._r8)
-      psi_h_stable = -((1._r8 + (2._r8/3._r8)*a*z)**1.5_r8 + b*(z - c/d)*exp(-min(d*z, 50._r8)) + b*c/d - 1._r8)
+      psi_h_stable = -c * log(z + (1._r8 + z**d)**(1._r8/d))
    END FUNCTION psi_h_stable
 
 
    pure real(r8) FUNCTION phi_h_stable(zeta)
-   ! Beljaars & Holtslag (1991) differential heat stability function (zeta >= 0)
+   ! Cheng & Brutsaert (2005) differential heat stability function (zeta >= 0),
+   ! exact derivative phi_h = 1 - zeta * d(psi_h)/dzeta, asymptotically bounded at 1 + c = 6.3.
    USE MOD_Precision
    IMPLICIT NONE
    real(r8), intent(in) :: zeta
-   real(r8), parameter :: a = 1.0_r8, b = 2.0_r8/3.0_r8, c = 5.0_r8, d = 0.35_r8
-   real(r8) :: z
+   real(r8), parameter :: c = 5.3_r8, d = 1.1_r8
+   real(r8) :: z, z_pow, s
       z = max(zeta, 0._r8)
-      phi_h_stable = 1._r8 + z*(a*sqrt(1._r8 + (2._r8/3._r8)*a*z) + b*(1._r8 + c - d*z)*exp(-min(d*z, 50._r8)))
+      if (z <= 0._r8) then
+         phi_h_stable = 1._r8
+         return
+      endif
+      z_pow = z**d
+      s = (1._r8 + z_pow)**(1._r8/d)
+      phi_h_stable = 1._r8 + c * z * (1._r8 + (z**(d - 1._r8)) * s / (1._r8 + z_pow)) / (z + s)
    END FUNCTION phi_h_stable
 
 

@@ -55,32 +55,32 @@ fn ground_fluxes_match_current_fortran_stability_iteration() {
     ]
     .into_iter()
     .zip([
-        -1.326_758_069_343_821_4e-2,
-        -4.422_526_897_812_738e-3,
-        -4.498_934_336_780_398,
-        -8.248_046_284_097_43,
-        -2.624_378_363_121_880_7,
-        -3.851_653_159_059_251e-6,
-        -4.621_983_790_871_102e-6,
-        -3.081_322_527_247_402_4e-6,
-        2.795_150_002_477_94e2,
-        4.442_950_729_433_292e-3,
+        -9.028_192_545_242_253e-3,
+        -3.009_397_515_080_751_5e-3,
+        -3.278_418_812_900_530_3,
+        -6.010_434_490_317_665,
+        -1.912_410_974_191_963,
+        -2.787_165_034_889_182e-6,
+        -3.344_598_041_867_018_4e-6,
+        -2.229_732_027_911_346_3e-6,
+        2.794_839_520_500_048_6e2,
+        4.413_343_441_857_438e-3,
     ]) {
         close(actual, expected);
     }
     close(state.momentum_roughness_m, 8.040_000_000_000_001e-2);
-    close(state.heat_roughness_m, 8.262_872_015_885_797e-3);
-    close(state.dimensionless_height, 1.429_126_371_165_191_8);
-    close(state.bulk_richardson_number, 1.445_465_732_924_414e-1);
-    close(state.friction_velocity_m_s, 1.079_554_615_356_374_1e-1);
-    close(state.humidity_scale, 2.973_180_717_515_755e-5);
-    close(state.temperature_scale_k, 3.456_792_605_841_036_6e-2);
-    close(state.momentum_integral, 1.171_697_148_133_436e1);
-    close(state.heat_integral, 1.388_570_431_413_578e1);
-    close(state.moisture_integral, 1.345_360_534_741_462_1e1);
+    close(state.heat_roughness_m, 9.979_732_311_769_61e-3);
+    close(state.dimensionless_height, 1.853_637_134_448_996_6);
+    close(state.bulk_richardson_number, 1.444_177_992_017_387_5e-1);
+    close(state.friction_velocity_m_s, 8.905_312_334_269_03e-2);
+    close(state.humidity_scale, 2.608_148_307_315_900_6e-5);
+    close(state.temperature_scale_k, 3.053_680_286_713_079e-2);
+    close(state.momentum_integral, 1.420_400_561_583_648_3e1);
+    close(state.heat_integral, 1.571_873_788_125_534_3e1);
+    close(state.moisture_integral, 1.533_655_117_993_072_6e1);
     close(
         state.ground_flux_temperature_derivative_w_m2_k,
-        3.845_403_276_293_514_4,
+        2.801_694_803_289_364,
     );
 }
 

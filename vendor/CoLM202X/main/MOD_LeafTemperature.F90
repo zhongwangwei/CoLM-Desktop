@@ -395,6 +395,7 @@ CONTAINS
 
         obuold,     &! monin-obukhov length from previous iteration
         tlbef,      &! leaf temperature from previous iteration [K]
+        tl_old,     &! leaf temperature at start of timestep [K]
         ecidif,     &! excess energies [W/m2]
         err,        &! balance error
 
@@ -428,6 +429,7 @@ CONTAINS
    real(r8) :: utop, ueff, ktop
    real(r8) :: phih, z0qg, z0hg
    real(r8) :: hsink, displasink
+   real(r8) :: w2m_h, w2m_q, zeta_max
    real(r8) gb_mol
    real(r8),dimension(nl_soil) :: k_soil_root    ! radial root and soil conductance
    real(r8),dimension(nl_soil) :: k_ax_root      ! axial root conductance
@@ -491,13 +493,8 @@ CONTAINS
 ! initial saturated vapor pressure and humidity and their derivation
 !-----------------------------------------------------------------------
 
-      !clai = 4.2 * 1000. * 0.2
-      clai = 0.0
-
-      ! 0.2mm*LSAI, account for leaf (plus dew) heat capacity
-      IF ( DEF_VEG_SNOW ) THEN
-         clai = 0.2*(lai+sai)*cpliq + ldew_rain*cpliq + ldew_snow*cpice
-      ENDIF
+      ! 0.2 mm * LSAI water-equivalent leaf (+ intercepted rain/snow) heat capacity [J m-2 K-1]
+      clai = 0.2_r8*(lai+sai)*cpliq + ldew_rain*cpliq + ldew_snow*cpice
 
       ! The wetted fraction uses the rain storage capacity of the active interception
       ! scheme (CoLM2024 under scheme 8, dewmx*(lai+sai) otherwise).
@@ -593,10 +590,10 @@ CONTAINS
                write(6,*) 'Warning: the obs height of q less than htop+1, set it to htop+1.'
          ENDIF
 
-      ELSE ! relative height
-         hu_ = htop + hu
-         ht_ = htop + ht
-         hq_ = htop + hq
+      ELSE ! relative height (above displacement height, guarded above canopy top)
+         hu_ = max(displa + hu, htop + 1._r8)
+         ht_ = max(displa + ht, htop + 1._r8)
+         hq_ = max(displa + hq, htop + 1._r8)
       ENDIF
 
       zldis = hu_ - displa
@@ -607,6 +604,11 @@ CONTAINS
       ENDIF
 
       CALL moninobukini(ur,th,thm,thv,dth,dqh,dthv,zldis,z0mv,um,obu)
+      ! Roughness-sublayer stability cap: continuous from 5.0 (bare/short grass, z0mv->z0mg)
+      ! to 1.0 (rough woody/forest canopy, z0mv >= 0.3 m where wake turbulence prevents laminar collapse)
+      zeta_max = 1.0_r8 + 4.0_r8 * exp(-(max(z0mv - z0mg, 0._r8) / 0.15_r8)**2)
+      IF (obu > 0._r8) obu = max(obu, zldis / zeta_max)
+      tl_old = tl
 
 ! ======================================================================
 !     BEGIN stability iteration
@@ -920,7 +922,8 @@ ENDIF
 !-----------------------------------------------------------------------
 
          dtl(it) = (sabv + irab - fsenl - hvap*fevpl &
-                 + cpliq*qintr_rain*(t_precip-tl) + cpice*qintr_snow*(t_precip-tl)) &
+                 + cpliq*qintr_rain*(t_precip-tl) + cpice*qintr_snow*(t_precip-tl) &
+                 - clai/deltim * (tl - tl_old)) &
                  / (clai/deltim - dirab_dtl + fsenl_dtl + hvap*fevpl_dtl  &
                  + cpliq*qintr_rain + cpice*qintr_snow)
 
@@ -989,7 +992,7 @@ ENDIF
          thvstar = tstar*(1.+0.61*qm)+0.61*th*qstar
          zeta = zldis*vonkar*grav*thvstar / (ustar**2*thv)
          IF(zeta .ge. 0.)THEN                             !stable
-            zeta = min(5._r8,max(zeta,1.e-6_r8))
+            zeta = min(zeta_max,max(zeta,1.e-6_r8))
          ELSE                                             !unstable
             zeta = max(-100.,min(zeta,-1.e-6))
          ENDIF
@@ -1166,7 +1169,7 @@ ENDIF
       hprl   = cpliq * qintr_rain*(t_precip-tl) + cpice * qintr_snow*(t_precip-tl)
 
       ! vegetation heat change
-      dheatl = clai/deltim*dtl(it-1)
+      dheatl = clai/deltim*(tl - tl_old)
 
 !-----------------------------------------------------------------------
 ! Derivative of soil energy flux with respect to soil temperature (cgrnd)
@@ -1293,8 +1296,10 @@ ENDIF
 !-----------------------------------------------------------------------
 ! 2 m height air temperature
 !-----------------------------------------------------------------------
-      tref = thm + vonkar/(fh-fht)*dth * (fh2m/vonkar - fh/vonkar)
-      qref =  qm + vonkar/(fq-fqt)*dqh * (fq2m/vonkar - fq/vonkar)
+      w2m_h = min(max((fh - fh2m) / max(fh - fht, 1.e-6_r8), 0._r8), 1._r8)
+      w2m_q = min(max((fq - fq2m) / max(fq - fqt, 1.e-6_r8), 0._r8), 1._r8)
+      tref  = thm - w2m_h * dth
+      qref  =  qm - w2m_q * dqh
       IF (present(raw_mt_out)) raw_mt_out = max(raw, 0._r8)
 
    END SUBROUTINE LeafTemperature

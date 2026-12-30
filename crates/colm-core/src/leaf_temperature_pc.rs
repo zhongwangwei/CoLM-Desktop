@@ -49,6 +49,9 @@ pub(crate) struct PcPftDrive {
     pub(crate) absorbed_solar_w_m2: f64,
     pub(crate) retained_rain_kg_m2_s: f64,
     pub(crate) retained_snow_kg_m2_s: f64,
+    /// `eroot` 输出的冠层最大蒸腾率 `etrc_p` 与土壤水分胁迫因子 `rstfac_p`。
+    pub(crate) maximum_transpiration_kg_m2_s: f64,
+    pub(crate) soil_water_stress: f64,
 }
 
 /// 逐 PFT 的输出（写回 `_p` 数组，随后按 `pftfrac` 聚合）。
@@ -240,16 +243,15 @@ pub(crate) fn leaf_temperature_pc(
     let mut sat: Vec<Option<crate::SaturationState>> = vec![None; n];
     for i in 0..n {
         let water = columns[i].leaf.canopy_water;
-        if vegetation_snow {
-            // `:651`：`FMA(ldew_snow, cpice, FMA(0.2*lsai, cpliq, ldew_rain*cpliq))`
-            clai[i] = water.snow_mm.contract(
-                ICE_HEAT_CAPACITY_J_KG_K,
-                (lsai[i] * 0.2).contract(
-                    WATER_HEAT_CAPACITY_J_KG_K,
-                    water.rain_mm * WATER_HEAT_CAPACITY_J_KG_K,
-                ),
-            );
-        }
+        // 无论是否开启 `DEF_VEG_SNOW`，均计入 0.2 mm * LSAI 等效水层与截留雨雪热容 [J m-2 K-1]。
+        // `:651`：`FMA(ldew_snow, cpice, FMA(0.2*lsai, cpliq, ldew_rain*cpliq))`
+        clai[i] = water.snow_mm.contract(
+            ICE_HEAT_CAPACITY_J_KG_K,
+            (lsai[i] * 0.2).contract(
+                WATER_HEAT_CAPACITY_J_KG_K,
+                water.rain_mm * WATER_HEAT_CAPACITY_J_KG_K,
+            ),
+        );
         if vegetated[i] {
             // `dewfraction(..., colm2024_rain_capacity_for_fwet(dewmx,lai,sai,us,vs,htop(i),
             // pftclass(i),.true.,ncd_p(i),ncw_p(i),bcw_p(i)))`（`:655-660`）：方案 8 用逐 PFT 的冠层结构，
@@ -492,10 +494,11 @@ pub(crate) fn leaf_temperature_pc(
                 },
             )
         }
+        // 相对高度按斑块零平面位移高度起算，并保护在顶层冠层上方至少 1 m。
         crate::ObservationHeightMode::RelativeToCanopy => (
-            leaf.wind_height_m + htop_lay[top],
-            leaf.temperature_height_m + htop_lay[top],
-            leaf.humidity_height_m + htop_lay[top],
+            (displa_lays[toplay] + leaf.wind_height_m).max(htop_lay[top] + 1.0),
+            (displa_lays[toplay] + leaf.temperature_height_m).max(htop_lay[top] + 1.0),
+            (displa_lays[toplay] + leaf.humidity_height_m).max(htop_lay[top] + 1.0),
         ),
     };
     let zldis = hu - displa_lays[toplay];
@@ -515,7 +518,14 @@ pub(crate) fn leaf_temperature_pc(
         momentum_roughness_m: z0mv,
     })?;
     let mut um = initial.stability_adjusted_wind_m_s;
-    let mut obu = initial.obukhov_length_m;
+    // 粗糙度子层稳定度上限：从裸地/短草的 5.0 连续过渡到粗糙林冠的 1.0。
+    let zeta_max = 1.0 + 4.0 * (-(((z0mv - z0mg).max(0.0) / 0.15).powi(2))).exp();
+    let mut obu = if initial.obukhov_length_m > 0.0 {
+        initial.obukhov_length_m.max(zldis / zeta_max)
+    } else {
+        initial.obukhov_length_m
+    };
+    let tl_old = tl.clone();
 
     let mut nmozsgn = 0;
     let mut obuold = 0.0;
@@ -529,11 +539,11 @@ pub(crate) fn leaf_temperature_pc(
     let mut tlbef = tl.clone();
     let mut ueff_lay_norm = [0.0; LAYERS];
     let mut fluxes = vec![PcPftFlux::default(); n];
-    for f in &mut fluxes {
-        // `THERMAL` 的 PC 初始化（`MOD_Thermal.F90:1052-1079`）。
+    for (f, d) in fluxes.iter_mut().zip(drive) {
+        // 保留 `THERMAL` 中 `eroot` 算得的土壤水分胁迫因子，不再被硬编码为 1。
         f.rst = 2.0e4;
-        f.rstfacsun = 1.0;
-        f.rstfacsha = 1.0;
+        f.rstfacsun = d.soil_water_stress;
+        f.rstfacsha = d.soil_water_stress;
         f.rootflux = vec![0.0; layers_soil];
     }
     let mut rssun = vec![0.0; n];
@@ -1125,9 +1135,10 @@ pub(crate) fn leaf_temperature_pc(
                 coupled(wlq[i], waq[1], wgq[2], facq)
             };
             etr_dtl[i] = transpiration_weight * moisture_factor * slope;
-            if plant_hydraulics.is_none() && fluxes[i].etr >= 0.0 {
-                // `:1556`：`etrc_p` 在 PC 分支里被 `THERMAL` 的本地修补置 0（见 `pft::pc_records`）。
-                fluxes[i].etr = 0.0;
+            if plant_hydraulics.is_none() && fluxes[i].etr >= drive[i].maximum_transpiration_kg_m2_s
+            {
+                // 保留 `eroot` 算得的最大蒸腾率 `etrc_p` 作为非 PHS 分支上限。
+                fluxes[i].etr = drive[i].maximum_transpiration_kg_m2_s;
                 etr_dtl[i] = 0.0;
             }
             // `:1562-1580`：`FNMA(1-fwet, delta, 1)`
@@ -1161,7 +1172,7 @@ pub(crate) fn leaf_temperature_pc(
                         drive[i].absorbed_solar_w_m2 + irab[i] - fluxes[i].fsenl,
                     ),
                 ),
-            );
+            ) - clai[i] / deltim * (tl[i] - tl_old[i]);
             let denominator = snow_heat
                 + (rain_heat
                     + ((clai[i] / deltim - dirab[i] + fsenl_dtl[i])
@@ -1220,7 +1231,7 @@ pub(crate) fn leaf_temperature_pc(
         let thvstar = one_plus_061_qm.contract(tstar, th061 * qstar);
         zeta = zldis * VON_KARMAN * GRAVITY_M_S2 * thvstar / (thv * (ustar * ustar));
         zeta = if zeta >= 0.0 {
-            zeta.clamp(1.0e-6, 5.0)
+            zeta.clamp(1.0e-6, zeta_max)
         } else {
             zeta.clamp(-100.0, -1.0e-6)
         };
@@ -1391,7 +1402,7 @@ pub(crate) fn leaf_temperature_pc(
         fluxes[i].fevpl = fevpl;
         let dt_precip = t_precip - tl[i];
         fluxes[i].hprl = rain_heat.contract(dt_precip, snow_heat * dt_precip);
-        fluxes[i].dheatl = d * (clai[i] / deltim);
+        fluxes[i].dheatl = clai[i] / deltim * (tl[i] - tl_old[i]);
         let (melt, freeze) = update_pc_canopy_water(
             &mut columns[i].leaf.canopy_water,
             &mut columns[i].wet_snow_fraction,
@@ -1452,8 +1463,11 @@ pub(crate) fn leaf_temperature_pc(
         )
     };
     let cgrnd = cgrndl.contract(leaf.ground_latent_heat_j_kg, cgrnds);
-    let tref = (VON_KARMAN / (fh - fht) * dth).contract(fh2m / VON_KARMAN - fh / VON_KARMAN, thm);
-    let qref = (VON_KARMAN / (fq - fqt) * dqh).contract(fq2m / VON_KARMAN - fq / VON_KARMAN, qm);
+    // 2 m 气温/比湿诊断采用截断在 `[0, 1]` 的插值权重，避免强稳定或高冠层下的外推过冲。
+    let w2m_h = ((fh - fh2m) / (fh - fht).max(1.0e-6)).clamp(0.0, 1.0);
+    let w2m_q = ((fq - fq2m) / (fq - fqt).max(1.0e-6)).clamp(0.0, 1.0);
+    let tref = thm - w2m_h * dth;
+    let qref = qm - w2m_q * dqh;
 
     for i in 0..n {
         columns[i].leaf.leaf_temperature_k = tl[i];

@@ -27,15 +27,54 @@
 !
 !  Created by Shupeng Zhang, May 2023
 !
-!  ponytail: FLAT_SPMD readers independently read each block; replace with
-!  collective block reads only if shared-filesystem pressure becomes limiting.
+!  Under FLAT_SPMD, each block file is read once in parallel by its owner rank
+!  (gblock%pio, fallback mod(iblkgrp-1, p_np_glb)) and scattered via MPI_Scatterv.
 !----------------------------------------------------------------------------------
 
 MODULE MOD_NetCDFVector
 
 
    USE MOD_DataType
+   USE MOD_Precision
    IMPLICIT NONE
+
+#ifdef FLAT_SPMD
+   type :: blk_i32_1d
+      integer, allocatable :: v(:)
+   end type blk_i32_1d
+
+   type :: blk_i64_1d
+      integer*8, allocatable :: v(:)
+   end type blk_i64_1d
+
+   type :: blk_i8_1d
+      integer(1), allocatable :: v(:)
+   end type blk_i8_1d
+
+   type :: blk_r8_1d
+      real(r8), allocatable :: v(:)
+   end type blk_r8_1d
+
+   type :: blk_r8_2d
+      real(r8), allocatable :: v(:,:)
+   end type blk_r8_2d
+
+   type :: blk_r8_3d
+      real(r8), allocatable :: v(:,:,:)
+   end type blk_r8_3d
+
+   type :: blk_r8_4d
+      real(r8), allocatable :: v(:,:,:,:)
+   end type blk_r8_4d
+
+   type :: blk_r8_5d
+      real(r8), allocatable :: v(:,:,:,:,:)
+   end type blk_r8_5d
+
+   PRIVATE :: blk_i32_1d, blk_i64_1d, blk_i8_1d
+   PRIVATE :: blk_r8_1d, blk_r8_2d, blk_r8_3d, blk_r8_4d, blk_r8_5d
+   PRIVATE :: flat_block_owner
+#endif
 
    ! PUBLIC subroutines
 
@@ -67,6 +106,31 @@ MODULE MOD_NetCDFVector
 
 CONTAINS
 
+#ifdef FLAT_SPMD
+   !---------------------------------------------------------
+   PURE INTEGER FUNCTION flat_block_owner (iblkgrp, iblk, jblk)
+
+   USE MOD_SPMD_Task, only: p_np_glb
+   USE MOD_Block,     only: gblock
+   IMPLICIT NONE
+
+   integer, intent(in) :: iblkgrp, iblk, jblk
+   integer :: owner
+
+      owner = -1
+      IF (allocated(gblock%pio)) THEN
+         IF (iblk >= 1 .and. iblk <= size(gblock%pio, 1) .and. &
+             jblk >= 1 .and. jblk <= size(gblock%pio, 2)) THEN
+            owner = gblock%pio(iblk, jblk)
+         ENDIF
+      ENDIF
+      IF (owner < 0 .or. owner >= p_np_glb) THEN
+         owner = mod(iblkgrp - 1, p_np_glb)
+      ENDIF
+      flat_block_owner = owner
+
+   END FUNCTION flat_block_owner
+#endif
 
    !---------------------------------------------------------
    logical FUNCTION ncio_vector_exist (filename, dataname, pixelset)
@@ -92,6 +156,10 @@ CONTAINS
          DO iblkgrp = 1, pixelset%nblkgrp
             iblk = pixelset%xblkgrp(iblkgrp)
             jblk = pixelset%yblkgrp(iblkgrp)
+
+#ifdef FLAT_SPMD
+            IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
+#endif
 
             CALL get_filename_block (filename, iblk, jblk, fileblock)
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
@@ -127,10 +195,16 @@ CONTAINS
    integer, intent(in), optional :: defval
 
    ! Local variables
-   integer :: iblkgrp, iblk, jblk, istt, iend, offset
+   integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    integer, allocatable :: sbuff(:), rbuff(:)
    logical :: any_data_exists
+#ifdef FLAT_SPMD
+   integer :: owner, vlen_me, ntot
+   integer :: sdummy(1)
+   integer, allocatable :: scnt(:), sdsp(:)
+   type(blk_i32_1d), allocatable :: blks(:)
+#endif
 
       IF (p_is_worker) THEN
          IF ((pixelset%nset > 0) .and. (.not. allocated(rdata))) THEN
@@ -140,17 +214,91 @@ CONTAINS
 
       any_data_exists = .false.
 
+#ifdef FLAT_SPMD
+      sdummy = 0
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (blks (pixelset%nblkgrp))
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
+
+            CALL get_filename_block (filename, iblk, jblk, fileblock)
+            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
+               any_data_exists = .true.
+            ELSEIF (present(defval)) THEN
+               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+               allocate (blks(iblkgrp)%v (ntot))
+               blks(iblkgrp)%v(:) = defval
+            ENDIF
+         ENDDO
+      ENDIF
+
+      CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+
+      IF (.not. any_data_exists) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            IF (.not. present(defval)) THEN
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found.'
+               CALL CoLM_stop ()
+            ELSE
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found, default value is used.'
+            ENDIF
+         ENDIF
+         IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
+         IF (present(defval) .and. pixelset%nset > 0) rdata(:) = defval
+         RETURN
+      ENDIF
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
+         scnt = 0
+         sdsp = 0
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            owner = flat_block_owner(iblkgrp, iblk, jblk)
+            vlen_me = pixelset%vecgs%vlen(iblk,jblk)
+            allocate (rbuff (max(1, vlen_me)))
+
+            IF (owner == p_iam_glb) THEN
+               IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
+                  allocate (blks(iblkgrp)%v (ntot))
+                  blks(iblkgrp)%v(:) = 0
+               ENDIF
+               scnt(:) = pixelset%vecgs%vcnt(:,iblk,jblk)
+               sdsp(:) = pixelset%vecgs%vdsp(:,iblk,jblk)
+               CALL mpi_scatterv (blks(iblkgrp)%v, scnt, sdsp, MPI_INTEGER, &
+                  rbuff, vlen_me, MPI_INTEGER, owner, p_comm_glb, p_err)
+               deallocate (blks(iblkgrp)%v)
+            ELSE
+               CALL mpi_scatterv (sdummy, scnt, sdsp, MPI_INTEGER, &
+                  rbuff, vlen_me, MPI_INTEGER, owner, p_comm_glb, p_err)
+            ENDIF
+
+            IF (vlen_me > 0) THEN
+               istt = pixelset%vecgs%vstt(iblk,jblk)
+               iend = pixelset%vecgs%vend(iblk,jblk)
+               rdata(istt:iend) = rbuff(1:vlen_me)
+            ENDIF
+            deallocate (rbuff)
+         ENDDO
+         deallocate (scnt, sdsp, blks)
+      ENDIF
+#else
       IF (p_is_io) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
             iblk = pixelset%xblkgrp(iblkgrp)
             jblk = pixelset%yblkgrp(iblkgrp)
 
-#ifdef FLAT_SPMD
-            allocate (sbuff (sum(pixelset%vecgs%vcnt(:,iblk,jblk))))
-#else
             allocate (sbuff (pixelset%vecgs%vlen(iblk,jblk)))
-#endif
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
@@ -160,14 +308,7 @@ CONTAINS
                sbuff(:) = defval
             ENDIF
 
-#ifdef FLAT_SPMD
-            IF (pixelset%vecgs%vlen(iblk,jblk) > 0) THEN
-               istt = pixelset%vecgs%vstt(iblk,jblk)
-               iend = pixelset%vecgs%vend(iblk,jblk)
-               offset = pixelset%vecgs%vdsp(p_iam_glb,iblk,jblk)
-               rdata(istt:iend) = sbuff(offset+1:offset+pixelset%vecgs%vlen(iblk,jblk))
-            ENDIF
-#elif defined(USEMPI)
+#ifdef USEMPI
             CALL mpi_scatterv ( &
                sbuff, pixelset%vecgs%vcnt(:,iblk,jblk), &
                pixelset%vecgs%vdsp(:,iblk,jblk), MPI_INTEGER, &
@@ -200,7 +341,7 @@ CONTAINS
          ENDIF
       ENDIF
 
-#if defined(USEMPI) && !defined(FLAT_SPMD)
+#ifdef USEMPI
       IF (p_is_worker) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
@@ -230,6 +371,7 @@ CONTAINS
 
       ENDIF
 #endif
+#endif
 
    END SUBROUTINE ncio_read_vector_int32_1d
 
@@ -251,10 +393,16 @@ CONTAINS
    integer, intent(in), optional :: defval
 
    ! Local variables
-   integer :: iblkgrp, iblk, jblk, istt, iend, offset
+   integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    integer*8, allocatable :: sbuff(:), rbuff(:)
    logical :: any_data_exists
+#ifdef FLAT_SPMD
+   integer :: owner, vlen_me, ntot
+   integer*8 :: sdummy(1)
+   integer, allocatable :: scnt(:), sdsp(:)
+   type(blk_i64_1d), allocatable :: blks(:)
+#endif
 
       IF (p_is_worker) THEN
          IF ((pixelset%nset > 0) .and. (.not. allocated(rdata))) THEN
@@ -264,17 +412,91 @@ CONTAINS
 
       any_data_exists = .false.
 
+#ifdef FLAT_SPMD
+      sdummy = 0_8
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (blks (pixelset%nblkgrp))
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
+
+            CALL get_filename_block (filename, iblk, jblk, fileblock)
+            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
+               any_data_exists = .true.
+            ELSEIF (present(defval)) THEN
+               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+               allocate (blks(iblkgrp)%v (ntot))
+               blks(iblkgrp)%v(:) = defval
+            ENDIF
+         ENDDO
+      ENDIF
+
+      CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+
+      IF (.not. any_data_exists) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            IF (.not. present(defval)) THEN
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found.'
+               CALL CoLM_stop ()
+            ELSE
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found, default value is used.'
+            ENDIF
+         ENDIF
+         IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
+         IF (present(defval) .and. pixelset%nset > 0) rdata(:) = defval
+         RETURN
+      ENDIF
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
+         scnt = 0
+         sdsp = 0
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            owner = flat_block_owner(iblkgrp, iblk, jblk)
+            vlen_me = pixelset%vecgs%vlen(iblk,jblk)
+            allocate (rbuff (max(1, vlen_me)))
+
+            IF (owner == p_iam_glb) THEN
+               IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
+                  allocate (blks(iblkgrp)%v (ntot))
+                  blks(iblkgrp)%v(:) = 0_8
+               ENDIF
+               scnt(:) = pixelset%vecgs%vcnt(:,iblk,jblk)
+               sdsp(:) = pixelset%vecgs%vdsp(:,iblk,jblk)
+               CALL mpi_scatterv (blks(iblkgrp)%v, scnt, sdsp, MPI_INTEGER8, &
+                  rbuff, vlen_me, MPI_INTEGER8, owner, p_comm_glb, p_err)
+               deallocate (blks(iblkgrp)%v)
+            ELSE
+               CALL mpi_scatterv (sdummy, scnt, sdsp, MPI_INTEGER8, &
+                  rbuff, vlen_me, MPI_INTEGER8, owner, p_comm_glb, p_err)
+            ENDIF
+
+            IF (vlen_me > 0) THEN
+               istt = pixelset%vecgs%vstt(iblk,jblk)
+               iend = pixelset%vecgs%vend(iblk,jblk)
+               rdata(istt:iend) = rbuff(1:vlen_me)
+            ENDIF
+            deallocate (rbuff)
+         ENDDO
+         deallocate (scnt, sdsp, blks)
+      ENDIF
+#else
       IF (p_is_io) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
             iblk = pixelset%xblkgrp(iblkgrp)
             jblk = pixelset%yblkgrp(iblkgrp)
 
-#ifdef FLAT_SPMD
-            allocate (sbuff (sum(pixelset%vecgs%vcnt(:,iblk,jblk))))
-#else
             allocate (sbuff (pixelset%vecgs%vlen(iblk,jblk)))
-#endif
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
@@ -284,14 +506,7 @@ CONTAINS
                sbuff(:) = defval
             ENDIF
 
-#ifdef FLAT_SPMD
-            IF (pixelset%vecgs%vlen(iblk,jblk) > 0) THEN
-               istt = pixelset%vecgs%vstt(iblk,jblk)
-               iend = pixelset%vecgs%vend(iblk,jblk)
-               offset = pixelset%vecgs%vdsp(p_iam_glb,iblk,jblk)
-               rdata(istt:iend) = sbuff(offset+1:offset+pixelset%vecgs%vlen(iblk,jblk))
-            ENDIF
-#elif defined(USEMPI)
+#ifdef USEMPI
             CALL mpi_scatterv ( &
                sbuff, pixelset%vecgs%vcnt(:,iblk,jblk), &
                pixelset%vecgs%vdsp(:,iblk,jblk), MPI_INTEGER8, &
@@ -324,7 +539,7 @@ CONTAINS
          ENDIF
       ENDIF
 
-#if defined(USEMPI) && !defined(FLAT_SPMD)
+#ifdef USEMPI
       IF (p_is_worker) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
@@ -354,6 +569,7 @@ CONTAINS
 
       ENDIF
 #endif
+#endif
 
    END SUBROUTINE ncio_read_vector_int64_1d
 
@@ -375,10 +591,16 @@ CONTAINS
    logical, intent(in), optional :: defval
 
    ! Local variables
-   integer :: iblkgrp, iblk, jblk, istt, iend, offset
+   integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    integer(1), allocatable :: sbuff(:), rbuff(:)
    logical :: any_data_exists
+#ifdef FLAT_SPMD
+   integer :: owner, vlen_me, ntot
+   integer(1) :: sdummy(1)
+   integer, allocatable :: scnt(:), sdsp(:)
+   type(blk_i8_1d), allocatable :: blks(:)
+#endif
 
       IF (p_is_worker) THEN
          IF ((pixelset%nset > 0) .and. (.not. allocated(rdata))) THEN
@@ -388,17 +610,91 @@ CONTAINS
 
       any_data_exists = .false.
 
+#ifdef FLAT_SPMD
+      sdummy = 0_1
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (blks (pixelset%nblkgrp))
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
+
+            CALL get_filename_block (filename, iblk, jblk, fileblock)
+            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
+               any_data_exists = .true.
+            ELSEIF (present(defval)) THEN
+               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+               allocate (blks(iblkgrp)%v (ntot))
+               blks(iblkgrp)%v(:) = merge(1_1, 0_1, defval)
+            ENDIF
+         ENDDO
+      ENDIF
+
+      CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+
+      IF (.not. any_data_exists) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            IF (.not. present(defval)) THEN
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found.'
+               CALL CoLM_stop ()
+            ELSE
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found, default value is used.'
+            ENDIF
+         ENDIF
+         IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
+         IF (present(defval) .and. pixelset%nset > 0) rdata(:) = defval
+         RETURN
+      ENDIF
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
+         scnt = 0
+         sdsp = 0
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            owner = flat_block_owner(iblkgrp, iblk, jblk)
+            vlen_me = pixelset%vecgs%vlen(iblk,jblk)
+            allocate (rbuff (max(1, vlen_me)))
+
+            IF (owner == p_iam_glb) THEN
+               IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
+                  allocate (blks(iblkgrp)%v (ntot))
+                  blks(iblkgrp)%v(:) = 0_1
+               ENDIF
+               scnt(:) = pixelset%vecgs%vcnt(:,iblk,jblk)
+               sdsp(:) = pixelset%vecgs%vdsp(:,iblk,jblk)
+               CALL mpi_scatterv (blks(iblkgrp)%v, scnt, sdsp, MPI_INTEGER1, &
+                  rbuff, vlen_me, MPI_INTEGER1, owner, p_comm_glb, p_err)
+               deallocate (blks(iblkgrp)%v)
+            ELSE
+               CALL mpi_scatterv (sdummy, scnt, sdsp, MPI_INTEGER1, &
+                  rbuff, vlen_me, MPI_INTEGER1, owner, p_comm_glb, p_err)
+            ENDIF
+
+            IF (vlen_me > 0) THEN
+               istt = pixelset%vecgs%vstt(iblk,jblk)
+               iend = pixelset%vecgs%vend(iblk,jblk)
+               rdata(istt:iend) = (rbuff(1:vlen_me) == 1_1)
+            ENDIF
+            deallocate (rbuff)
+         ENDDO
+         deallocate (scnt, sdsp, blks)
+      ENDIF
+#else
       IF (p_is_io) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
             iblk = pixelset%xblkgrp(iblkgrp)
             jblk = pixelset%yblkgrp(iblkgrp)
 
-#ifdef FLAT_SPMD
-            allocate (sbuff (sum(pixelset%vecgs%vcnt(:,iblk,jblk))))
-#else
             allocate (sbuff (pixelset%vecgs%vlen(iblk,jblk)))
-#endif
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
@@ -412,14 +708,7 @@ CONTAINS
                ENDIF
             ENDIF
 
-#ifdef FLAT_SPMD
-            IF (pixelset%vecgs%vlen(iblk,jblk) > 0) THEN
-               istt = pixelset%vecgs%vstt(iblk,jblk)
-               iend = pixelset%vecgs%vend(iblk,jblk)
-               offset = pixelset%vecgs%vdsp(p_iam_glb,iblk,jblk)
-               rdata(istt:iend) = (sbuff(offset+1:offset+pixelset%vecgs%vlen(iblk,jblk)) == 1)
-            ENDIF
-#elif defined(USEMPI)
+#ifdef USEMPI
             CALL mpi_scatterv ( &
                sbuff, pixelset%vecgs%vcnt(:,iblk,jblk), &
                pixelset%vecgs%vdsp(:,iblk,jblk), MPI_INTEGER1, &
@@ -452,7 +741,7 @@ CONTAINS
          ENDIF
       ENDIF
 
-#if defined(USEMPI) && !defined(FLAT_SPMD)
+#ifdef USEMPI
       IF (p_is_worker) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
@@ -482,6 +771,7 @@ CONTAINS
 
       ENDIF
 #endif
+#endif
 
    END SUBROUTINE ncio_read_vector_logical_1d
 
@@ -505,10 +795,17 @@ CONTAINS
    logical, intent(in), optional :: known_present
 
    ! Local variables
-   integer :: iblkgrp, iblk, jblk, istt, iend, offset
+   integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    real(r8), allocatable :: sbuff(:), rbuff(:)
    logical :: any_data_exists
+#ifdef FLAT_SPMD
+   integer :: owner, vlen_me, ntot
+   real(r8) :: sdummy(1)
+   integer, allocatable :: scnt(:), sdsp(:)
+   type(blk_r8_1d), allocatable :: blks(:)
+   logical :: do_read
+#endif
 
       IF (p_is_worker) THEN
          IF ((pixelset%nset > 0) .and. (.not. allocated(rdata))) THEN
@@ -519,17 +816,98 @@ CONTAINS
       any_data_exists = .false.
       IF (present(known_present)) any_data_exists = known_present
 
+#ifdef FLAT_SPMD
+      sdummy = 0._r8
+      do_read = .true.
+      IF (present(known_present)) do_read = known_present
+
+      IF (do_read .and. pixelset%nblkgrp > 0) THEN
+         allocate (blks (pixelset%nblkgrp))
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
+
+            CALL get_filename_block (filename, iblk, jblk, fileblock)
+            IF (present(known_present)) THEN
+               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
+            ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
+               any_data_exists = .true.
+            ELSEIF (present(defval)) THEN
+               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+               allocate (blks(iblkgrp)%v (ntot))
+               blks(iblkgrp)%v(:) = defval
+            ENDIF
+         ENDDO
+      ENDIF
+
+      ! Upstream 7d2fca93: always allreduce. Skipping it when the caller
+      ! already knew the field exists left the non-IO ranks with a
+      ! stale any_data_exists.
+      CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+
+      IF (.not. any_data_exists) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            IF (.not. present(defval)) THEN
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found.'
+               CALL CoLM_stop ()
+            ELSE
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found, default value is used.'
+            ENDIF
+         ENDIF
+         IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
+         IF (present(defval) .and. pixelset%nset > 0) rdata(:) = defval
+         RETURN
+      ENDIF
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
+         scnt = 0
+         sdsp = 0
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            owner = flat_block_owner(iblkgrp, iblk, jblk)
+            vlen_me = pixelset%vecgs%vlen(iblk,jblk)
+            allocate (rbuff (max(1, vlen_me)))
+
+            IF (owner == p_iam_glb) THEN
+               IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
+                  allocate (blks(iblkgrp)%v (ntot))
+                  blks(iblkgrp)%v(:) = 0._r8
+               ENDIF
+               scnt(:) = pixelset%vecgs%vcnt(:,iblk,jblk)
+               sdsp(:) = pixelset%vecgs%vdsp(:,iblk,jblk)
+               CALL mpi_scatterv (blks(iblkgrp)%v, scnt, sdsp, MPI_REAL8, &
+                  rbuff, vlen_me, MPI_REAL8, owner, p_comm_glb, p_err)
+               deallocate (blks(iblkgrp)%v)
+            ELSE
+               CALL mpi_scatterv (sdummy, scnt, sdsp, MPI_REAL8, &
+                  rbuff, vlen_me, MPI_REAL8, owner, p_comm_glb, p_err)
+            ENDIF
+
+            IF (vlen_me > 0) THEN
+               istt = pixelset%vecgs%vstt(iblk,jblk)
+               iend = pixelset%vecgs%vend(iblk,jblk)
+               rdata(istt:iend) = rbuff(1:vlen_me)
+            ENDIF
+            deallocate (rbuff)
+         ENDDO
+         deallocate (scnt, sdsp, blks)
+      ENDIF
+#else
       IF (p_is_io) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
             iblk = pixelset%xblkgrp(iblkgrp)
             jblk = pixelset%yblkgrp(iblkgrp)
 
-#ifdef FLAT_SPMD
-            allocate (sbuff (sum(pixelset%vecgs%vcnt(:,iblk,jblk))))
-#else
             allocate (sbuff (pixelset%vecgs%vlen(iblk,jblk)))
-#endif
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (present(known_present)) THEN
@@ -545,14 +923,7 @@ CONTAINS
                sbuff(:) = defval
             ENDIF
 
-#ifdef FLAT_SPMD
-            IF (pixelset%vecgs%vlen(iblk,jblk) > 0) THEN
-               istt = pixelset%vecgs%vstt(iblk,jblk)
-               iend = pixelset%vecgs%vend(iblk,jblk)
-               offset = pixelset%vecgs%vdsp(p_iam_glb,iblk,jblk)
-               rdata(istt:iend) = sbuff(offset+1:offset+pixelset%vecgs%vlen(iblk,jblk))
-            ENDIF
-#elif defined(USEMPI)
+#ifdef USEMPI
             CALL mpi_scatterv ( &
                sbuff, pixelset%vecgs%vcnt(:,iblk,jblk), &
                pixelset%vecgs%vdsp(:,iblk,jblk), MPI_REAL8, &
@@ -588,7 +959,7 @@ CONTAINS
          ENDIF
       ENDIF
 
-#if defined(USEMPI) && !defined(FLAT_SPMD)
+#ifdef USEMPI
       IF (p_is_worker) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
@@ -618,6 +989,7 @@ CONTAINS
 
       ENDIF
 #endif
+#endif
 
    END SUBROUTINE ncio_read_vector_real8_1d
 
@@ -642,10 +1014,17 @@ CONTAINS
    logical, intent(in), optional :: known_present
 
    ! Local variables
-   integer :: iblkgrp, iblk, jblk, istt, iend, offset
+   integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    real(r8), allocatable :: sbuff(:,:), rbuff(:,:)
    logical :: any_data_exists
+#ifdef FLAT_SPMD
+   integer :: owner, vlen_me, ntot, scale
+   real(r8) :: sdummy(1,1)
+   integer, allocatable :: scnt(:), sdsp(:)
+   type(blk_r8_2d), allocatable :: blks(:)
+   logical :: do_read
+#endif
 
       IF (p_is_worker) THEN
          IF ((pixelset%nset > 0) .and. (.not. allocated(rdata))) THEN
@@ -656,17 +1035,103 @@ CONTAINS
       any_data_exists = .false.
       IF (present(known_present)) any_data_exists = known_present
 
+#ifdef FLAT_SPMD
+      sdummy = 0._r8
+      scale = ndim1
+      do_read = .true.
+      IF (present(known_present)) do_read = known_present
+
+      IF (do_read .and. pixelset%nblkgrp > 0) THEN
+         allocate (blks (pixelset%nblkgrp))
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
+
+            CALL get_filename_block (filename, iblk, jblk, fileblock)
+            IF (present(known_present)) THEN
+               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
+            ELSEIF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
+               any_data_exists = .true.
+            ELSEIF (present(defval)) THEN
+               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+               allocate (blks(iblkgrp)%v (ndim1, ntot))
+               blks(iblkgrp)%v(:,:) = defval
+            ENDIF
+         ENDDO
+      ENDIF
+
+      ! Upstream 7d2fca93: always allreduce. Skipping it when the caller
+      ! already knew the field exists left the non-IO ranks with a
+      ! stale any_data_exists.
+      CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+
+      IF (.not. any_data_exists) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            IF (.not. present(defval)) THEN
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found.'
+               CALL CoLM_stop ()
+            ELSE
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found, default value is used.'
+            ENDIF
+         ENDIF
+         IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
+         IF (present(defval) .and. pixelset%nset > 0) rdata(:,:) = defval
+         RETURN
+      ENDIF
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
+         scnt = 0
+         sdsp = 0
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            owner = flat_block_owner(iblkgrp, iblk, jblk)
+            vlen_me = pixelset%vecgs%vlen(iblk,jblk)
+            IF (vlen_me > 0) THEN
+               allocate (rbuff (ndim1, vlen_me))
+            ELSE
+               allocate (rbuff (1, 1))
+            ENDIF
+
+            IF (owner == p_iam_glb) THEN
+               IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
+                  allocate (blks(iblkgrp)%v (ndim1, ntot))
+                  blks(iblkgrp)%v(:,:) = 0._r8
+               ENDIF
+               scnt(:) = scale * pixelset%vecgs%vcnt(:,iblk,jblk)
+               sdsp(:) = scale * pixelset%vecgs%vdsp(:,iblk,jblk)
+               CALL mpi_scatterv (blks(iblkgrp)%v, scnt, sdsp, MPI_REAL8, &
+                  rbuff, scale * vlen_me, MPI_REAL8, owner, p_comm_glb, p_err)
+               deallocate (blks(iblkgrp)%v)
+            ELSE
+               CALL mpi_scatterv (sdummy, scnt, sdsp, MPI_REAL8, &
+                  rbuff, scale * vlen_me, MPI_REAL8, owner, p_comm_glb, p_err)
+            ENDIF
+
+            IF (vlen_me > 0) THEN
+               istt = pixelset%vecgs%vstt(iblk,jblk)
+               iend = pixelset%vecgs%vend(iblk,jblk)
+               rdata(:,istt:iend) = rbuff(:,1:vlen_me)
+            ENDIF
+            deallocate (rbuff)
+         ENDDO
+         deallocate (scnt, sdsp, blks)
+      ENDIF
+#else
       IF (p_is_io) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
             iblk = pixelset%xblkgrp(iblkgrp)
             jblk = pixelset%yblkgrp(iblkgrp)
 
-#ifdef FLAT_SPMD
-            allocate (sbuff (ndim1, sum(pixelset%vecgs%vcnt(:,iblk,jblk))))
-#else
             allocate (sbuff (ndim1, pixelset%vecgs%vlen(iblk,jblk)))
-#endif
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (present(known_present)) THEN
@@ -682,14 +1147,7 @@ CONTAINS
                sbuff(:,:) = defval
             ENDIF
 
-#ifdef FLAT_SPMD
-            IF (pixelset%vecgs%vlen(iblk,jblk) > 0) THEN
-               istt = pixelset%vecgs%vstt(iblk,jblk)
-               iend = pixelset%vecgs%vend(iblk,jblk)
-               offset = pixelset%vecgs%vdsp(p_iam_glb,iblk,jblk)
-               rdata(:,istt:iend) = sbuff(:,offset+1:offset+pixelset%vecgs%vlen(iblk,jblk))
-            ENDIF
-#elif defined(USEMPI)
+#ifdef USEMPI
             CALL mpi_scatterv ( &
                sbuff, ndim1 * pixelset%vecgs%vcnt(:,iblk,jblk), &
                ndim1 * pixelset%vecgs%vdsp(:,iblk,jblk), MPI_REAL8, &
@@ -725,7 +1183,7 @@ CONTAINS
          ENDIF
       ENDIF
 
-#if defined(USEMPI) && !defined(FLAT_SPMD)
+#ifdef USEMPI
       IF (p_is_worker) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
@@ -755,6 +1213,7 @@ CONTAINS
 
       ENDIF
 #endif
+#endif
 
    END SUBROUTINE ncio_read_vector_real8_2d
 
@@ -778,10 +1237,16 @@ CONTAINS
    real(r8), intent(in), optional :: defval
 
    ! Local variables
-   integer :: iblkgrp, iblk, jblk, istt, iend, offset
+   integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    real(r8), allocatable :: sbuff(:,:,:), rbuff(:,:,:)
    logical :: any_data_exists
+#ifdef FLAT_SPMD
+   integer :: owner, vlen_me, ntot, scale
+   real(r8) :: sdummy(1,1,1)
+   integer, allocatable :: scnt(:), sdsp(:)
+   type(blk_r8_3d), allocatable :: blks(:)
+#endif
 
       IF (p_is_worker) THEN
          IF ((pixelset%nset > 0) .and. (.not. allocated(rdata))) THEN
@@ -791,17 +1256,96 @@ CONTAINS
 
       any_data_exists = .false.
 
+#ifdef FLAT_SPMD
+      sdummy = 0._r8
+      scale = ndim1 * ndim2
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (blks (pixelset%nblkgrp))
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
+
+            CALL get_filename_block (filename, iblk, jblk, fileblock)
+            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
+               any_data_exists = .true.
+            ELSEIF (present(defval)) THEN
+               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+               allocate (blks(iblkgrp)%v (ndim1, ndim2, ntot))
+               blks(iblkgrp)%v(:,:,:) = defval
+            ENDIF
+         ENDDO
+      ENDIF
+
+      CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+
+      IF (.not. any_data_exists) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            IF (.not. present(defval)) THEN
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found.'
+               CALL CoLM_stop ()
+            ELSE
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found, default value is used.'
+            ENDIF
+         ENDIF
+         IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
+         IF (present(defval) .and. pixelset%nset > 0) rdata(:,:,:) = defval
+         RETURN
+      ENDIF
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
+         scnt = 0
+         sdsp = 0
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            owner = flat_block_owner(iblkgrp, iblk, jblk)
+            vlen_me = pixelset%vecgs%vlen(iblk,jblk)
+            IF (vlen_me > 0) THEN
+               allocate (rbuff (ndim1, ndim2, vlen_me))
+            ELSE
+               allocate (rbuff (1, 1, 1))
+            ENDIF
+
+            IF (owner == p_iam_glb) THEN
+               IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
+                  allocate (blks(iblkgrp)%v (ndim1, ndim2, ntot))
+                  blks(iblkgrp)%v(:,:,:) = 0._r8
+               ENDIF
+               scnt(:) = scale * pixelset%vecgs%vcnt(:,iblk,jblk)
+               sdsp(:) = scale * pixelset%vecgs%vdsp(:,iblk,jblk)
+               CALL mpi_scatterv (blks(iblkgrp)%v, scnt, sdsp, MPI_REAL8, &
+                  rbuff, scale * vlen_me, MPI_REAL8, owner, p_comm_glb, p_err)
+               deallocate (blks(iblkgrp)%v)
+            ELSE
+               CALL mpi_scatterv (sdummy, scnt, sdsp, MPI_REAL8, &
+                  rbuff, scale * vlen_me, MPI_REAL8, owner, p_comm_glb, p_err)
+            ENDIF
+
+            IF (vlen_me > 0) THEN
+               istt = pixelset%vecgs%vstt(iblk,jblk)
+               iend = pixelset%vecgs%vend(iblk,jblk)
+               rdata(:,:,istt:iend) = rbuff(:,:,1:vlen_me)
+            ENDIF
+            deallocate (rbuff)
+         ENDDO
+         deallocate (scnt, sdsp, blks)
+      ENDIF
+#else
       IF (p_is_io) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
             iblk = pixelset%xblkgrp(iblkgrp)
             jblk = pixelset%yblkgrp(iblkgrp)
 
-#ifdef FLAT_SPMD
-            allocate (sbuff (ndim1,ndim2, sum(pixelset%vecgs%vcnt(:,iblk,jblk))))
-#else
             allocate (sbuff (ndim1,ndim2, pixelset%vecgs%vlen(iblk,jblk)))
-#endif
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
@@ -811,14 +1355,7 @@ CONTAINS
                sbuff(:,:,:) = defval
             ENDIF
 
-#ifdef FLAT_SPMD
-            IF (pixelset%vecgs%vlen(iblk,jblk) > 0) THEN
-               istt = pixelset%vecgs%vstt(iblk,jblk)
-               iend = pixelset%vecgs%vend(iblk,jblk)
-               offset = pixelset%vecgs%vdsp(p_iam_glb,iblk,jblk)
-               rdata(:,:,istt:iend) = sbuff(:,:,offset+1:offset+pixelset%vecgs%vlen(iblk,jblk))
-            ENDIF
-#elif defined(USEMPI)
+#ifdef USEMPI
             CALL mpi_scatterv ( &
                sbuff, ndim1 * ndim2 * pixelset%vecgs%vcnt(:,iblk,jblk), &
                ndim1 * ndim2 * pixelset%vecgs%vdsp(:,iblk,jblk), MPI_REAL8, &
@@ -851,7 +1388,7 @@ CONTAINS
          ENDIF
       ENDIF
 
-#if defined(USEMPI) && !defined(FLAT_SPMD)
+#ifdef USEMPI
       IF (p_is_worker) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
@@ -881,6 +1418,7 @@ CONTAINS
 
       ENDIF
 #endif
+#endif
 
    END SUBROUTINE ncio_read_vector_real8_3d
 
@@ -904,10 +1442,16 @@ CONTAINS
    real(r8), intent(in), optional :: defval
 
    ! Local variables
-   integer :: iblkgrp, iblk, jblk, istt, iend, offset
+   integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    real(r8), allocatable :: sbuff(:,:,:,:), rbuff(:,:,:,:)
    logical :: any_data_exists
+#ifdef FLAT_SPMD
+   integer :: owner, vlen_me, ntot, scale
+   real(r8) :: sdummy(1,1,1,1)
+   integer, allocatable :: scnt(:), sdsp(:)
+   type(blk_r8_4d), allocatable :: blks(:)
+#endif
 
       IF (p_is_worker) THEN
          IF ((pixelset%nset > 0) .and. (.not. allocated(rdata))) THEN
@@ -917,17 +1461,96 @@ CONTAINS
 
       any_data_exists = .false.
 
+#ifdef FLAT_SPMD
+      sdummy = 0._r8
+      scale = ndim1 * ndim2 * ndim3
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (blks (pixelset%nblkgrp))
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
+
+            CALL get_filename_block (filename, iblk, jblk, fileblock)
+            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
+               any_data_exists = .true.
+            ELSEIF (present(defval)) THEN
+               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+               allocate (blks(iblkgrp)%v (ndim1, ndim2, ndim3, ntot))
+               blks(iblkgrp)%v(:,:,:,:) = defval
+            ENDIF
+         ENDDO
+      ENDIF
+
+      CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+
+      IF (.not. any_data_exists) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            IF (.not. present(defval)) THEN
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found.'
+               CALL CoLM_stop ()
+            ELSE
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found, default value is used.'
+            ENDIF
+         ENDIF
+         IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
+         IF (present(defval) .and. pixelset%nset > 0) rdata(:,:,:,:) = defval
+         RETURN
+      ENDIF
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
+         scnt = 0
+         sdsp = 0
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            owner = flat_block_owner(iblkgrp, iblk, jblk)
+            vlen_me = pixelset%vecgs%vlen(iblk,jblk)
+            IF (vlen_me > 0) THEN
+               allocate (rbuff (ndim1, ndim2, ndim3, vlen_me))
+            ELSE
+               allocate (rbuff (1, 1, 1, 1))
+            ENDIF
+
+            IF (owner == p_iam_glb) THEN
+               IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
+                  allocate (blks(iblkgrp)%v (ndim1, ndim2, ndim3, ntot))
+                  blks(iblkgrp)%v(:,:,:,:) = 0._r8
+               ENDIF
+               scnt(:) = scale * pixelset%vecgs%vcnt(:,iblk,jblk)
+               sdsp(:) = scale * pixelset%vecgs%vdsp(:,iblk,jblk)
+               CALL mpi_scatterv (blks(iblkgrp)%v, scnt, sdsp, MPI_REAL8, &
+                  rbuff, scale * vlen_me, MPI_REAL8, owner, p_comm_glb, p_err)
+               deallocate (blks(iblkgrp)%v)
+            ELSE
+               CALL mpi_scatterv (sdummy, scnt, sdsp, MPI_REAL8, &
+                  rbuff, scale * vlen_me, MPI_REAL8, owner, p_comm_glb, p_err)
+            ENDIF
+
+            IF (vlen_me > 0) THEN
+               istt = pixelset%vecgs%vstt(iblk,jblk)
+               iend = pixelset%vecgs%vend(iblk,jblk)
+               rdata(:,:,:,istt:iend) = rbuff(:,:,:,1:vlen_me)
+            ENDIF
+            deallocate (rbuff)
+         ENDDO
+         deallocate (scnt, sdsp, blks)
+      ENDIF
+#else
       IF (p_is_io) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
             iblk = pixelset%xblkgrp(iblkgrp)
             jblk = pixelset%yblkgrp(iblkgrp)
 
-#ifdef FLAT_SPMD
-            allocate (sbuff (ndim1,ndim2,ndim3, sum(pixelset%vecgs%vcnt(:,iblk,jblk))))
-#else
             allocate (sbuff (ndim1,ndim2,ndim3, pixelset%vecgs%vlen(iblk,jblk)))
-#endif
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
@@ -937,14 +1560,7 @@ CONTAINS
                sbuff(:,:,:,:) = defval
             ENDIF
 
-#ifdef FLAT_SPMD
-            IF (pixelset%vecgs%vlen(iblk,jblk) > 0) THEN
-               istt = pixelset%vecgs%vstt(iblk,jblk)
-               iend = pixelset%vecgs%vend(iblk,jblk)
-               offset = pixelset%vecgs%vdsp(p_iam_glb,iblk,jblk)
-               rdata(:,:,:,istt:iend) = sbuff(:,:,:,offset+1:offset+pixelset%vecgs%vlen(iblk,jblk))
-            ENDIF
-#elif defined(USEMPI)
+#ifdef USEMPI
             CALL mpi_scatterv ( &
                sbuff, ndim1 * ndim2 * ndim3 * pixelset%vecgs%vcnt(:,iblk,jblk), &
                ndim1 * ndim2 * ndim3 * pixelset%vecgs%vdsp(:,iblk,jblk), MPI_REAL8, &
@@ -977,7 +1593,7 @@ CONTAINS
          ENDIF
       ENDIF
 
-#if defined(USEMPI) && !defined(FLAT_SPMD)
+#ifdef USEMPI
       IF (p_is_worker) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
@@ -1007,6 +1623,7 @@ CONTAINS
 
       ENDIF
 #endif
+#endif
 
    END SUBROUTINE ncio_read_vector_real8_4d
 
@@ -1031,10 +1648,16 @@ CONTAINS
    real(r8), intent(in), optional :: defval
 
    ! Local variables
-   integer :: iblkgrp, iblk, jblk, istt, iend, offset
+   integer :: iblkgrp, iblk, jblk, istt, iend
    character(len=256) :: fileblock
    real(r8), allocatable :: sbuff(:,:,:,:,:), rbuff(:,:,:,:,:)
    logical :: any_data_exists
+#ifdef FLAT_SPMD
+   integer :: owner, vlen_me, ntot, scale
+   real(r8) :: sdummy(1,1,1,1,1)
+   integer, allocatable :: scnt(:), sdsp(:)
+   type(blk_r8_5d), allocatable :: blks(:)
+#endif
 
       IF (p_is_worker) THEN
          IF ((pixelset%nset > 0) .and. (.not. allocated(rdata))) THEN
@@ -1044,17 +1667,96 @@ CONTAINS
 
       any_data_exists = .false.
 
+#ifdef FLAT_SPMD
+      sdummy = 0._r8
+      scale = ndim1 * ndim2 * ndim3 * ndim4
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (blks (pixelset%nblkgrp))
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            IF (flat_block_owner(iblkgrp, iblk, jblk) /= p_iam_glb) CYCLE
+
+            CALL get_filename_block (filename, iblk, jblk, fileblock)
+            IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
+               CALL ncio_read_serial (fileblock, dataname, blks(iblkgrp)%v)
+               any_data_exists = .true.
+            ELSEIF (present(defval)) THEN
+               ntot = sum(pixelset%vecgs%vcnt(:,iblk,jblk))
+               allocate (blks(iblkgrp)%v (ndim1, ndim2, ndim3, ndim4, ntot))
+               blks(iblkgrp)%v(:,:,:,:,:) = defval
+            ENDIF
+         ENDDO
+      ENDIF
+
+      CALL mpi_allreduce (MPI_IN_PLACE, any_data_exists, 1, MPI_LOGICAL, MPI_LOR, p_comm_glb, p_err)
+
+      IF (.not. any_data_exists) THEN
+         IF (allocated(blks)) deallocate (blks)
+         IF (p_iam_glb == p_root) THEN
+            IF (.not. present(defval)) THEN
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found.'
+               CALL CoLM_stop ()
+            ELSE
+               write(*,*) 'Warning : restart data '//trim(dataname) &
+                  //' in '//trim(filename)//' not found, default value is used.'
+            ENDIF
+         ENDIF
+         IF (.not. present(defval)) CALL mpi_barrier (p_comm_glb, p_err)
+         IF (present(defval) .and. pixelset%nset > 0) rdata(:,:,:,:,:) = defval
+         RETURN
+      ENDIF
+
+      IF (pixelset%nblkgrp > 0) THEN
+         allocate (scnt(0:p_np_glb-1), sdsp(0:p_np_glb-1))
+         scnt = 0
+         sdsp = 0
+         DO iblkgrp = 1, pixelset%nblkgrp
+            iblk = pixelset%xblkgrp(iblkgrp)
+            jblk = pixelset%yblkgrp(iblkgrp)
+            owner = flat_block_owner(iblkgrp, iblk, jblk)
+            vlen_me = pixelset%vecgs%vlen(iblk,jblk)
+            IF (vlen_me > 0) THEN
+               allocate (rbuff (ndim1, ndim2, ndim3, ndim4, vlen_me))
+            ELSE
+               allocate (rbuff (1, 1, 1, 1, 1))
+            ENDIF
+
+            IF (owner == p_iam_glb) THEN
+               IF (.not. allocated(blks(iblkgrp)%v)) THEN
+                  ntot = max(1, sum(pixelset%vecgs%vcnt(:,iblk,jblk)))
+                  allocate (blks(iblkgrp)%v (ndim1, ndim2, ndim3, ndim4, ntot))
+                  blks(iblkgrp)%v(:,:,:,:,:) = 0._r8
+               ENDIF
+               scnt(:) = scale * pixelset%vecgs%vcnt(:,iblk,jblk)
+               sdsp(:) = scale * pixelset%vecgs%vdsp(:,iblk,jblk)
+               CALL mpi_scatterv (blks(iblkgrp)%v, scnt, sdsp, MPI_REAL8, &
+                  rbuff, scale * vlen_me, MPI_REAL8, owner, p_comm_glb, p_err)
+               deallocate (blks(iblkgrp)%v)
+            ELSE
+               CALL mpi_scatterv (sdummy, scnt, sdsp, MPI_REAL8, &
+                  rbuff, scale * vlen_me, MPI_REAL8, owner, p_comm_glb, p_err)
+            ENDIF
+
+            IF (vlen_me > 0) THEN
+               istt = pixelset%vecgs%vstt(iblk,jblk)
+               iend = pixelset%vecgs%vend(iblk,jblk)
+               rdata(:,:,:,:,istt:iend) = rbuff(:,:,:,:,1:vlen_me)
+            ENDIF
+            deallocate (rbuff)
+         ENDDO
+         deallocate (scnt, sdsp, blks)
+      ENDIF
+#else
       IF (p_is_io) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
             iblk = pixelset%xblkgrp(iblkgrp)
             jblk = pixelset%yblkgrp(iblkgrp)
 
-#ifdef FLAT_SPMD
-            allocate (sbuff (ndim1,ndim2,ndim3,ndim4, sum(pixelset%vecgs%vcnt(:,iblk,jblk))))
-#else
             allocate (sbuff (ndim1,ndim2,ndim3,ndim4, pixelset%vecgs%vlen(iblk,jblk)))
-#endif
             CALL get_filename_block (filename, iblk, jblk, fileblock)
 
             IF (ncio_var_exist(fileblock,dataname,readflag=.false.)) THEN
@@ -1064,15 +1766,7 @@ CONTAINS
                sbuff(:,:,:,:,:) = defval
             ENDIF
 
-#ifdef FLAT_SPMD
-            IF (pixelset%vecgs%vlen(iblk,jblk) > 0) THEN
-               istt = pixelset%vecgs%vstt(iblk,jblk)
-               iend = pixelset%vecgs%vend(iblk,jblk)
-               offset = pixelset%vecgs%vdsp(p_iam_glb,iblk,jblk)
-               rdata(:,:,:,:,istt:iend) = &
-                  sbuff(:,:,:,:,offset+1:offset+pixelset%vecgs%vlen(iblk,jblk))
-            ENDIF
-#elif defined(USEMPI)
+#ifdef USEMPI
             CALL mpi_scatterv ( &
                sbuff, ndim1 * ndim2 * ndim3 * ndim4 * pixelset%vecgs%vcnt(:,iblk,jblk), &
                ndim1 * ndim2 * ndim3 * ndim4 * pixelset%vecgs%vdsp(:,iblk,jblk), MPI_REAL8, &
@@ -1105,7 +1799,7 @@ CONTAINS
          ENDIF
       ENDIF
 
-#if defined(USEMPI) && !defined(FLAT_SPMD)
+#ifdef USEMPI
       IF (p_is_worker) THEN
 
          DO iblkgrp = 1, pixelset%nblkgrp
@@ -1134,6 +1828,7 @@ CONTAINS
          ENDDO
 
       ENDIF
+#endif
 #endif
 
    END SUBROUTINE ncio_read_vector_real8_5d

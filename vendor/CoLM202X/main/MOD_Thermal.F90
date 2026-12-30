@@ -881,8 +881,11 @@ IF (patchtype==0 .and. (DEF_USE_PFT .or. DEF_USE_PC)) THEN
             ldew_p(i)      = 0.
             rootr_p(:,i)   = 0.
             rootflux_p(:,i)= 0.
+            etrc_p(i)      = 0._r8
+            rstfac_p(i)    = 0._r8
             rstfacsun_p(i) = 0.
             rstfacsha_p(i) = 0.
+            fsun_p(i)      = 0.5_r8
             dheatl_p(i)    = 0.
          ENDIF
       ENDDO
@@ -1063,26 +1066,18 @@ IF ( DEF_USE_PC .and. pn.ge.ps ) THEN
       gssun_p    (ps:pe) = 0.
       gssha_p    (ps:pe) = 0.
 
-! ==== FIX 2026-08-16 BEGIN: initialize pft-loop arrays that the PC path skips ====
-! For LULC_IGBP_PC cases, the pft loop above is skipped by CYCLE, so rootflux_p,
-! rootr_p, etrc_p, rstfac_p (and their sun/sha copies) were NEVER assigned before
-! being passed into LeafTemperaturePC -> uninitialized heap memory entered the
-! plant-hydraulics solver, causing run-dependent (case-dependent) tiny differences
-! in canopy fluxes (ulrad/olrg ~1e-5 W/m2). Initialize them explicitly.
-      rootflux_p (:,ps:pe) = 0.
-      rootr_p    (:,ps:pe) = 0.
-      etrc_p       (ps:pe) = 0.
-      rstfac_p     (ps:pe) = 1.
-      rstfacsun_p  (ps:pe) = 1.
-      rstfacsha_p  (ps:pe) = 1.
-      ! fsun_p is normally set in the pft loop (skipped by CYCLE for PC cases);
-      ! without this it enters LeafTemperaturePC as uninitialized heap memory.
-      fsun_p(ps:pe) = (1. - exp(-min(extkb_p(ps:pe)*lai_p(ps:pe),40.))) &
-                    / max(min(extkb_p(ps:pe)*lai_p(ps:pe),40.), 1.e-6)
+      ! Initialize PC-only arrays that the 1D PFT loop skipped; preserve eroot outputs
+      ! (rootr_p, etrc_p, rstfac_p, rstfacsun_p, rstfacsha_p) computed above.
+      rootflux_p (:,ps:pe) = 0._r8
       DO i = ps, pe
-         IF (coszen<=0.0 .or. sabv_p(i)<1.) fsun_p(i) = 0.5
+         IF (lai_p(i) + sai_p(i) > 1.e-6_r8) THEN
+            fsun_p(i) = (1._r8 - exp(-min(extkb_p(i)*lai_p(i), 40._r8))) &
+                      / max(min(extkb_p(i)*lai_p(i), 40._r8), 1.e-6_r8)
+            IF (coszen <= 0.0_r8 .or. sabv_p(i) < 1._r8) fsun_p(i) = 0.5_r8
+         ELSE
+            fsun_p(i) = 0.5_r8
+         ENDIF
       ENDDO
-! ==== FIX 2026-08-16 END ====
 
       fcover     (ps:pe) = pftfrac(ps:pe) / sum(pftfrac(ps:pe))
       z0m_p      (ps:pe) = (1.-fsno)*zlnd + fsno*zsno

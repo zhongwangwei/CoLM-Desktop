@@ -1205,3 +1205,119 @@ fn surface_budget_bulk_emissivity_stays_bounded_under_surface_cooling() {
     assert!((veg_budget.bulk_emissivity - expected).abs() < 1.0e-12);
     assert!((emg..=1.0).contains(&veg_budget.bulk_emissivity));
 }
+
+#[test]
+fn pc_canopy_preserves_eroot_and_zeros_bare_patch_stress() {
+    let forcing = prepare_runtime_forcing(RuntimeForcingInput {
+        air_temperature_k: 292.0,
+        specific_humidity: 0.006,
+        surface_pressure_pa: 101_325.0,
+        precipitation_kg_m2_s: 0.0,
+        eastward_wind_m_s: 2.5,
+        northward_or_scalar_wind_m_s: 1.0,
+        wind_is_vector: true,
+        downward_shortwave_w_m2: 600.0,
+        downward_longwave_w_m2: 340.0,
+        calendar_day: 180.5,
+        longitude_radians: 0.0,
+        latitude_radians: 0.5,
+        grid_longitude_radians: 0.5,
+        grid_latitude_radians: 0.5,
+        boundary_layer_height_m: None,
+    })
+    .unwrap();
+    let make_pc_patch = |lai: f64, sai: f64| {
+        let class = crate::ClassConstants::new(crate::LandCoverScheme::Igbp, 1).unwrap();
+        let params = crate::PftParameters {
+            class: 1,
+            fraction: 1.0,
+            canopy_top_m: 15.0,
+            crown_aspect_ratio: 1.0,
+            canopy_bottom_m: 1.0,
+            optics: crate::LeafOptics {
+                chil: 0.01,
+                reflectance: [[0.07, 0.16], [0.35, 0.39]],
+                transmittance: [[0.05, 0.001], [0.1, 0.001]],
+            },
+            biochemistry: class.biochemistry(),
+            inverse_sqrt_leaf_dimension_m_neg_half: 10.0,
+            wue_lambda: 2.0,
+            root_fraction: vec![0.6, 0.4],
+            canopy_layer: 1,
+            evergreen: true,
+            leaf_longevity_years: 2.0,
+            crown_m: None,
+            plant_hydraulic_traits: class
+                .plant_hydraulic_traits(crate::PlantHydraulicOverrides::default()),
+        };
+        let col = crate::PftColumn {
+            leaf: LeafTemperatureState {
+                leaf_temperature_k: 291.0,
+                canopy_water: CanopyWater {
+                    total_mm: 0.0,
+                    rain_mm: 0.0,
+                    snow_mm: 0.0,
+                },
+                plant_hydraulics: None,
+                ozone: None,
+            },
+            wet_snow_fraction: 0.0,
+            vegetation_free_fraction: 1.0,
+            temporal_leaf_area_index: lai,
+            temporal_stem_area_index: sai,
+            leaf_area_index: lai,
+            stem_area_index: sai,
+            sunlit_absorption: [[0.3, 0.2], [0.1, 0.05]],
+            shaded_absorption: [[0.2, 0.1], [0.05, 0.02]],
+            thermal_gap_fraction: if lai + sai > 1.0e-6 { 0.2 } else { 1.0 },
+            shade_fraction: 0.8,
+            direct_extinction: 0.5,
+            diffuse_extinction: 0.7,
+            reference_temperature_k: 292.0,
+            reference_humidity: 0.006,
+            stomatal_resistance_s_m: 100.0,
+            momentum_roughness_m: 0.1,
+            maximum_sunlit_leaf_conductance: 0.0,
+            maximum_shaded_leaf_conductance: 0.0,
+            sunlit_leaf_area_index: 0.5 * lai,
+            shaded_leaf_area_index: 0.5 * lai,
+            assimilation_mol_m2_s: 0.0,
+            respiration_mol_m2_s: 0.0,
+        };
+        let mut patch = crate::PftPatch::new(vec![params], vec![col], 2).unwrap();
+        patch.plant_community = true;
+        patch
+    };
+
+    // 1. 有植被非 PHS PC 斑块必须保留 eroot 的蒸腾上限、根系吸水权重与胁迫因子。
+    let mut veg_state = energy_state(forcing);
+    veg_state.pft = Some(Box::new(make_pc_patch(2.5, 0.5)));
+    let veg_out = standard_lct_energy_step(input(forcing), &mut veg_state).unwrap();
+    let root_sum: f64 = veg_out.root_uptake.layer_fraction.iter().sum();
+    assert!(
+        veg_out.leaf.transpiration_kg_m2_s > 0.0,
+        "non-PHS PC transpiration must stay positive: {}",
+        veg_out.leaf.transpiration_kg_m2_s
+    );
+    assert!(
+        (root_sum - 1.0).abs() < 1.0e-9,
+        "PC root_uptake.layer_fraction must sum to 1, got {root_sum}"
+    );
+    assert!(veg_out.leaf.sunlit_soil_water_stress > 0.0);
+    assert!(veg_out.leaf.shaded_soil_water_stress > 0.0);
+
+    // 2. 全裸 PC 斑块提前返回时，胁迫因子必须置 0。
+    let mut bare_in = input(forcing);
+    bare_in.leaf_temperature.leaf_area_index = 0.0;
+    bare_in.leaf_temperature.stem_area_index = 0.0;
+    bare_in.solar.leaf_area_index = 0.0;
+    bare_in.solar.stem_area_index = 0.0;
+    bare_in.interception.leaf_area_index = 0.0;
+    bare_in.interception.stem_area_index = 0.0;
+    let mut bare_state = energy_state(forcing);
+    bare_state.radiation.thermal_gap_fraction = 1.0;
+    bare_state.pft = Some(Box::new(make_pc_patch(0.0, 0.0)));
+    let bare_out = standard_lct_energy_step(bare_in, &mut bare_state).unwrap();
+    assert_eq!(bare_out.leaf.sunlit_soil_water_stress, 0.0);
+    assert_eq!(bare_out.leaf.shaded_soil_water_stress, 0.0);
+}

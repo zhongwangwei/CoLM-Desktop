@@ -391,6 +391,9 @@ CONTAINS
         fht,           &! integral of profile function for heat at the top layer
         fqt,           &! integral of profile function for moisture at the top layer
         phih,          &! phi(h), similarity function for sensible heat
+        w2m_h,         &! bounded 2 m temperature interpolation weight [-]
+        w2m_q,         &! bounded 2 m humidity interpolation weight [-]
+        zeta_max,      &! roughness-sublayer stability cap [-]
 
         clai     (ps:pe), &! canopy heat capacity [Jm-2K-1]
         fdry     (ps:pe), &! fraction of foliage that is green and dry [-]
@@ -412,6 +415,7 @@ CONTAINS
         dele2    (ps:pe), &! change in heat fluxes from leaf in previous iteration [W/m2]
 
         tlbef    (ps:pe), &! leaf temperature from previous iteration [K]
+        tl_old   (ps:pe), &! leaf temperature at start of timestep [K]
         fsha     (ps:pe), &! shaded fraction of canopy
         laisun   (ps:pe), &! sunlit leaf area index, one-sided
         laisha   (ps:pe), &! shaded leaf area index, one-sided
@@ -654,14 +658,12 @@ CONTAINS
 ! initial saturated vapor pressure and humidity and their derivation
 !-----------------------------------------------------------------------
 
+      dheatl(:) = 0._r8
+
       DO i = ps, pe
 
-         clai(i) = 0.0
-
-         ! 0.2mm*LSAI, account for leaf (plus dew) heat capacity
-         IF ( DEF_VEG_SNOW ) THEN
-            clai(i) = 0.2*lsai(i)*cpliq + ldew_rain(i)*cpliq + ldew_snow(i)*cpice
-         ENDIF
+         ! 0.2 mm * LSAI water-equivalent leaf (+ intercepted rain/snow) heat capacity [J m-2 K-1]
+         clai(i) = 0.2_r8*lsai(i)*cpliq + ldew_rain(i)*cpliq + ldew_snow(i)*cpice
 
          IF (fcover(i)>0 .and. lsai(i)>1.e-6) THEN
             ! The wetted fraction uses the rain storage capacity of the active
@@ -985,10 +987,10 @@ CONTAINS
                write(6,*) 'Warning: the obs height of q less than htop+1, set it to htop+1.'
          ENDIF
 
-      ELSE ! relative height
-         hu_ = htop_lay(toplay) + hu
-         ht_ = htop_lay(toplay) + ht
-         hq_ = htop_lay(toplay) + hq
+      ELSE ! relative height (above patch displacement height, guarded above canopy top)
+         hu_ = max(displa_lays(toplay) + hu, htop_lay(toplay) + 1._r8)
+         ht_ = max(displa_lays(toplay) + ht, htop_lay(toplay) + 1._r8)
+         hq_ = max(displa_lays(toplay) + hq, htop_lay(toplay) + 1._r8)
       ENDIF
 
       zldis = hu_ - displa_lays(3)
@@ -999,6 +1001,11 @@ CONTAINS
       ENDIF
 
       CALL moninobukini(ur,th,thm,thv,dth,dqh,dthv,zldis,z0mv,um,obu)
+      ! Roughness-sublayer stability cap: continuous from 5.0 (bare/short grass, z0mv->z0mg)
+      ! to 1.0 (rough woody/forest canopy, z0mv >= 0.3 m where wake turbulence prevents laminar collapse)
+      zeta_max = 1.0_r8 + 4.0_r8 * exp(-(max(z0mv - z0mg, 0._r8) / 0.15_r8)**2)
+      IF (obu > 0._r8) obu = max(obu, zldis / zeta_max)
+      tl_old(:) = tl(:)
 
 ! ======================================================================
 !     BEGIN stability iteration
@@ -1615,7 +1622,8 @@ ENDIF
 
                dtl(it,i) = (sabv(i) + irab(i) - fsenl(i) - hvap*fevpl(i) &
                          + cpliq*qintr_rain(i)*(t_precip-tl(i)) &
-                         + cpice*qintr_snow(i)*(t_precip-tl(i))) &
+                         + cpice*qintr_snow(i)*(t_precip-tl(i)) &
+                         - clai(i)/deltim * (tl(i) - tl_old(i))) &
                          / (clai(i)/deltim - dirab_dtl(i) + fsenl_dtl(i) + hvap*fevpl_dtl(i) &
                          + cpliq*qintr_rain(i) + cpice*qintr_snow(i))
 
@@ -1745,7 +1753,7 @@ ENDIF
          thvstar = tstar*(1.+0.61*qm)+0.61*th*qstar
          zeta = zldis*vonkar*grav*thvstar / (ustar**2*thv)
          IF(zeta .ge. 0.)THEN                             !stable
-            zeta = min(5._r8,max(zeta,1.e-6_r8))
+            zeta = min(zeta_max,max(zeta,1.e-6_r8))
          ELSE                                             !unstable
             zeta = max(-100.,min(zeta,-1.e-6))
          ENDIF
@@ -1901,7 +1909,7 @@ ENDIF
             hprl (i) = cpliq*qintr_rain(i)*(t_precip-tl(i)) + cpice*qintr_snow(i)*(t_precip-tl(i))
 
             ! vegetation heat change
-            dheatl(i) = clai(i)/deltim*dtl(it-1,i)
+            dheatl(i) = clai(i)/deltim*(tl(i) - tl_old(i))
 
 !-----------------------------------------------------------------------
 ! Update dew accumulation (kg/m2)
@@ -2081,8 +2089,10 @@ ENDIF
 ! 2 m height air temperature
 !-----------------------------------------------------------------------
 
-      tref = thm + vonkar/(fh-fht)*dth * (fh2m/vonkar - fh/vonkar)
-      qref =  qm + vonkar/(fq-fqt)*dqh * (fq2m/vonkar - fq/vonkar)
+      w2m_h = min(max((fh - fh2m) / max(fh - fht, 1.e-6_r8), 0._r8), 1._r8)
+      w2m_q = min(max((fq - fq2m) / max(fq - fqt, 1.e-6_r8), 0._r8), 1._r8)
+      tref  = thm - w2m_h * dth
+      qref  =  qm - w2m_q * dqh
       IF (present(raw_mt_out)) raw_mt_out = max(raw, 0._r8)
 
    END SUBROUTINE LeafTemperaturePC

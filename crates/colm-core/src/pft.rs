@@ -1118,12 +1118,11 @@ pub(crate) fn pft_canopy_energy(
 /// `THERMAL` 的 PC 段（`MOD_Thermal.F90:1052-1150`）：自然 PFT 在第一个 PFT 循环里被 `CYCLE`
 /// 掉，改由 `LeafTemperaturePC` 一次解完；随后 patch 级的湍流量抄进每个 PFT 的 `_p`。
 ///
-/// 第一个 PFT 循环（`eroot`、`fsun_p`、`laisun_p`）对 PC 照常执行；它算出的 `rootr_p`/`etrc_p`/
-/// `rstfac_p` 随后被 PC 段的初始化（`vendor/` 本地修补 FIX 2026-08-16）覆盖成 0/0/1，
-/// 所以关掉 PHS 时 `etr >= etrc = 0` 恒成立、蒸腾被截成 0 —— 照样复现。
+/// 第一个 PFT 循环（`eroot`、`fsun_p`、`laisun_p`）对 PC 照常执行；这里保留 `eroot`
+/// 算出的 `rootr_p`/`etrc_p`/`rstfac_p`，仅对无冠层 PFT 清零。
 ///
-/// `natural` 是三维段的 PFT 个数（`pe = pn`）；作物 PFT 不在这里，PHS 的 `vegwp_p` 重置与
-/// FIX 2026-08-16 的初始化也只作用于这一段。
+/// `natural` 是三维段的 PFT 个数（`pe = pn`）；作物 PFT 不在这里，PHS 的 `vegwp_p` 重置
+/// 也只作用于这一段。
 fn pc_records(
     context: &PftCanopyContext<'_>,
     patch: &mut PftPatch,
@@ -1137,33 +1136,49 @@ fn pc_records(
     let columns = &mut patch.columns[..natural];
     // `:1088`：`fcover = pftfrac(ps:pn)/sum(pftfrac(ps:pn))`，求和是普通加法。
     let total = parameters.iter().fold(0.0, |sum, pft| pft.fraction + sum);
-    let drive: Vec<crate::leaf_temperature_pc::PcPftDrive> = parameters
-        .iter()
-        .zip(columns.iter())
-        .enumerate()
-        .map(|(index, (parameters, column))| {
-            let shortwave = context.shortwave[index];
-            let interception = context.interception[index];
-            let absorbed = shortwave.sunlit_absorbed_w_m2 + shortwave.shaded_absorbed_w_m2;
+    let mut root_fractions = Vec::with_capacity(natural);
+    let mut drive = Vec::with_capacity(natural);
+    for (index, (parameters, column)) in parameters.iter().zip(columns.iter()).enumerate() {
+        let shortwave = context.shortwave[index];
+        let interception = context.interception[index];
+        let absorbed = shortwave.sunlit_absorbed_w_m2 + shortwave.shaded_absorbed_w_m2;
+        let vegetated = has_canopy(column.leaf_area_index, column.stem_area_index);
+        let (sunlit_fraction, root_fraction, max_transpiration, soil_water_stress) = if vegetated {
+            let root = crate::standard_lct_step::root_uptake_input(
+                input,
+                &parameters.root_fraction,
+                Some(index),
+            )?;
             // `:1081-1086`
             let depth = (column.direct_extinction * column.leaf_area_index).min(40.0);
-            let sunlit_fraction = if forcing.cosine_zenith <= 0.0 || absorbed < 1.0 {
+            let fsun = if forcing.cosine_zenith <= 0.0 || absorbed < 1.0 {
                 0.5
             } else {
                 (1.0 - (-depth).exp()) / depth.max(1.0e-6)
             };
-            crate::leaf_temperature_pc::PcPftDrive {
-                canopy_layer: parameters.canopy_layer,
-                fcover: parameters.fraction / total,
-                par_sunlit_w_m2: shortwave.par_sunlit_w_m2,
-                par_shaded_w_m2: shortwave.par_shaded_w_m2,
-                sunlit_fraction,
-                absorbed_solar_w_m2: absorbed,
-                retained_rain_kg_m2_s: interception.retained_rain_kg_m2_s,
-                retained_snow_kg_m2_s: interception.retained_snow_kg_m2_s,
-            }
-        })
-        .collect();
+            (
+                fsun,
+                root.layer_fraction,
+                root.maximum_transpiration_mm_s,
+                root.soil_water_stress,
+            )
+        } else {
+            (0.5, vec![0.0; layers], 0.0, 0.0)
+        };
+        root_fractions.push(root_fraction);
+        drive.push(crate::leaf_temperature_pc::PcPftDrive {
+            canopy_layer: parameters.canopy_layer,
+            fcover: parameters.fraction / total,
+            par_sunlit_w_m2: shortwave.par_sunlit_w_m2,
+            par_shaded_w_m2: shortwave.par_shaded_w_m2,
+            sunlit_fraction,
+            absorbed_solar_w_m2: absorbed,
+            retained_rain_kg_m2_s: interception.retained_rain_kg_m2_s,
+            retained_snow_kg_m2_s: interception.retained_snow_kg_m2_s,
+            maximum_transpiration_kg_m2_s: max_transpiration,
+            soil_water_stress,
+        });
+    }
     // 第一个 PFT 循环对无冠层 PFT 的清零（`:876-887`）。
     for column in columns.iter_mut() {
         if !has_canopy(column.leaf_area_index, column.stem_area_index) {
@@ -1232,7 +1247,12 @@ fn pc_records(
             .collect());
     };
     let mut records = Vec::with_capacity(fluxes.len());
-    for ((column, flux), pft) in columns.iter_mut().zip(fluxes).zip(&drive) {
+    for (((column, flux), pft), rootr) in columns
+        .iter_mut()
+        .zip(fluxes)
+        .zip(&drive)
+        .zip(root_fractions)
+    {
         // 第一个 PFT 循环（`:853-889`）：有冠层时 `laisun_p = lai_p*fsun_p`，否则清零。
         let (laisun, laisha) = if has_canopy(column.leaf_area_index, column.stem_area_index) {
             (
@@ -1296,7 +1316,7 @@ fn pc_records(
             canopy_melt_mass_mm: flux.canopy_melt_mass_mm,
             canopy_freeze_mass_mm: flux.canopy_freeze_mass_mm,
             raw: shared.raw,
-            rootr: vec![0.0; layers],
+            rootr,
             rootflux: if flux.rootflux.is_empty() {
                 vec![0.0; layers]
             } else {
@@ -1343,8 +1363,8 @@ fn pc_unvegetated_record(
         ustar: 0.0,
         qstar: 0.0,
         tstar: 0.0,
-        rstfacsun: 1.0,
-        rstfacsha: 1.0,
+        rstfacsun: 0.0,
+        rstfacsha: 0.0,
         raw: 0.0,
         ..ground
     }

@@ -8,38 +8,43 @@ fn standard_leaf_solver_closes_the_canopy_energy_balance() {
     assert!(output.iterations >= MIN_ITERATIONS && output.iterations <= MAX_ITERATIONS);
     // `MOD_LeafTemperature.F90`, compiled with the desktop production
     // `-fdefault-real-8` flags and its default LCT switches.
-    close(state.leaf_temperature_k, 289.355_845_607_631, 2.0e-7);
+    close(state.leaf_temperature_k, 289.353_138_043_694_06, 2.0e-7);
     close(
         output.canopy_stomatal_resistance_s_m,
-        159.54166092850792,
+        158.966_555_109_039_55,
         3.0e-5,
     );
     close(
         output.sunlit_stomatal_conductance_mol_m2_s + output.shaded_stomatal_conductance_mol_m2_s,
-        2.639_689_702_853_317e-1,
+        2.649_265_697_861_833_4e-1,
         1.0e-12,
     );
     assert!(output.sunlit_stomatal_conductance_mol_m2_s > 0.0);
     assert!(output.shaded_stomatal_conductance_mol_m2_s > 0.0);
     close(
         output.assimilation_mol_m2_s,
-        1.298_000_660_729_777_2e-5,
+        1.297_591_238_938_481_9e-5,
         1.0e-12,
     );
     close(
         output.transpiration_kg_m2_s,
-        5.132_250_299_676_035e-6,
+        5.027_655_099_974_832e-6,
         2.0e-10,
     );
     close(
         output.leaf_sensible_heat_w_m2,
-        -42.135_053_861_712_905,
+        -40.946_036_587_204_73,
         2.0e-5,
     );
     close(
         output.leaf_evaporation_kg_m2_s,
-        6.068_780_585_523_159_5e-5,
+        6.058_321_065_553_038_6e-5,
         2.0e-11,
+    );
+    close(
+        output.canopy_heat_storage_w_m2,
+        -0.903_019_291_003_093_1,
+        1.0e-6,
     );
     assert!(output.energy_balance_error_w_m2.abs() < 0.2, "{output:?}");
     assert!(output.canopy_stomatal_resistance_s_m.is_finite());
@@ -372,4 +377,101 @@ fn soil_respiration_keeps_the_fortran_product_of_literals() {
     assert_eq!((0.22_f64 * 1.0e-6).to_bits(), 0x3E8D_8724_7702_C0CF);
     assert_eq!(0.22e-6_f64.to_bits(), 0x3E8D_8724_7702_C0D0);
     assert_ne!(0.22_f64 * 1.0e-6, 0.22e-6_f64);
+}
+
+#[test]
+fn canopy_heat_capacity_is_active_without_vegetation_snow() {
+    let mut input = sample_input();
+    input.options.vegetation_snow = false;
+    let mut state = sample_state();
+    state.canopy_water = CanopyWater {
+        total_mm: 0.0,
+        rain_mm: 0.0,
+        snow_mm: 0.0,
+    };
+    let tl_old = state.leaf_temperature_k;
+    let output = leaf_temperature(input, &mut state).unwrap();
+    let expected_clai =
+        0.2 * (input.leaf_area_index + input.stem_area_index) * WATER_HEAT_CAPACITY_J_KG_K;
+    let expected_dheatl =
+        expected_clai / input.time_step_seconds * (state.leaf_temperature_k - tl_old);
+    assert!(output.canopy_heat_storage_w_m2.abs() > 0.1);
+    close(output.canopy_heat_storage_w_m2, expected_dheatl, 1.0e-12);
+}
+
+#[test]
+fn relative_height_uses_displacement_height_with_canopy_top_guard() {
+    let base = sample_input();
+    let roughness = canopy_roughness(
+        base.leaf_area_index + base.stem_area_index,
+        base.canopy_top_height_m,
+        1.0,
+    )
+    .unwrap();
+    for rel_h in [2.0_f64, 15.0] {
+        let mut rel_input = base;
+        rel_input.options.observation_height_mode = ObservationHeightMode::RelativeToCanopy;
+        rel_input.wind_height_m = rel_h;
+        rel_input.temperature_height_m = rel_h;
+        rel_input.humidity_height_m = rel_h;
+
+        let expected_h =
+            (roughness.displacement_height_m + rel_h).max(base.canopy_top_height_m + 1.0);
+        let mut abs_input = base;
+        abs_input.options.observation_height_mode = ObservationHeightMode::Absolute;
+        abs_input.wind_height_m = expected_h;
+        abs_input.temperature_height_m = expected_h;
+        abs_input.humidity_height_m = expected_h;
+
+        let mut rel_state = sample_state();
+        let mut abs_state = sample_state();
+        let rel_out = leaf_temperature(rel_input, &mut rel_state).unwrap();
+        let abs_out = leaf_temperature(abs_input, &mut abs_state).unwrap();
+        assert_eq!(rel_state.leaf_temperature_k, abs_state.leaf_temperature_k);
+        assert_eq!(rel_out.air_temperature_2m_k, abs_out.air_temperature_2m_k);
+        assert_eq!(rel_out.zol, abs_out.zol);
+    }
+}
+
+#[test]
+fn roughness_sublayer_caps_zeta_and_bounds_2m_diagnostics() {
+    let mut input = sample_input();
+    input.canopy_top_height_m = 20.0;
+    input.wind_height_m = 30.0;
+    input.temperature_height_m = 30.0;
+    input.humidity_height_m = 30.0;
+    input.eastward_wind_m_s = 0.5;
+    input.northward_wind_m_s = 0.2;
+    input.reference_air_temperature_k = 285.0;
+    input.potential_temperature_k = 285.0;
+    input.virtual_potential_temperature_k = 286.0;
+    input.ground_temperature_k = 265.0;
+    input.soil_surface_temperature_k = 265.0;
+    input.ground_specific_humidity = 0.002;
+    input.soil_specific_humidity = 0.002;
+    input.reference_specific_humidity = 0.006;
+    input.canopy_absorbed_solar_w_m2 = 0.0;
+    input.sunlit_absorbed_par_w_m2 = 0.0;
+    input.shaded_absorbed_par_w_m2 = 0.0;
+    input.atmospheric_longwave_w_m2 = 200.0;
+    let mut state = sample_state();
+    state.leaf_temperature_k = 268.0;
+    let output = leaf_temperature(input, &mut state).unwrap();
+    let z0mv = output.momentum_roughness_m;
+    let zeta_max = 1.0 + 4.0 * (-(((z0mv - input.soil_roughness_m).max(0.0) / 0.15).powi(2))).exp();
+    assert!(
+        zeta_max < 1.5,
+        "tall forest canopy should cap zeta_max near 1.0, got {zeta_max}"
+    );
+    assert!(
+        output.zol > 0.0 && output.zol <= zeta_max + 1.0e-12,
+        "zol={} > zeta_max={zeta_max}",
+        output.zol
+    );
+    assert!(output.air_temperature_2m_k <= input.reference_air_temperature_k);
+    assert!(
+        output.air_temperature_2m_k >= input.ground_temperature_k.min(state.leaf_temperature_k)
+    );
+    assert!(output.air_specific_humidity_2m <= input.reference_specific_humidity);
+    assert!(output.air_specific_humidity_2m >= input.ground_specific_humidity);
 }
