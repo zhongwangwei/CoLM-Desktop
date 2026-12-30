@@ -380,6 +380,7 @@ fn newsnow_first_layer_partitions_accumulated_scv() {
         &mut trc,
         &NewSnowInput {
             patchtype: 0,
+            variably_saturated_flow: true,
             snl: -1,
             snl_old: 0,
             pg_snow: 0.001,
@@ -413,6 +414,7 @@ fn newsnow_existing_layer_adds_ground_snow_and_residual() {
         &mut trc,
         &NewSnowInput {
             patchtype: 0,
+            variably_saturated_flow: true,
             snl: -2,
             snl_old: -2,
             pg_snow: 0.001,
@@ -449,6 +451,7 @@ fn newsnow_new_layer_on_existing_pack_uses_step_ratio() {
         &mut trc,
         &NewSnowInput {
             patchtype: 0,
+            variably_saturated_flow: true,
             snl: -2,
             snl_old: -1,
             pg_snow: 0.001,
@@ -482,6 +485,7 @@ fn newsnow_without_layers_accumulates_and_warm_wetland_drains() {
     trc.step[1].pg_snow_ground = 0.5;
     let mut input = NewSnowInput {
         patchtype: 0,
+        variably_saturated_flow: true,
         snl: 0,
         snl_old: 0,
         pg_snow: 0.001,
@@ -498,6 +502,18 @@ fn newsnow_without_layers_accumulates_and_warm_wetland_drains() {
     input.patchtype = 2;
     input.scv = 0.0;
     trc.pools[0].wetwat = 2.0;
+    let mut non_vsf = trc.clone();
+    material_newsnow(
+        &set,
+        &mut non_vsf,
+        &NewSnowInput {
+            variably_saturated_flow: false,
+            ..input
+        },
+    );
+    assert_eq!(non_vsf.pools[0].scv, 0.0);
+    assert_eq!(non_vsf.pools[0].wetwat, 2.0);
+    assert_eq!(non_vsf.step[0].numerical_residual_step, -2.0);
     material_newsnow(&set, &mut trc, &input);
     assert_eq!(trc.pools[0].scv, 0.0);
     assert_eq!(trc.pools[0].wetwat, 2.0 + (1.5 + 0.5));
@@ -515,6 +531,7 @@ fn newsnow_equilibrates_the_top_liquid() {
         &mut trc,
         &NewSnowInput {
             patchtype: 0,
+            variably_saturated_flow: true,
             snl: -1,
             snl_old: 0,
             pg_snow: 0.0,

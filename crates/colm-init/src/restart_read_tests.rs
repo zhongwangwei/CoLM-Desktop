@@ -259,6 +259,8 @@ fn a_continuation_write_refuses_a_bad_override() {
     let source = RestartFile::open(&source_path).unwrap();
     let written = root.join("continuation.nc");
 
+    let previous = std::fs::read(&source_path).unwrap();
+    std::fs::copy(&source_path, &written).unwrap();
     // 形状不对。
     let error = source
         .write_with(&written, &[RestartOverride::new("t_soisno", vec![1.0])])
@@ -287,7 +289,7 @@ fn a_continuation_write_refuses_a_bad_override() {
         "{error:#}"
     );
     // 失败的写出不该留下一个能被读的残缺文件。
-    assert!(RestartFile::open(&written).is_err());
+    assert_eq!(std::fs::read(&written).unwrap(), previous);
     crate::remove_test_tree(root);
 }
 

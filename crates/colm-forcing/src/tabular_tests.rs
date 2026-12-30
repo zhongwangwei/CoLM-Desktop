@@ -989,9 +989,9 @@ fn humidity_observations_survive_external_pressure_staging() {
     let src = root.join("sites.csv");
     write(
         &src,
-        "site,time,lat,lon,landtype,Tair,RH,Precip,Wind,SWdown,LWdown\n\
-        A,202001010000Z,42,115,10,280,82,0,2,0,300\n\
-        A,202001010100Z,42,115,10,281,NA,0,2,20,301\n",
+        "site,time,lat,lon,landtype,Tair,RH,RH_gapfill_qc,Precip,Wind,SWdown,LWdown\n\
+        A,202001010000Z,42,115,10,280,82,0,0,2,0,300\n\
+        A,202001010100Z,42,115,10,281,88,5,0,2,20,301\n",
     );
     let mut p = plan();
     p.slots.retain(|s| s.index != 3);
@@ -1005,6 +1005,13 @@ fn humidity_observations_survive_external_pressure_staging() {
         .unwrap();
     assert_eq!(rh[0], 82.);
     assert!(rh[1].is_nan());
+    assert_eq!(
+        file.variable("RH_gapfill_qc")
+            .unwrap()
+            .get_values::<i16, _>(..)
+            .unwrap(),
+        [0, 5]
+    );
     let q = file.variable("Qair").unwrap();
     assert_eq!(q.get_values::<f64, _>(..).unwrap(), [-9999., -9999.]);
     assert_eq!(

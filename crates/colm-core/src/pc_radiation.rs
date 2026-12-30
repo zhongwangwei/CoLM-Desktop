@@ -371,7 +371,7 @@ fn three_d_canopy(
     ground: [[f64; RTYPES]; BANDS],
 ) -> ThreeDCore {
     let count = canopy_layer.len();
-    let zenith = coszen.acos();
+    let zenith = coszen.clamp(-1.0, 1.0).acos();
     // Keep separate libm calls, matching gfortran rather than LLVM's combined sincos.
     let (sine, cosine) = (
         crate::atmosphere::fortran_sin(zenith),

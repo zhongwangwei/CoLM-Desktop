@@ -346,6 +346,10 @@ pub fn simple_vic_subsurface_runoff(input: SimpleVicSubsurfaceInput<'_>) -> Resu
         let ice_volume = (input.ice_water_kg_m2[layer] / (input.layer_thickness_m[layer] * 917.0))
             .clamp(0.0, input.porosity[layer]);
         let effective_porosity = input.porosity[layer] - ice_volume;
+        // Frozen pore space cannot supply mobile water below the residual content.
+        if effective_porosity <= input.residual_water[layer] {
+            continue;
+        }
         wilting_water += input.layer_thickness_m[layer]
             * 1000.0
             * soil_vliq_from_psi(
@@ -371,6 +375,9 @@ pub fn simple_vic_subsurface_runoff(input: SimpleVicSubsurfaceInput<'_>) -> Resu
         let conductivity = 10_f64.lpow(-input.soil_ice_impedance * ice_fraction)
             * input.saturated_hydraulic_conductivity_mm_s[layer];
         maximum_flow = maximum_flow.max(conductivity);
+    }
+    if maximum_water <= wilting_water {
+        return Ok(0.0);
     }
     let relative_storage =
         ((liquid_water - wilting_water) / (maximum_water - wilting_water)).clamp(0.0, 1.0);

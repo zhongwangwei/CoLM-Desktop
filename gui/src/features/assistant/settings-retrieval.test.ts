@@ -92,3 +92,51 @@ test('index actions wait until enabled retrieval changes are saved', () => {
   const off = { ...saved, retrieval: { ...saved.retrieval, enabled: false } };
   assert.equal(isDisabled(off, off), true);
 });
+
+test('switching to a managed node clears the pending external key without probing that endpoint', () => {
+  const effect = find(
+    (node) =>
+      ts.isCallExpression(node) &&
+      node.expression.getText(source) === 'useEffect' &&
+      node.arguments[1]?.getText(source).includes('draft.retrieval.mode') === true,
+  ) as ts.CallExpression;
+  let pending = 'external-key';
+  let known: boolean | null = true;
+  evaluate<() => void>(effect.arguments[0].getText(source), {
+    draft: defaultSettings,
+    hasBackend: () => true,
+    setRetrievalKey: (value: string) => (pending = value),
+    setRetrievalHasKey: (value: boolean | null) => (known = value),
+    invoke: () => assert.fail('managed retrieval must not probe a saved external key'),
+  })();
+  assert.equal(pending, '');
+  assert.equal(known, null);
+});
+
+test('managed index actions reconnect a missing or changed node and leave external nodes alone', async () => {
+  const method = (name: string) =>
+    find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(source);
+  const endpoint = 'http://127.0.0.1:9310';
+  for (const [mode, state, address, expected] of [
+    ['managed', 'not_connected', '', ['connect', 'status']],
+    ['managed', 'ready', 'http://127.0.0.1:9250', ['connect', 'status']],
+    ['managed', 'ready', endpoint, []],
+    ['external', 'not_connected', '', []],
+  ] as const) {
+    const calls: string[] = [];
+    const context = {
+      settings: { retrieval: { enabled: true, mode } },
+      docsIndex: { state, endpoint: address },
+      xerjNode: { running: true, endpoint },
+      onReconnect: async () => calls.push('connect'),
+      xerjNodeAction: async (action: string) => calls.push(action),
+    };
+    await evaluate<() => Promise<void>>(method('ensureIndexConnection'), context)();
+    assert.deepEqual(calls, expected);
+    if (mode === 'managed') {
+      calls.length = 0;
+      await evaluate<() => Promise<void>>(method('startXerjNode'), context)();
+      assert.deepEqual(calls, ['start', 'status', 'connect']);
+    }
+  }
+});

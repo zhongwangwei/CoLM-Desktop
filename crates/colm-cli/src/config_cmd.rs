@@ -6,7 +6,8 @@ use std::process::Command;
 use anyhow::{bail, ensure, Context, Result};
 use colm_config::render::{prepare_point_inputs, render_project_with_workspace, PointInputs};
 use colm_config::{
-    export_case, init_template, load_config, validate_config, CaseKind, LoadedConfig, RenderResult,
+    export_case, init_template, load_config, validate_config, CaseKind, EngineKind, LoadedConfig,
+    RenderResult,
 };
 
 use colm_remote::ssh::quote as shell_single_quote;
@@ -16,9 +17,21 @@ use crate::Opts;
 pub fn cmd_config(subcmd: &str, opts: &Opts, pos_offset: usize) -> Result<()> {
     match subcmd {
         "point-inputs" => {
-            let inputs =
-                inspect_point_inputs(opts.get("--site").as_deref(), opts.get("--met").as_deref())
-                    .map_err(anyhow::Error::msg)?;
+            let engine = match crate::requested_engine(opts.get("--engine").as_deref())? {
+                crate::ModelEngine::Rust => EngineKind::Rust,
+                crate::ModelEngine::Fortran => EngineKind::Fortran,
+            };
+            let mapping = opts
+                .get("--vnames-json")
+                .map(|json| serde_json::from_str(&json))
+                .transpose()?;
+            let inputs = inspect_point_inputs(
+                opts.get("--site").as_deref(),
+                opts.get("--met").as_deref(),
+                engine,
+                mapping.as_ref(),
+            )
+            .map_err(anyhow::Error::msg)?;
             println!("{}", serde_json::to_string(&inputs)?);
             Ok(())
         }
@@ -34,7 +47,12 @@ pub fn cmd_config(subcmd: &str, opts: &Opts, pos_offset: usize) -> Result<()> {
 }
 
 // Shared by config validate/render/run and the desktop's NetCDF-free window process.
-fn inspect_point_inputs(site: Option<&str>, met: Option<&str>) -> Result<PointInputs, String> {
+fn inspect_point_inputs(
+    site: Option<&str>,
+    met: Option<&str>,
+    engine: EngineKind,
+    mapping: Option<&[String; 8]>,
+) -> Result<PointInputs, String> {
     let coordinates = site
         .map(|file| colm_srfdata::site::location(Path::new(file)).map(|p| (p.lon, p.lat)))
         .transpose()
@@ -42,10 +60,22 @@ fn inspect_point_inputs(site: Option<&str>, met: Option<&str>) -> Result<PointIn
     let variables = met
         .map(|file| {
             let dataset = netcdf::open(file).with_context(|| format!("cannot open {file}"))?;
-            let names = dataset.variables().map(|v| v.name()).collect::<Vec<_>>();
-            let (slots, missing) = colm_forcing::resolve(&names);
-            ensure!(missing.is_empty(), "{file}: {}", missing.join("; "));
-            Ok::<_, anyhow::Error>(slots.names().map(str::to_owned))
+            let variables = if let Some(names) = mapping {
+                names.clone()
+            } else {
+                let names = dataset.variables().map(|v| v.name()).collect::<Vec<_>>();
+                let (slots, missing) = colm_forcing::resolve(&names);
+                ensure!(missing.is_empty(), "{file}: {}", missing.join("; "));
+                slots.names().map(str::to_owned)
+            };
+            if engine == EngineKind::Fortran {
+                colm_forcing::point::validate_fortran_mapping(
+                    &dataset,
+                    variables.each_ref().map(String::as_str),
+                )
+                .with_context(|| format!("cannot use {file} directly"))?;
+            }
+            Ok::<_, anyhow::Error>(variables)
         })
         .transpose()
         .map_err(|err| format!("{err:#}"))?;
@@ -320,22 +350,49 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
     let rendered = render_for_cli(&mut loaded, opts)?;
     let cfg = &loaded.config;
 
+    let experiment_for =
+        |case: &colm_config::RenderedCase| -> Result<Option<colm_config::ColmConfig>> {
+            cfg.experiments
+                .iter()
+                .find(|exp| !case.is_spinup_prefix && exp.id == case.role)
+                .map(|exp| {
+                    loaded
+                        .materialize_overrides(&exp.overrides)
+                        .map(|(_, cfg)| cfg)
+                })
+                .transpose()
+        };
     if dry_run {
         println!("dry-run: rendered {}", rendered.root.display());
-        for c in &rendered.cases {
-            println!("  would run case [{}]: {}", c.role, c.dir.display());
+        for case in &rendered.cases {
+            let experiment = experiment_for(case)?;
+            let effective = experiment.as_ref().unwrap_or(cfg);
+            println!(
+                "  would run case [{}]: {} (engine={}, name={})",
+                case.role,
+                case.dir.display(),
+                effective.execution.engine.as_str(),
+                colm_config::validate::effective_case_name(effective)?
+            );
+            if case.is_spinup_prefix {
+                continue;
+            }
+            if let Some(eval) = &effective.evaluation {
+                println!("  would evaluate against: {}", eval.obs);
+            }
+            if let Some(sub) = effective
+                .postprocess
+                .as_ref()
+                .and_then(|p| p.subset.as_ref())
+            {
+                println!(
+                    "  would subset history (vars={:?}, compress={:?})",
+                    sub.vars, sub.compress
+                );
+            }
         }
         if let Some(submit) = &rendered.submit_script {
             println!("  would submit via: bash {}", submit.display());
-        }
-        if let Some(eval) = &cfg.evaluation {
-            println!("  would evaluate against: {}", eval.obs);
-        }
-        if let Some(sub) = cfg.postprocess.as_ref().and_then(|p| p.subset.as_ref()) {
-            println!(
-                "  would subset history (vars={:?}, compress={:?})",
-                sub.vars, sub.compress
-            );
         }
         if let Some(study_path) = &rendered.study_file {
             println!("  would create & run study from {}", study_path.display());
@@ -413,12 +470,7 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
 
     // Local execution via the current `colm-cli` binary.
     let exe = std::env::current_exe().context("cannot determine current colm-cli executable")?;
-    let kernel = cfg
-        .execution
-        .kernel_dir
-        .as_deref()
-        .context("local execution requires --kernel <dir> or execution.kernel_dir")?;
-
+    let cli_kernel = opts.get("--kernel");
     let branch_year: i32 = cfg
         .time
         .run
@@ -432,13 +484,12 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
 
     for case in &rendered.cases {
         let is_spinup = case.is_spinup_prefix;
-        let experiment = cfg
-            .experiments
-            .iter()
-            .find(|exp| !is_spinup && exp.id == case.role)
-            .map(|exp| loaded.materialize_overrides(&exp.overrides))
-            .transpose()?;
-        let effective = experiment.as_ref().map_or(cfg, |(_, cfg)| cfg);
+        let experiment = experiment_for(case)?;
+        let effective = experiment.as_ref().unwrap_or(cfg);
+        let kernel = cli_kernel
+            .as_deref()
+            .or(effective.execution.kernel_dir.as_deref())
+            .context("local execution requires --kernel <dir> or execution.kernel_dir")?;
         let metrics = effective
             .evaluation
             .as_ref()
@@ -448,7 +499,12 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
         let mut branched = false;
         if !is_spinup {
             if let Some(sp_dir) = &spinup_case_dir {
-                branch_local_from_spinup(sp_dir, &case.dir, &cfg.name, branch_year)?;
+                branch_local_from_spinup(
+                    sp_dir,
+                    &case.dir,
+                    &colm_config::validate::effective_case_name(effective)?,
+                    branch_year,
+                )?;
                 branched = true;
             }
         }
@@ -459,10 +515,10 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
                 std::fs::copy(year_nml, case.dir.join("case.nml")).with_context(|| {
                     format!("failed to activate {} as case.nml", year_nml.display())
                 })?;
-                run_local_case_cmd(&exe, &case.dir, kernel, cfg, opts, branched, idx)?;
+                run_local_case_cmd(&exe, &case.dir, kernel, effective, opts, branched, idx)?;
             }
         } else {
-            run_local_case_cmd(&exe, &case.dir, kernel, cfg, opts, branched, 0)?;
+            run_local_case_cmd(&exe, &case.dir, kernel, effective, opts, branched, 0)?;
         }
 
         if is_spinup {
@@ -477,7 +533,11 @@ fn cmd_run(opts: &Opts, pos_offset: usize) -> Result<()> {
                 case.dir.display()
             );
         }
-        if let Some(sub) = cfg.postprocess.as_ref().and_then(|p| p.subset.as_ref()) {
+        if let Some(sub) = effective
+            .postprocess
+            .as_ref()
+            .and_then(|p| p.subset.as_ref())
+        {
             let subset_out = case.dir.join("subset");
             let mut scmd = Command::new(&exe);
             scmd.arg("history-subset")
@@ -829,6 +889,100 @@ time:
             .unwrap();
         assert!(restored.contains("'NULL' 'Wind_N'"), "{restored}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn point_probe_preserves_cf_wind_and_requires_specific_humidity_for_fortran() {
+        let met = std::env::temp_dir().join(format!("colm-point-rh-{}.nc", std::process::id()));
+        {
+            let mut data = netcdf::create(&met).unwrap();
+            for name in [
+                "Tair",
+                "Psurf",
+                "Precip",
+                "eastward_wind",
+                "northward_wind",
+                "SWdown",
+                "LWdown",
+            ] {
+                data.add_variable::<f64>(name, &[]).unwrap();
+            }
+            data.add_variable::<f64>("RH", &[])
+                .unwrap()
+                .put_attribute("units", "%")
+                .unwrap();
+        }
+        let rust = inspect_point_inputs(None, met.to_str(), EngineKind::Rust, None).unwrap();
+        let names = rust.variables.unwrap();
+        assert_eq!(&names[4..6], ["eastward_wind", "northward_wind"]);
+        let err = inspect_point_inputs(None, met.to_str(), EngineKind::Fortran, None)
+            .err()
+            .unwrap();
+        assert!(err.contains("RH") && err.contains("kg/kg"), "{err}");
+        std::fs::remove_file(met).unwrap();
+    }
+
+    #[test]
+    fn fortran_point_checks_the_rendered_file_and_selected_variables() {
+        let met = std::env::temp_dir().join(format!("colm-point-map-{}.nc", std::process::id()));
+        let nml = met.with_extension("nml");
+        {
+            let mut data = netcdf::create(&met).unwrap();
+            for name in [
+                "Tair", "Qair", "custom_q", "Psurf", "Precip", "Wind", "SWdown", "LWdown",
+            ] {
+                data.add_variable::<f64>(name, &[]).unwrap();
+            }
+            data.add_variable::<f64>("RH", &[])
+                .unwrap()
+                .put_attribute("units", "%")
+                .unwrap();
+        }
+        let yaml = format!(
+            r#"
+api_version: colm/v1
+name: test
+paths: {{ root: ./run }}
+case:
+  kind: single_point
+  single_point: {{ lon: 11, lat: 47, met_file: '{}' }}
+time: {{run: {{start: 2010-01-01, end: 2011-12-31}}}}
+execution: {{engine: fortran}}
+forcing:
+  overrides:
+    DEF_forcing%vname: [Tair, RH, Psurf, Precip, 'NULL', Wind, SWdown, LWdown]
+"#,
+            met.display()
+        );
+        let mut loaded = colm_config::parse_config_str(&yaml).unwrap();
+        let text = colm_config::render_forcing_nml(&loaded.config)
+            .unwrap()
+            .unwrap();
+        std::fs::write(&nml, &text).unwrap();
+        let reject_rh = |loaded: &mut LoadedConfig| {
+            let err = prepare_point_inputs(loaded, inspect_point_inputs).unwrap_err();
+            assert!(format!("{err:#}").contains("RH"), "{err:#}");
+        };
+        reject_rh(&mut loaded);
+        let forcing = loaded.config.forcing.as_mut().unwrap();
+        forcing.file = Some(nml.display().to_string());
+        forcing.overrides.clear();
+        loaded.config.case.single_point.as_mut().unwrap().met_file = None;
+        reject_rh(&mut loaded);
+        loaded
+            .config
+            .forcing
+            .as_mut()
+            .unwrap()
+            .overrides
+            .insert("DEF_forcing%vname(2)".into(), "custom_q".into());
+        prepare_point_inputs(&mut loaded, inspect_point_inputs).unwrap();
+        assert_eq!(loaded.config.forcing.as_ref().unwrap().overrides.len(), 1);
+        std::fs::write(&nml, text.replace("'POINT'", "'OTHER'")).unwrap();
+        loaded.config.forcing.as_mut().unwrap().overrides.clear();
+        prepare_point_inputs(&mut loaded, inspect_point_inputs).unwrap();
+        std::fs::remove_file(nml).unwrap();
+        std::fs::remove_file(met).unwrap();
     }
 
     #[test]

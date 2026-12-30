@@ -279,7 +279,11 @@ fn surfaces(input: &UrbanFluxInput) -> Surfaces {
 /// 分子 `.FMA (qgimp*fgimp, fwet_gimp, qgper*fgper)`（`:1406`）。
 fn mixed_ground_humidity(input: &UrbanFluxInput, fgimp: f64, fgper: f64, fwet_gimp: f64) -> f64 {
     let fwetfac = fgper + fgimp * fwet_gimp;
-    (input.qgimp * fgimp).contract(fwet_gimp, input.qgper * fgper) / fwetfac
+    if fwetfac > 0.0 {
+        (input.qgimp * fgimp).contract(fwet_gimp, input.qgper * fgper) / fwetfac
+    } else {
+        input.qgimp
+    }
 }
 
 /// `hroof*(1 + 4.43**(-λ)*(λ-1))`：`hroof * .FMA (pow(4.43,-λ), λ-1, 1)`（`:1435`）。
@@ -598,8 +602,12 @@ pub fn urban_bare_flux(input: UrbanFluxInput) -> Result<UrbanFluxOutput> {
         // `:741`（`UrbanOnlyFlux` 迭代内）与初值 `:436`、树冠版 `:2199` 不同：
         // `(qgimp*fgimp)*fwet` 被 PRE 提出去单独舍入，分子是**普通加法**
         // `qgper*fgper + (qgimp*fgimp)*fwet`，没有 FMA。
-        qg = (input.qgper * s.fgper + (input.qgimp * s.fgimp) * fwet_gimp)
-            / (s.fgper + fwet_gimp * s.fgimp);
+        let wet_fraction = s.fgper + fwet_gimp * s.fgimp;
+        qg = if wet_fraction > 0.0 {
+            (input.qgper * s.fgper + (input.qgimp * s.fgimp) * fwet_gimp) / wet_fraction
+        } else {
+            input.qgimp
+        };
         let updated = stability(&input, zldis, ur, t.ustar, t.fh, t.fq, taf2, qaf2);
         tstar = updated.0;
         qstar = updated.1;

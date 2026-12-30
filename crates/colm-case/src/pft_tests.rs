@@ -174,6 +174,10 @@ fn sparse_override_paths_keep_the_fortran_slot_but_expose_zero_based_types() {
         super::pft::override_instance("DEF_PFT_VMAX25(5)"),
         Some(("DEF_PFT_VMAX25", 4))
     );
+    assert_eq!(
+        super::pft::override_instance("def_Pft_vmax25(5)"),
+        Some(("DEF_PFT_VMAX25", 4))
+    );
     assert_eq!(super::pft::override_instance("DEF_PFT_VMAX25(80)"), None);
 }
 

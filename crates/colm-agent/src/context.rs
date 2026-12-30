@@ -72,6 +72,8 @@ pub struct PreparedHistory {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BudgetedHistory {
     pub messages: Vec<Message>,
+    /// 仅预算紧张时返回精简说明的工具集，发送必须使用这份经过估算的副本。
+    pub compact_tools: Option<Vec<Value>>,
     /// 实际请求体（含工具 schema）的保守 token 上界，见 [`estimate_body_tokens`]。
     pub estimated_tokens: u64,
     pub compressed_tools: usize,
@@ -129,25 +131,9 @@ pub fn prepare(messages: &[Message]) -> Option<PreparedHistory> {
     if estimated < CONTEXT_COMPACT_TOKENS {
         return None;
     }
-    let tool_positions: Vec<usize> = messages
-        .iter()
-        .enumerate()
-        .filter_map(|(index, message)| matches!(message, Message::Tool { .. }).then_some(index))
-        .collect();
-    if tool_positions.is_empty() {
-        return None;
-    }
     let mut last: Option<PreparedHistory> = None;
     for keep in KEEP_RECENT_TOOL_RESULTS {
-        let mut folded = messages.to_vec();
-        let cutoff = tool_positions.len().saturating_sub(keep);
-        let mut compressed = 0;
-        for &index in &tool_positions[..cutoff] {
-            if let Some(Message::Tool { content, .. }) = folded.get_mut(index) {
-                *content = compressed_stub(content);
-                compressed += 1;
-            }
-        }
+        let (folded, compressed) = fold_older_tool_results(messages, keep);
         if compressed == 0 {
             continue;
         }
@@ -179,11 +165,44 @@ pub fn fold_older_tool_results(messages: &[Message], keep_recent: usize) -> (Vec
     let mut compressed = 0;
     for &index in &tool_positions[..cutoff] {
         if let Some(Message::Tool { content, .. }) = folded.get_mut(index) {
-            *content = compressed_stub(content);
-            compressed += 1;
+            let stub = compressed_stub(content);
+            if stub.chars().count() < content.chars().count() {
+                *content = stub;
+                compressed += 1;
+            }
         }
     }
     (folded, compressed)
+}
+
+/// 只精简说明文字，保留所有工具、strict 和参数约束。嵌套参数的格式提示仍保留。
+fn compact_tool_descriptions(tools: &[Value]) -> Vec<Value> {
+    let mut compact = tools.to_vec();
+    for tool in &mut compact {
+        let Some(function) = tool.get_mut("function") else {
+            continue;
+        };
+        if let Some(Value::String(description)) = function.get_mut("description") {
+            // 内置工具的首个短句说明用途，之后通常是举例或逐项解释。
+            if let Some(end) = [". ", ": ", "; ", " ("]
+                .iter()
+                .filter_map(|sep| description.find(sep))
+                .filter(|&index| index > 0)
+                .min()
+            {
+                description.truncate(end);
+            }
+        }
+        if let Some(fields) = function
+            .pointer_mut("/parameters/properties")
+            .and_then(Value::as_object_mut)
+        {
+            for field in fields.values_mut().filter_map(Value::as_object_mut) {
+                field.remove("description");
+            }
+        }
+    }
+    compact
 }
 
 /// 在给定窗口预算内准备发送副本：先按原样估算，超出才逐级折叠较早工具结果，
@@ -195,30 +214,38 @@ pub fn prepare_within_budget(
     limits: &BudgetLimits,
     build: impl Fn(&[Message], &[Value]) -> Result<Value>,
 ) -> Result<BudgetedHistory> {
-    // 候选按折叠强度递增：原样 → 保留最近 8/4/2/0 条工具结果。由弱到强试，
-    // 一旦满足预算就停：能少折就少折，最近工具结果对下一步最有用。
-    let mut candidates: Vec<(Vec<Message>, usize)> = vec![(messages.to_vec(), 0)];
-    for keep in BUDGET_KEEP_RECENT_TOOL_RESULTS {
-        let (folded, compressed) = fold_older_tool_results(messages, keep);
-        // 这一级没有可折的（工具结果本来就不多于 keep 条）时与上一级相同，不必重复估算。
-        if compressed == 0 {
-            continue;
-        }
-        candidates.push((folded, compressed));
-    }
     let reserve = limits.output_tokens.saturating_add(limits.safety_tokens);
     let mut smallest = u64::MAX;
-    for (candidate, compressed_tools) in candidates {
-        let body = build(&candidate, tools)?;
-        let estimated_tokens = estimate_body_tokens(&body);
-        if estimated_tokens <= limits.window_tokens.saturating_sub(reserve) {
-            return Ok(BudgetedHistory {
-                messages: candidate,
-                estimated_tokens,
-                compressed_tools,
-            });
+    let mut compact_tools = None;
+    // 优先保留最近的工具结果。请求超窗时先精简工具说明，再逐级折叠历史。
+    for keep in std::iter::once(None).chain(BUDGET_KEEP_RECENT_TOOL_RESULTS.map(Some)) {
+        let (candidate, compressed_tools) = match keep {
+            None => (messages.to_vec(), 0),
+            Some(keep) => {
+                let folded = fold_older_tool_results(messages, keep);
+                if folded.1 == 0 {
+                    continue;
+                }
+                folded
+            }
+        };
+        loop {
+            let body = build(&candidate, compact_tools.as_deref().unwrap_or(tools))?;
+            let estimated_tokens = estimate_body_tokens(&body);
+            if estimated_tokens <= limits.window_tokens.saturating_sub(reserve) {
+                return Ok(BudgetedHistory {
+                    messages: candidate,
+                    compact_tools,
+                    estimated_tokens,
+                    compressed_tools,
+                });
+            }
+            smallest = smallest.min(estimated_tokens);
+            if compact_tools.is_some() || tools.is_empty() {
+                break;
+            }
+            compact_tools = Some(compact_tool_descriptions(tools));
         }
-        smallest = smallest.min(estimated_tokens);
     }
     bail!(
         "the request needs about {smallest} estimated input tokens plus {} reserved output tokens and {} safety tokens, which exceeds the {}-token context window even after folding older tool results; shorten the attached evidence or conversation, raise the context window in the assistant model settings, or lower the maximum output tokens",

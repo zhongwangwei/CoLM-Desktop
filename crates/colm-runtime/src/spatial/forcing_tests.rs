@@ -354,6 +354,9 @@ fn fused_patch_forcing_matches_grid_to_set_bitwise() {
         rlon: vec![0.0, 1.0],
         rlat: vec![0.5],
     };
+    for step in [0, -1, config.variables[6].dtime + 1] {
+        assert!(GriddedForcing::new(config.clone(), grid.clone(), vec![(0, 0)], step).is_err());
+    }
     let forcing = GriddedForcing::new(config, grid, vec![(0, 0), (1, 0)], 1800).unwrap();
     let mapping = AreaWeightedMapping {
         parts: vec![vec![
@@ -445,5 +448,20 @@ fn fused_patch_forcing_matches_grid_to_set_bitwise() {
         ("hpbl", got.hpbl.unwrap(), expected.hpbl.unwrap()),
     ] {
         assert_eq!(a.to_bits(), b.to_bits(), "{name} differs");
+    }
+}
+
+#[test]
+fn a_nonpositive_active_forcing_interval_is_refused() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vendor/CoLM202X/run/forcing/JRA3Q.nml"
+    ))
+    .unwrap();
+    for bad in ["0", "-3600"] {
+        let text = text.replacen("3600 3600", &format!("{bad} 3600"), 1);
+        let error =
+            GriddedForcingConfig::from_document(&colm_namelist::parse(&text).unwrap()).unwrap_err();
+        assert!(error.to_string().contains("dtime"), "{error}");
     }
 }

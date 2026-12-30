@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../lib/app-state';
-import { setConfirmHost, type ConfirmRequest } from '../lib/confirm';
+import { setConfirmHost, type ConfirmAnswer, type ConfirmRequest } from '../lib/confirm';
 import { usePageContract } from '../lib/guide';
 import { Button, Dialog } from './ui';
 
@@ -18,7 +18,8 @@ export default function ConfirmHost() {
     });
     return () => setConfirmHost(null);
   }, []);
-  const close = (ok: boolean) => {
+  const title = request?.title ?? (en ? 'Please confirm' : '请确认');
+  const close = (ok: ConfirmAnswer) => {
     const answered = current.current;
     current.current = null;
     setRequest(null);
@@ -28,7 +29,7 @@ export default function ConfirmHost() {
   // 对话框开着去切页面、改后面的字段（GUI 审查 A-04；原来这个对话框不在 guide 的 modal 判断里）。
   usePageContract(
     {
-      title: en ? 'Please confirm' : '请确认',
+      title,
       step: 'confirm',
       modal: true,
       status: request?.message ?? '',
@@ -43,7 +44,7 @@ export default function ConfirmHost() {
       open
       showClose={false}
       className="confirm-dialog"
-      title={en ? 'Please confirm' : '请确认'}
+      title={title}
       onOpenChange={(open) => !open && close(false)}
       // 问题本身作对话框的描述（aria-describedby）：原来是普通段落，读屏只念"请确认"和两个按钮（GUI 审查 S08）。
       description={<span className="confirm-message">{request.message}</span>}
@@ -52,6 +53,9 @@ export default function ConfirmHost() {
         <Button onClick={() => close(false)}>
           {request.cancelLabel ?? (en ? 'Cancel' : '取消')}
         </Button>
+        {request.alternativeLabel && (
+          <Button onClick={() => close('alternative')}>{request.alternativeLabel}</Button>
+        )}
         <Button variant={request.danger ? 'danger' : 'primary'} onClick={() => close(true)}>
           {request.confirmLabel ?? (en ? 'OK' : '确定')}
         </Button>

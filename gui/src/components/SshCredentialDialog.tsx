@@ -131,6 +131,7 @@ function CredentialPrompt({
       <form
         onSubmit={(event) => {
           event.preventDefault();
+          if (!secret.length) return;
           void respond(secret);
         }}
       >
@@ -154,7 +155,7 @@ function CredentialPrompt({
           <Button type="button" disabled={busy} onClick={() => void respond(null)}>
             {en ? 'Cancel operation' : '取消操作'}
           </Button>
-          <Button type="submit" variant="primary" disabled={busy}>
+          <Button type="submit" variant="primary" disabled={busy || !secret.length}>
             {en ? 'Continue' : '继续'}
           </Button>
         </div>

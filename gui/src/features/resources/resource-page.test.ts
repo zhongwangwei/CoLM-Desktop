@@ -139,6 +139,8 @@ function harness(
         };
       case 'remote_engines':
         return { engines: [{ id: 'snapshot', ready: true }] };
+      case 'pick_folder':
+        return '/chosen/project';
       case 'pick_file':
         return '/private/id_ed25519';
       case 'remote_status':
@@ -545,7 +547,7 @@ test('a cluster preset fills scheduling settings without touching address, accou
   const value = (id: string) => contract.fields.find((field) => field.id === id)?.value;
   assert.deepEqual(
     ['resource-scheduler', 'resource-partition', 'resource-cores_per_node'].map(value),
-    ['slurm', 'first', '48'],
+    ['slurm', 'first', '64'],
   );
   assert.equal(value('resource-host'), '7920land', 'the address the user gave stays');
   assert.equal(value('resource-root'), '/data/colm', 'so does the work root');
@@ -563,11 +565,11 @@ test('a recognised cluster preset is applied from its notice and only edits the 
       name: 'first',
       default: true,
       exclusive: false,
-      nodes: 16,
-      cores_min: 48,
-      cores_max: 80,
-      memory_gb_min: 312,
-      memory_gb_max: 1375,
+      nodes: 8,
+      cores_min: 64,
+      cores_max: 120,
+      memory_gb_min: 986,
+      memory_gb_max: 986,
       max_nodes: 1,
       max_time: '7-00:00:00',
       whole_node_memory: true,
@@ -582,7 +584,7 @@ test('a recognised cluster preset is applied from its notice and only edits the 
   const value = (id: string) => contract.fields.find((field) => field.id === id)?.value;
   assert.deepEqual(
     ['resource-scheduler', 'resource-partition', 'resource-cores_per_node'].map(value),
-    ['slurm', 'first', '48'],
+    ['slurm', 'first', '64'],
   );
   assert.equal(value('resource-host'), '7920land');
   assert.equal(page.calls.filter((call) => call.command === 'remote_save_config').length, 0);
@@ -856,6 +858,85 @@ test('only visible configuration fields and selected maintenance actions enter t
   await page.action('resource-kernels');
   assert.deepEqual(page.calls.at(-1), { command: 'remote_kernels', args: { host: '7920mp' } });
   assert.ok(!contract.actions.some((action) => /clean|delete|recover/.test(action.id)));
+});
+
+test('cancel before PID registration discards a late reply and skips the engine probe', async () => {
+  const page = harness();
+  await page.ready();
+  const release = page.pauseProbe();
+  const pending = page.action('resource-check');
+  page.render();
+  await page.press('取消检查');
+  release();
+  await assert.rejects(pending, /检查已取消/);
+  page.render();
+  const first = page.calls.find((call) => call.command === 'remote_probe')!.args?.requestId;
+  assert.ok(first);
+  assert.equal(
+    page.calls.find((call) => call.command === 'remote_probe_cancel')!.args?.requestId,
+    first,
+  );
+  assert.equal(
+    page.calls.find((call) => call.command === 'remote_probe_finish')!.args?.requestId,
+    first,
+  );
+  assert.ok(!page.calls.some((call) => call.command === 'remote_engines'));
+  assert.ok(page.notices().some((notice) => notice.includes('检查已取消')));
+  await page.action('resource-check');
+  const next = page.calls.filter((call) => call.command === 'remote_probe').at(-1)!.args?.requestId;
+  assert.notEqual(next, first);
+  assert.equal(page.calls.find((call) => call.command === 'remote_engines')!.args?.requestId, next);
+});
+
+test('cancelling during inventory ignores its result and waits for cancel before clearing the marker', async () => {
+  let releaseInventory!: () => void, releaseCancel!: () => void;
+  const inventory = new Promise<void>((resolve) => {
+    releaseInventory = resolve;
+  });
+  const cancel = new Promise<void>((resolve) => {
+    releaseCancel = resolve;
+  });
+  const page = harness({}, undefined, {}, undefined, {
+    async before(command) {
+      if (command === 'remote_engines') await inventory;
+      if (command === 'remote_probe_cancel') await cancel;
+    },
+  });
+  await page.ready();
+  const pending = page.action('resource-check');
+  await new Promise((resolve) => setImmediate(resolve));
+  page.render();
+  await page.press('取消检查');
+  const engines = page.calls.find((call) => call.command === 'remote_engines')!;
+  const stop = page.calls.find((call) => call.command === 'remote_probe_cancel')!;
+  assert.equal(stop.args?.requestId, engines.args?.requestId);
+  releaseInventory();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(!page.calls.some((call) => call.command === 'remote_probe_finish'));
+  releaseCancel();
+  await assert.rejects(pending, /检查已取消/);
+  assert.equal(page.calls.at(-1)?.command, 'remote_probe_finish');
+  const check = (page.render().details as { check: { engine: { state: string } } }).check;
+  assert.equal(check.engine.state, 'pending');
+});
+
+test('a failed scheduler cancellation is visible and cannot apply late detection results', async () => {
+  const page = harness({}, undefined, {}, undefined, {
+    async before(command) {
+      if (command === 'remote_probe_cancel') throw new Error('Cannot stop probe');
+    },
+  });
+  await page.ready();
+  await page.action('resource-advanced-toggle');
+  const release = page.pauseProbe();
+  const pending = page.action('resource-detect-scheduler');
+  page.render();
+  await page.press('取消检查');
+  assert.ok(page.notices().some((notice) => notice.includes('Cannot stop probe')));
+  release();
+  await assert.rejects(pending, /Cannot stop probe/);
+  const contract = page.render();
+  assert.equal(contract.fields.find((field) => field.id === 'resource-scheduler')?.value, 'auto');
 });
 
 test('checks aggregate both readonly replies, edits revoke evidence, and native key selection edits only the draft', async () => {
@@ -1540,10 +1621,11 @@ test('successful checks suggest shared cluster paths without overwriting setting
   assert.equal(value('scheduler'), 'auto');
   assert.equal(value('auth'), 'key-password');
   assert.equal(value('identity'), '/my/key');
-  assert.equal(
-    (contract.details as { check: { ssh: { state: string } } }).check.ssh.state,
-    'pending',
-  );
+  const check = (contract.details as { check: ReturnType<typeof resource.resourceCheckSummary> })
+    .check;
+  assert.equal(check.ssh.state, 'success');
+  assert.equal(check.directory.state, 'pending');
+  assert.ok(page.notices().some((text) => text.includes('已自动填入')));
   assert.ok(contract.actions.some((action) => action.id === 'resource-save'));
   contract = await page.action('resource-check');
   assert.equal(
@@ -1566,4 +1648,243 @@ test('late connection checks cannot prefill changed drafts', async () => {
   const contract = await pending;
   for (const key of ['project_dir', 'rawdata_dir', 'runtime_dir', 'forcing_dir'])
     assert.equal(contract.fields.find((field) => field.id === `resource-${key}`)?.value, '');
+});
+
+test('password drafts and registration feedback stay with a single SSH login', async () => {
+  const page = harness();
+  await page.ready();
+  await page.action('resource-save-case');
+  page.fill('resource-auth', 'password');
+  await page.action('resource-advanced-toggle');
+  const password = () => page.nodes().find((node) => node.props?.type === 'password')!.props;
+  const enter = () => {
+    password().onChange({ target: { value: 'session-secret' } });
+    page.render();
+  };
+  for (const [field, next] of [
+    ['host', 'changed'],
+    ['username', 'other'],
+    ['port', '2222'],
+    ['preset', 'case:case-1'],
+  ]) {
+    enter();
+    page.fill('resource-name', 'renamed');
+    assert.equal(password().value, 'session-secret');
+    page.fill('resource-' + field, next);
+    assert.equal(password().value, '', field);
+    assert.equal(page.button('登记密码').props.disabled, true);
+  }
+  enter();
+  await page.press('登记密码');
+  const success = () =>
+    page.nodes().some((n) => n.type === 'small' && page.text(n).includes('密码已登记'));
+  assert.ok(success());
+  page.fill('resource-host', 'another');
+  assert.ok(!success());
+  assert.equal(page.calls.filter((call) => call.command === 'remote_set_password').length, 1);
+});
+
+test('switching servers does not carry over maintenance targets or case feedback', async () => {
+  const page = harness();
+  await page.ready();
+  await page.action('resource-save-case');
+  await page.action('resource-advanced-toggle');
+  await page.action('resource-maintenance-toggle');
+  const ids = ['workspace', 'job', 'snapshot', 'remote-case'].map((id) => 'resource-' + id);
+  for (const id of ids) page.fill(id, 'old');
+  await page.action('resource-select-server-7920mp');
+  await page.action('resource-advanced-toggle');
+  const contract = await page.action('resource-maintenance-toggle');
+  for (const id of ids) assert.equal(contract.fields.find((field) => field.id === id)?.value, '');
+  assert.ok(!contract.actions.find((action) => action.id === 'resource-workspace-cancel')?.enabled);
+  assert.ok(
+    !page.nodes().some((node) => node.type === 'small' && page.text(node).includes('已保存为案例')),
+  );
+});
+
+test('SSH aliases matching Object prototype names can open advanced partition settings', async () => {
+  const page = harness({}, ['constructor', 'hasOwnProperty']);
+  await page.ready();
+  for (const host of ['constructor', 'hasOwnProperty']) {
+    await page.action('resource-select-server-' + host);
+    const contract = await page.action('resource-advanced-toggle');
+    assert.equal(contract.fields.find((field) => field.id === 'resource-partition')?.type, 'text');
+  }
+});
+
+test('a pending local directory picker blocks navigation until its result can be edited', async () => {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const page = harness({}, undefined, {}, undefined, {
+    before: async (command) => {
+      if (command === 'pick_folder') await wait;
+    },
+  });
+  await page.ready();
+  await page.action('resource-select-local');
+  const picking = page.action('resource-local-pick-project_dir');
+  const busy = page.render();
+  assert.equal(busy.actions.find((a) => a.id === 'resource-select-server-7920mp')?.enabled, false);
+  assert.match(page.guard()!, /操作进行中/);
+  release();
+  const done = await picking;
+  assert.equal(
+    done.fields.find((f) => f.id === 'resource-local-project_dir')?.value,
+    '/chosen/project',
+  );
+  await page.action('resource-local-data-discard');
+  assert.equal(page.guard(), null);
+});
+
+test('late SSH aliases cannot release a pending save', async () => {
+  let aliases!: () => void, save!: () => void;
+  const waitingAliases = new Promise<void>((r) => {
+    aliases = r;
+  });
+  const waitingSave = new Promise<void>((r) => {
+    save = r;
+  });
+  const page = harness({}, undefined, {}, undefined, {
+    before: async (command) => {
+      if (command === 'remote_ssh_hosts') await waitingAliases;
+      if (command === 'remote_save_config') await waitingSave;
+    },
+  });
+  await page.ready();
+  page.fill('resource-name', 'draft');
+  const pending = page.action('resource-save');
+  aliases();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(page.render().fields.every((f) => f.disabled));
+  save();
+  await pending;
+  assert.equal(page.guard(), null);
+});
+
+test('SSH alias failures do not reject a valid config refresh or leave stale suggestions', async () => {
+  let fail = false;
+  const page = harness({}, undefined, {}, undefined, {
+    before: async (command) => {
+      if (command === 'remote_ssh_hosts' && fail) throw new Error('Cannot read aliases');
+    },
+  });
+  await page.ready();
+  const suggested = () =>
+    page.nodes().some((node) => node.type === 'option' && node.props.value === '7920land');
+  assert.ok(suggested());
+  fail = true;
+  await page.action('resource-refresh');
+  await page.ready();
+  assert.ok(!suggested());
+  assert.ok(page.notices().some((text) => text.includes('Cannot read aliases')));
+  assert.equal(page.guard(), null);
+  fail = false;
+  await page.action('resource-refresh');
+  await page.ready();
+  assert.ok(suggested());
+  assert.ok(!page.notices().some((text) => text.includes('Cannot read aliases')));
+});
+
+test('auto-filled paths do not conceal an engine error or preserve it after a manual edit', async () => {
+  const page = harness({}, undefined, {}, undefined, {
+    before: async (command) => {
+      if (command === 'remote_engines') throw new Error('Inventory failed');
+    },
+  });
+  await page.ready();
+  await page.action('resource-check');
+  assert.ok(page.notices().some((text) => text.includes('Inventory failed')));
+  await page.action('resource-check-details');
+  const evidence = () =>
+    (page.contract().details as { checkEvidence?: { engine_error: string } }).checkEvidence;
+  assert.match(evidence()!.engine_error, /Inventory failed/);
+  page.fill('resource-username', 'manual');
+  assert.ok(!evidence());
+  assert.ok(!page.notices().some((text) => text.includes('Inventory failed')));
+});
+
+test('refreshing a changed login clears the old job ID and password confirmation', async () => {
+  const page = harness();
+  page.servers[0].auth = 'password';
+  await page.ready();
+  page
+    .nodes()
+    .find((n) => n.props?.type === 'password')!
+    .props.onChange({ target: { value: 'test-only' } });
+  page.render();
+  await page.press('登记密码');
+  await page.action('resource-advanced-toggle');
+  await page.action('resource-maintenance-toggle');
+  page.fill('resource-job', 'old');
+  page.servers[0].username = 'new-login';
+  const contract = await page.action('resource-refresh');
+  assert.equal(contract.fields.find((f) => f.id === 'resource-job')?.value, '');
+  assert.ok(
+    !page.nodes().some((node) => node.type === 'small' && page.text(node).includes('密码已登记')),
+  );
+});
+
+test('changing a saved SSH login remounts the load panel and isolates the draft scheduler hints', async () => {
+  const page = harness();
+  await page.ready();
+  await page.action('resource-advanced-toggle');
+  page.hostname('land02');
+  await page.action('resource-check');
+  const loadKey = () => page.nodes().find((n) => n.type === 'live-server-load')?.props.key;
+  const partition = () => page.contract().fields.find((f) => f.id === 'resource-partition')?.type;
+  const preset = () => page.contract().actions.some((a) => a.id === 'resource-apply-preset');
+  for (const [field, value] of [
+    ['username', 'other'],
+    ['port', '2222'],
+    ['auth', 'key'],
+    ['identity', '/other/key'],
+  ]) {
+    const before = loadKey();
+    assert.equal(partition(), 'choice');
+    assert.ok(preset());
+    page.fill('resource-' + field, value);
+    assert.equal(loadKey(), before, 'unsaved login must not start a new load');
+    assert.equal(partition(), 'text', field);
+    assert.ok(!preset());
+    await page.action('resource-check');
+    await page.action('resource-save');
+    assert.notEqual(loadKey(), before, field);
+  }
+});
+
+test('a new probe with no queues replaces previously recognised partitions and preset', async () => {
+  const page = harness();
+  await page.ready();
+  await page.action('resource-advanced-toggle');
+  page.hostname('land02');
+  for (const check of ['resource-check', 'resource-detect-scheduler']) {
+    page.partitions([{ name: 'first' } as resource.Partition]);
+    await page.action(check);
+    assert.ok(page.contract().actions.some((a) => a.id === 'resource-apply-preset'));
+    page.partitions([]);
+    const contract = await page.action(check);
+    assert.equal(contract.fields.find((f) => f.id === 'resource-partition')?.type, 'text');
+    assert.ok(!contract.actions.some((a) => a.id === 'resource-apply-preset'));
+  }
+});
+
+test('workspace status, fetch and cancel require a job but listing only needs a workspace', async () => {
+  const page = harness();
+  await page.ready();
+  await page.action('resource-advanced-toggle');
+  await page.action('resource-maintenance-toggle');
+  const enabled = (id: string) =>
+    page.visible().find((a) => a.id === 'resource-workspace-' + id)?.enabled;
+  page.fill('resource-workspace', '  ');
+  assert.equal(enabled('list'), false);
+  page.fill('resource-workspace', ' project ');
+  assert.equal(enabled('list'), true);
+  for (const job of ['', '  ', ' job-2 ']) {
+    page.fill('resource-job', job);
+    for (const id of ['status', 'fetch', 'cancel']) assert.equal(enabled(id), !!job.trim(), id);
+  }
+  await page.action('resource-workspace-status');
+  assert.deepEqual(page.calls.at(-1)?.args, { name: 'project', operation: 'status', job: 'job-2' });
 });

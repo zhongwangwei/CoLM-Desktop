@@ -48,7 +48,7 @@ CONTAINS
       idate(3)           ! calendar (year, julian day, seconds)
 
    real(r8), intent(in) :: &
-      fix_holiday(365) ,&! Fixed public holidays, holiday(0) or workday(1)
+      fix_holiday(365) ,&! Fixed public holidays, holiday(1) or workday(0)
       week_holiday(7)    ! week holidays
 
    real(r8), intent(in) :: &
@@ -127,7 +127,7 @@ CONTAINS
       ihour = int(ldate(3)/3600) + 1
 
       IF (day==366)  day=365
-      IF (fix_holiday(day)==0 .or. week_holiday(iweek)==0) THEN
+      IF (fix_holiday(day)==0 .and. week_holiday(iweek)==0) THEN
          day_inx = 1
       ELSE
          day_inx = 2

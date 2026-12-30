@@ -1808,6 +1808,22 @@ test('isotope modal prefills aquifer mixing water so first activation is possibl
     '1000',
   );
   assert.match(JSON.stringify(h.nodes), /含水层|aquifer/);
+  const mixing = () =>
+    h.nodes.find((node) => node.props.id === 'configuration-aquifer-mixing')!.props;
+  const edit = (value: string) => {
+    (mixing().onChange as (e: unknown) => void)({ target: { value } });
+    h.render();
+    assert.equal(mixing().value, value);
+  };
+  edit('');
+  edit('2e-');
+  assert.equal(ready, false);
+  assert.equal(h.props.overlay.physics.DEF_MT_AQUIFER_MIXING_WATER_MM, '1000');
+  edit('200');
+  (mixing().onBlur as (e: unknown) => void)({ target: { value: '200' } });
+  h.render();
+  c = await h.settle();
+  assert.equal(h.props.overlay.physics.DEF_MT_AQUIFER_MIXING_WATER_MM, '200');
   // 输入框可改；非正值仍会被校验拦下。
   c.fields.find((field) => field.id === 'configuration-aquifer-mixing')!.set('250');
   h.render();

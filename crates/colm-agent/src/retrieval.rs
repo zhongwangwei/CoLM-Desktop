@@ -59,7 +59,7 @@ const MAX_TIMEOUT_MS: u64 = 10_000;
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 /// 单个文档上限。docs/implementation-verification.md 实测 3.0 MB / 38127 行，2 MiB 会把真实快照挡在门外；
 /// 8 MiB 仍能挡住误选到的大型日志或压缩包。
-const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
 /// 一个 scope 最多索引的文档数（docs 根目录是顶层 Markdown，正常远小于它）。
 const MAX_DOCUMENTS: usize = 512;
 /// 一个 scope 最多索引的块数；索引是派生缓存，超过这个规模应改回关键词路径而不是拖垮本机节点。
@@ -259,6 +259,9 @@ pub fn collect_snapshot(
     root: &Path,
     source_identity: &str,
 ) -> Result<DocSnapshot> {
+    if !root.symlink_metadata()?.is_dir() {
+        bail!("documentation root must be a directory, not a symlink");
+    }
     let entries = std::fs::read_dir(root)
         .with_context(|| format!("cannot read the documentation directory {}", root.display()))?;
     let mut documents = Vec::new();
@@ -288,7 +291,7 @@ pub fn collect_snapshot(
                 MAX_DOCUMENT_BYTES / 1024 / 1024
             );
         }
-        let bytes = std::fs::read(&path)
+        let bytes = crate::tools::read::knowledge::read(&path, MAX_DOCUMENT_BYTES)
             .with_context(|| format!("cannot read documentation file {name}"))?;
         // 元数据与读取之间文件可能被改大；读回来的字节数才是真正要索引的量。
         if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
@@ -644,6 +647,7 @@ impl HttpTransport {
     fn new(settings: &RetrievalSettings) -> Self {
         let timeout = Duration::from_millis(settings.timeout_ms.max(1));
         let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
             .max_redirects(0)

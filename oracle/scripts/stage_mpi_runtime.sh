@@ -38,6 +38,7 @@ PY
 
 case "$(uname -s)" in
   Darwin)
+    brew_prefix=$(brew --prefix)
     ompi=$(brew --prefix open-mpi)
     prrte=$(brew --prefix prrte)
     for name in mpiexec ompi_info; do
@@ -74,7 +75,14 @@ case "$(uname -s)" in
             @rpath/*)
               base=${dep##*/}
               test -f "$RUNTIME/lib/$base" && continue
-              src=$(find "$ompi" "$prrte" "$(brew --prefix)" "$(brew --prefix)/opt" /usr/local -name "$base" -type f -print -quit 2>/dev/null || true)
+              # Prefer the active Homebrew links, including versioned sonames.
+              src=
+              for candidate in "$ompi/lib/$base" "$prrte/lib/$base" "$brew_prefix/lib/$base" "$brew_prefix"/opt/*/lib/"$base"; do
+                if test -f "$candidate"; then src=$candidate; break; fi
+              done
+              if test -z "$src"; then
+                src=$(find "$brew_prefix" /usr/local -name "$base" -exec test -f {} \; -print -quit 2>/dev/null || true)
+              fi
               ;;
             *) base=${dep##*/}; src=$dep ;;
           esac
@@ -99,7 +107,13 @@ case "$(uname -s)" in
           /System/*|/usr/lib/*|@loader_path/*|@executable_path/*) continue ;;
         esac
         base=${dep##*/}
-        test -f "$RUNTIME/lib/$base" && install_name_tool -change "$dep" "@rpath/$base" "$file"
+        if ! test -f "$RUNTIME/lib/$base"; then
+          echo "Missing bundled dependency $dep required by $file" >&2
+          exit 2
+        fi
+        if test "$dep" != "@rpath/$base"; then
+          install_name_tool -change "$dep" "@rpath/$base" "$file"
+        fi
       done < <(otool -L "$file" | tail -n +2 | awk '{print $1}')
       case "$file" in
         "$RUNTIME/bin/"*) install_name_tool -add_rpath '@executable_path/../lib' "$file" 2>/dev/null || true ;;

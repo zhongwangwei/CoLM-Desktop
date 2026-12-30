@@ -321,3 +321,20 @@ fn crop_lifecycle_harvests_before_phase_three_and_reverses_unemerged_seed_flux()
         0.001 - 0.1 / 1_800.0,
     );
 }
+
+#[test]
+fn other_crops_keep_their_restart_maturity_threshold() {
+    let mut climate = CropPhenologyClimateState::new(1);
+    climate.growing_degree_days_since_planting_c[0] = 0.0;
+    let mut state = CropPhenologyState::new(1);
+    state.planting_day[0] = 120.0;
+    state.growing_degree_days_at_maturity_c[0] = 1200.0;
+    let time = CalendarTime {
+        year: 2007,
+        julian_day: 120,
+        seconds: 1800,
+    };
+    crop_phenology_step(lifecycle_input(time, &[40]), &mut climate, &mut state).unwrap();
+    assert!(state.crop_live[0]);
+    assert_eq!(state.growing_degree_days_at_maturity_c[0], 1200.0);
+}

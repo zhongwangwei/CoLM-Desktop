@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { startServerLoad } from './server-load';
 import { endedRun, openRuns, restoredRuns } from './run-model';
 import type { LastRun, RunState } from '../../lib/types';
 
@@ -80,7 +81,7 @@ test('server load A-B-A ignores the old A response and a superseded refresh', as
   const readings: { host: string; load: unknown }[] = [];
   const busy: boolean[] = [];
   const current = { current: 'A' };
-  const request = { current: 0 };
+  const request = { current: null };
   const refresh = (host: string) =>
     execute<() => Promise<void>>(
       './LiveServerLoad.tsx',
@@ -92,8 +93,11 @@ test('server load A-B-A ignores the old A response and a superseded refresh', as
         host,
         current,
         request,
-        invoke: (_: string, args: { host: string }) =>
-          new Promise((resolve) => requests.push({ host: args.host, resolve })),
+        startServerLoad,
+        invoke: (cmd: string, args: { host: string }) =>
+          cmd === 'remote_load'
+            ? new Promise((resolve) => requests.push({ host: args.host, resolve }))
+            : Promise.resolve(),
         setReading: (value: (typeof readings)[number]) => readings.push(value),
         setBusy: (value: boolean) => busy.push(value),
       },
@@ -128,7 +132,7 @@ test('RunPanel load ignores A-B-A stale readings and keeps overlapping refresh b
   const readings: { load?: unknown; error?: string }[] = [];
   const busy: boolean[] = [];
   const loadTarget = { current: 'A' };
-  const loadRequest = { current: 0 };
+  const loadRequest = { current: null };
   const refresh = (host: string) =>
     execute<() => Promise<unknown>>(
       './RunPanel.tsx',
@@ -141,7 +145,11 @@ test('RunPanel load ignores A-B-A stale readings and keeps overlapping refresh b
         loadTarget,
         loadRequest,
         alive: { current: true },
-        invoke: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
+        startServerLoad,
+        invoke: (cmd: string) =>
+          cmd === 'remote_load'
+            ? new Promise((resolve, reject) => requests.push({ resolve, reject }))
+            : Promise.resolve(),
         setServerLoad: (value: (typeof readings)[number]) => readings.push(value),
         setLoadBusy: (value: boolean) => busy.push(value),
       },
@@ -175,19 +183,24 @@ test('RunPanel load ignores A-B-A stale readings and keeps overlapping refresh b
 
 test('RunPanel retiring a load host invalidates its request even without another refresh', async () => {
   const loadTarget = { current: 'A' };
-  const loadRequest = { current: 0 };
+  const loadRequest = { current: null };
   const readings: unknown[] = [];
   const busy: boolean[] = [];
   let resolve!: (value: unknown) => void;
+  const calls: string[] = [];
   const context = {
     host: 'A',
     loadTarget,
     loadRequest,
     alive: { current: true },
-    invoke: () =>
-      new Promise((done) => {
+    startServerLoad,
+    invoke: (cmd: string) => {
+      calls.push(cmd);
+      if (cmd !== 'remote_load') return Promise.resolve();
+      return new Promise((done) => {
         resolve = done;
-      }),
+      });
+    },
     setServerLoad: (value: unknown) => readings.push(value),
     setLoadBusy: (value: boolean) => busy.push(value),
   };
@@ -212,6 +225,7 @@ test('RunPanel retiring a load host invalidates its request even without another
   const cleanupA = effect();
   const pending = refresh();
   cleanupA();
+  assert.deepEqual(calls, ['remote_load', 'remote_load_cancel']);
   loadTarget.current = 'B';
   const cleanupB = effect();
   cleanupB();
@@ -219,6 +233,8 @@ test('RunPanel retiring a load host invalidates its request even without another
   effect();
   resolve('retired A');
   await pending;
+  await flush();
+  assert.deepEqual(calls, ['remote_load', 'remote_load_cancel', 'remote_load_finish']);
   assert.deepEqual(readings, []);
   assert.equal(busy.at(-1), false);
 });

@@ -153,3 +153,31 @@ fn carbon_flux_definitions_convert_moles_and_derive_nee_explicitly() {
         }
     );
 }
+
+#[cfg(feature = "io")]
+#[test]
+fn time_units_accept_a_single_netcdf_string() {
+    let path = std::env::temp_dir().join(format!(
+        "colm-time-{}-{}.nc",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let units = "hours since 2000-01-01";
+    {
+        let mut file = netcdf::create(&path).unwrap();
+        file.add_variable::<f64>("time", &[])
+            .unwrap()
+            .put_attribute(
+                "units",
+                netcdf::AttributeValue::Strs(vec![units.to_string()]),
+            )
+            .unwrap();
+        file.close().unwrap();
+    }
+    let result = super::time_units(&path);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(result.unwrap(), units);
+}

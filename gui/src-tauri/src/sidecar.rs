@@ -1366,19 +1366,19 @@ pub(crate) fn remote_bench_owner(host: &str) -> ChildOwner {
     ChildOwner::RemoteBench(host.to_owned(), epoch)
 }
 
-static CANCELLED_CREATIONS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
-fn cancelled_creations() -> &'static Mutex<std::collections::HashSet<String>> {
-    CANCELLED_CREATIONS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+fn cancelled_requests() -> &'static Mutex<HashSet<ChildOwner>> {
+    static CANCELLED: OnceLock<Mutex<HashSet<ChildOwner>>> = OnceLock::new();
+    CANCELLED.get_or_init(|| Mutex::new(HashSet::new()))
 }
 pub(crate) fn allow_remote_creation(key: &str) {
-    if let Ok(mut cancelled) = cancelled_creations().lock() {
-        cancelled.remove(key);
+    if let Ok(mut cancelled) = cancelled_requests().lock() {
+        cancelled.remove(&ChildOwner::RemoteCreation(key.to_owned()));
     }
 }
 
 static DETACHED_CHILDREN: OnceLock<Mutex<HashMap<u32, (ChildOwner, bool)>>> = OnceLock::new();
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ChildOwner {
     /// 远程子进程；单算例提交带着算例目录（单算例"停止"按它找），编引擎、取回这类为 `None`。
     Remote(Option<String>),
@@ -1386,10 +1386,15 @@ pub(crate) enum ChildOwner {
     Preparation,
     /// Remote OpenBench requests belonging to one selected server.
     RemoteBench(String, u64),
+    /// One load request, independent of other panels reading the same server.
+    RemoteLoad(String),
+    /// Connection and inventory probes share a single Resources page request ID.
+    RemoteProbe(String),
     /// Remote creation writers, keyed by local cache directory or batch ID.
     RemoteCreation(String),
     /// Other sidecars must also be reaped when the app closes.
     Background,
+    ModelPrune,
     /// "比较"页的 OpenBench：装环境、检查配置、运行评估。同一时间只跑一件。
     Bench,
     /// 历史记录里"按记录设置重跑"：真的把整段模型跑一遍。同一时间只跑一件。
@@ -1453,10 +1458,22 @@ impl Drop for DetachedChildGuard {
     }
 }
 
+static STOP_PRUNING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn stop_pruning_on_shutdown() {
+    STOP_PRUNING.store(true, Ordering::Release);
+    if let Err(error) = cancel_children_where(|owner| *owner == ChildOwner::ModelPrune) {
+        eprintln!("failed to stop model pruning: {error}");
+    }
+}
+
 pub(crate) fn register_child(pid: u32, owner: ChildOwner) -> DetachedChildGuard {
     // Keep the cancellation marker locked through registration, closing cancel-before-spawn.
-    let cancelled = if matches!(owner, ChildOwner::RemoteCreation(_)) {
-        cancelled_creations().lock().ok()
+    let cancelled = if matches!(
+        owner,
+        ChildOwner::RemoteCreation(_) | ChildOwner::RemoteProbe(_) | ChildOwner::RemoteLoad(_)
+    ) {
+        cancelled_requests().lock().ok()
     } else {
         None
     };
@@ -1465,16 +1482,19 @@ pub(crate) fn register_child(pid: u32, owner: ChildOwner) -> DetachedChildGuard 
     } else {
         None
     };
-    let stopped = match &owner {
+    let mut stopped = match &owner {
         ChildOwner::RemoteBench(host, epoch) => bench_epochs
             .as_ref()
             .is_some_and(|epochs| epochs.get(host).copied().unwrap_or(0) != *epoch),
-        ChildOwner::RemoteCreation(key) => {
-            cancelled.as_ref().is_some_and(|items| items.contains(key))
+        ChildOwner::RemoteCreation(_) | ChildOwner::RemoteProbe(_) | ChildOwner::RemoteLoad(_) => {
+            cancelled
+                .as_ref()
+                .is_some_and(|items| items.contains(&owner))
         }
         _ => false,
     };
     if let Ok(mut children) = detached_children().lock() {
+        stopped |= owner == ChildOwner::ModelPrune && STOP_PRUNING.load(Ordering::Acquire);
         children.insert(pid, (owner, stopped));
     }
     if stopped {
@@ -1554,8 +1574,12 @@ fn cancel_children_where(wanted: impl Fn(&ChildOwner) -> bool) -> Result<usize, 
 /// 没有停止按钮，只有关窗才停得掉（GUI 审查 runs #2）。停下以后服务器上可能已经排上了作业，台账照常
 /// 记成"提交未确认"，由运行面板核对，不当作没提交。
 #[tauri::command]
-pub fn cancel_remote_submission(case: String) -> Result<usize, String> {
-    cancel_children_where(|owner| *owner == ChildOwner::Remote(Some(case.clone())))
+pub async fn cancel_remote_submission(case: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        cancel_children_where(|owner| *owner == ChildOwner::Remote(Some(case.clone())))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// 停掉"比较"页正在跑的 OpenBench 任务（安装或评估）。
@@ -1574,11 +1598,15 @@ pub(crate) fn cancel_remote_bench_children(host: &str) -> Result<usize, String> 
     )
 }
 pub(crate) fn cancel_remote_creation_children(key: &str) -> Result<usize, String> {
-    let mut cancelled = cancelled_creations()
+    cancel_request(ChildOwner::RemoteCreation(key.to_owned()))
+}
+
+pub(crate) fn cancel_request(request: ChildOwner) -> Result<usize, String> {
+    let mut cancelled = cancelled_requests()
         .lock()
-        .map_err(|_| "creation cancellation registry poisoned")?;
-    cancelled.insert(key.to_owned());
-    cancel_children_where(|owner| *owner == ChildOwner::RemoteCreation(key.to_owned()))
+        .map_err(|_| "request cancellation registry poisoned")?;
+    cancelled.insert(request.clone());
+    cancel_children_where(|owner| *owner == request)
 }
 
 // A publication spans several children. Stop must also cover the gaps between them.
@@ -1601,15 +1629,32 @@ impl PreparationToken {
 
 /// 停掉准备页正在跑的数据准备。返回终止的进程数；校验阶段可能没有可终止的准备进程。
 #[tauri::command]
-pub fn cancel_preparation() -> Result<usize, String> {
+pub async fn cancel_preparation() -> Result<usize, String> {
     PREPARATION_EPOCH.fetch_add(1, Ordering::AcqRel);
-    cancel_children_where(|owner| *owner == ChildOwner::Preparation)
+    tauri::async_runtime::spawn_blocking(move || {
+        cancel_children_where(|owner| *owner == ChildOwner::Preparation)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// 停掉正在跑的历史重跑。返回终止的进程数。
 #[tauri::command]
-pub fn history_replay_cancel() -> Result<usize, String> {
-    cancel_children_where(|owner| *owner == ChildOwner::Replay)
+pub async fn history_replay_cancel() -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        cancel_children_where(|owner| *owner == ChildOwner::Replay)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Only clear the marker once both the request and its cancellation have settled.
+pub(crate) fn finish_request(request: ChildOwner) -> Result<(), String> {
+    cancelled_requests()
+        .lock()
+        .map_err(|_| "request cancellation registry poisoned")?
+        .remove(&request);
+    Ok(())
 }
 
 /// 停掉正在跑的历史仓库同步（U01 `assistant_history_sync`）。返回终止的进程数；0 表示没有在跑的。
@@ -1620,20 +1665,15 @@ pub(crate) fn cancel_history_sync_children() -> Result<usize, String> {
 /// 历史重跑专用的 [`capture_async`]：它真的跑整段模型，原来走不登记的 `capture_untracked`：没有停止、关窗
 /// 不停、同一个算例还能再开一次（GUI 审查 G-04）。现在自成进程组并登记，同一时间只许一个。
 pub(crate) async fn capture_replay_async(args: Vec<String>) -> Result<String, String> {
-    {
-        let children = detached_children()
-            .lock()
-            .map_err(|_| "child process registry poisoned")?;
-        if children
-            .values()
-            .any(|(owner, _)| *owner == ChildOwner::Replay)
-        {
-            return Err("已经有一个历史重跑在进行，请等它结束或先停止它".into());
-        }
-    }
-    tauri::async_runtime::spawn_blocking(move || capture_with(&args, capture_replay))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        static REPLAY: Mutex<()> = Mutex::new(());
+        let _guard = REPLAY
+            .try_lock()
+            .map_err(|_| "已经有一个历史重跑在进行，请等它结束或先停止它".to_string())?;
+        capture_with(&args, capture_replay)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn capture_replay(args: &[String]) -> Result<String, String> {
@@ -3070,18 +3110,34 @@ pub fn forcing_datasets() -> Vec<String> {
 
 /// 重定向算例的输出目录至外部自定义路径（通过软链接连接 `<case>/out`）。
 #[tauri::command]
-pub fn redirect_output_dir(
+pub async fn redirect_output_dir(
     case_dir: String,
     target_dir: String,
 ) -> Result<serde_json::Value, String> {
-    let case_path = PathBuf::from(&case_dir);
+    tauri::async_runtime::spawn_blocking(move || {
+        let case_path = PathBuf::from(case_dir);
+        let target_path = PathBuf::from(target_dir);
+        with_case_writes(&[&case_path, &target_path], || {
+            redirect_case_output(&case_path, &target_path)
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn redirect_case_output(
+    case_path: &std::path::Path,
+    target_path: &std::path::Path,
+) -> Result<serde_json::Value, String> {
     let out_link = case_path.join("out");
-    let target_path = PathBuf::from(&target_dir);
+    if !target_path.is_absolute() || target_path.starts_with(&out_link) {
+        return Err("输出目录必须为独立的绝对路径".into());
+    }
 
     let out_canonical = out_link.canonicalize().unwrap_or_else(|_| out_link.clone());
     let target_canonical = target_path
         .canonicalize()
-        .unwrap_or_else(|_| target_path.clone());
+        .unwrap_or_else(|_| target_path.to_path_buf());
     if out_canonical == target_canonical {
         return Ok(serde_json::json!({
             "out": out_link.display().to_string(),
@@ -3089,7 +3145,7 @@ pub fn redirect_output_dir(
         }));
     }
 
-    std::fs::create_dir_all(&target_path).map_err(|e| {
+    std::fs::create_dir_all(target_path).map_err(|e| {
         format!(
             "无法创建输出目录 {}：{e} / cannot create output folder {}: {e}",
             target_path.display(),
@@ -3097,43 +3153,48 @@ pub fn redirect_output_dir(
         )
     })?;
 
-    if out_link.is_symlink() {
-        #[cfg(unix)]
-        let _ = std::fs::remove_file(&out_link);
-        #[cfg(windows)]
-        let _ = std::fs::remove_dir(&out_link);
-    } else if out_link.is_dir() {
-        let is_empty = std::fs::read_dir(&out_link)
-            .map(|mut entries| entries.next().is_none())
-            .unwrap_or(false);
-        if is_empty {
-            let _ = std::fs::remove_dir(&out_link);
-        } else {
-            return Err(format!(
-                "默认输出目录 {} 已存在且非空，未做链接 / the default output folder {} exists and is not empty; no link was made",
-                out_link.display(),
-                out_link.display()
-            ));
+    // Create the replacement first. In particular Windows may deny symlink
+    // creation without Developer Mode. Never remove a working link in that case.
+    let staged = case_path.join(format!(".out-link-{}", std::process::id()));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target_path, &staged)
+        .map_err(|e| format!("无法创建输出目录链接 {}: {e}", target_path.display()))?;
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_dir(target_path, &staged) {
+        if error.raw_os_error() != Some(1314) {
+            return Err(error.to_string());
+        }
+        // A local NTFS junction does not require the symlink privilege. Keep both
+        // paths outside the command text, including spaces and quotes.
+        let status = sidecar_command("powershell.exe")
+            .args(["-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:COLM_LINK -Target $env:COLM_TARGET | Out-Null"])
+            .env("COLM_LINK",&staged).env("COLM_TARGET",target_path)
+            .output().map_err(|e|e.to_string())?;
+        if !status.status.success() {
+            return Err(format!("无法创建输出目录链接，请检查 Windows 开发人员模式或符号链接权限 / Check Windows Developer Mode or symlink privileges: {error}"));
         }
     }
-
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&target_path, &out_link).map_err(|e| {
-        format!(
-            "无法创建输出目录软链接至 {}：{e} / cannot link the output folder to {}: {e}",
-            target_path.display(),
-            target_path.display()
-        )
-    })?;
-    #[cfg(windows)]
-    std::os::windows::fs::symlink_dir(&target_path, &out_link).map_err(|e| {
-        format!(
-            "无法创建输出目录软链接至 {}：{e} / cannot link the output folder to {}: {e}",
-            target_path.display(),
-            target_path.display()
-        )
-    })?;
-
+    let publish = (|| -> Result<(), String> {
+        if !out_link.is_symlink() && out_link.is_dir() {
+            std::fs::remove_dir(&out_link).map_err(|e| {
+                format!("默认输出目录非空或不可写 / output folder not empty or not writable: {e}")
+            })?;
+        } else if !out_link.is_symlink() && out_link.exists() {
+            return Err("输出路径已经存在且不是目录".into());
+        }
+        #[cfg(windows)]
+        if out_link.is_symlink() {
+            std::fs::remove_dir(&out_link).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&staged, &out_link).map_err(|e| e.to_string())
+    })();
+    if let Err(error) = publish {
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&staged);
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&staged);
+        return Err(error);
+    }
     Ok(serde_json::json!({
         "out": out_link.display().to_string(),
         "target": target_path.display().to_string(),
@@ -4788,6 +4849,7 @@ fn study_run_untracked(
     // 外层 CLI 会把这个变量原样传给委托出来的内层 CLI（std 子进程继承环境），所以冻结
     // 模型修订时持有研究锁的内层 CLI 写进 `run.lock` 的就是这个 ID。
     cmd.env(STUDY_RUN_ID_ENV, run_id);
+    let stale = read_study_lock(&study_dir);
     let mut child = colm_kernel::run::top_level_sidecar(&mut cmd)
         .args(args)
         .stdout(std::process::Stdio::piped())
@@ -4802,7 +4864,6 @@ fn study_run_untracked(
     // 只读研究目录的 run.lock，把本次运行第一次见到的身份记下来；取消裸锁时它是唯一能
     // 区分“这轮运行持有的锁”与“PID 被复用后出现的同名锁”的证据。启动前已经存在的锁快照
     // 用来排除陈旧锁，否则旧锁的 PID 被复用时仍会被当成这次启动的身份。
-    let stale = read_study_lock(&study_dir);
     spawn_study_lock_observer(&processes, &study_key, &study_dir, stale);
     let errs = drain_stderr(err);
     let mut last = None;
@@ -5587,7 +5648,12 @@ fn capture_untracked_with_env(args: &[String], env: &[(String, String)]) -> Resu
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", cli.display()))?;
-    let guard = register_child(child.id(), ChildOwner::Background);
+    let owner = if args.first().is_some_and(|command| command == "model-prune") {
+        ChildOwner::ModelPrune
+    } else {
+        ChildOwner::Background
+    };
+    let guard = register_child(child.id(), owner);
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if guard.stopped() {
         return Err("operation cancelled".into());

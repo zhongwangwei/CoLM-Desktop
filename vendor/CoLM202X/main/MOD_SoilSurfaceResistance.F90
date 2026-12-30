@@ -222,11 +222,13 @@ CONTAINS
       ELSE
          ! TR13, Eqs. (A2), (A7), (A8) and (A10):
          ! dw = -hk*(m-1)/(k*m*(theta_s-theta_r))*S**(-1/m)*(1-S**(1/m))**(-m)
-         ! where k=alpha_vgm, S=(1+(-k*smp_node)**(n))**(-m), m=m_vgm=1-1/n_vgm
+         ! where k=1000*alpha_vgm [1/m], S=(1+(-k*smp_node)**(n))**(-m), m=m_vgm=1-1/n_vgm
          m_vgm = 1. - 1./n_vgm(1)
-         S     = (1. + (- alpha_vgm(1)*smp_node)**(n_vgm(1)))**(-m_vgm)
-         dw    = -hk*(m_vgm-1.)/(alpha_vgm(1)*m_vgm*(porsl(1)-theta_r(1))) &
-               * S**(-1./m_vgm)*(1.-S**(1./m_vgm))**(-m_vgm)
+         S     = 1._r8 + max(0._r8, -(alpha_vgm(1)*1000._r8)*smp_node)**n_vgm(1)
+         S     = S**(-m_vgm)
+         S     = max(1.e-12_r8, min(1._r8 - 1.e-12_r8, S))
+         dw    = -hk*(m_vgm-1.)/((alpha_vgm(1)*1000._r8)*m_vgm*(porsl(1)-theta_r(1))) &
+               * S**(-1./m_vgm)*max(1.e-12_r8, 1.-S**(1./m_vgm))**(-m_vgm)
       ENDIF
 
       SELECTCASE (DEF_RSS_SCHEME)

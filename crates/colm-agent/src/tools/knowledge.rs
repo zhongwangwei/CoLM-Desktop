@@ -8,6 +8,12 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let metadata = path.symlink_metadata()?;
+    ensure!(metadata.is_file(), "knowledge input must be a regular file");
+    ensure!(
+        metadata.len() <= limit,
+        "file exceeds knowledge check limit"
+    );
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(limit + 1)

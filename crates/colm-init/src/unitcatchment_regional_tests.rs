@@ -177,3 +177,24 @@ fn coverage_requires_only_cells_routed_by_the_full_network() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn invalid_network_indices_are_rejected_before_traversal() {
+    for (next, touched, bifurcation) in [
+        (2, &[true][..], None),
+        (0, &[][..], None),
+        (0, &[true][..], Some((&[1][..], &[][..]))),
+    ] {
+        assert!(super::select(
+            &[next],
+            &[(vec![1], vec![1])],
+            1,
+            1,
+            touched,
+            bifurcation,
+            None,
+            true
+        )
+        .is_err());
+    }
+}

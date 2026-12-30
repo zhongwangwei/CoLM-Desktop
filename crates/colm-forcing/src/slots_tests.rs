@@ -54,6 +54,19 @@ fn urban_plumber_fills_both_wind_slots() {
 }
 
 #[test]
+fn cf_vector_wind_never_collapses_to_a_single_component() {
+    let mut vars = urban_plumber();
+    vars[4] = "eastward_wind".into();
+    vars[5] = "northward_wind".into();
+    let slots = ok(&vars);
+    assert_eq!(&slots.names()[4..6], ["eastward_wind", "northward_wind"]);
+    vars.remove(4);
+    assert!(!resolve(&vars).1.is_empty());
+    vars[4] = "Wind_N".into();
+    assert!(!ok(&vars).wind_is_vector());
+}
+
+#[test]
 fn only_northward_wind_gets_an_implicit_eastward_component() {
     let mut vars = urban_plumber();
     vars.extend(v(&["Wind", "spd_10m", "V10", "custom_v"]));

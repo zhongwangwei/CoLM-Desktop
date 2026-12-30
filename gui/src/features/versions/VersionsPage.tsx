@@ -38,7 +38,7 @@ import VersionHub from './VersionHub';
 import { hubMethods, hubResearchEntry, studyResearchEntry, type HubMethod } from './hub-methods';
 import { SaveBadge } from '../../components/SaveBadge';
 import { saveStateText, type SaveState } from '../../lib/save-status';
-import ParameterDialog from './ParameterDialog';
+import ParameterDialog, { literalNumber } from './ParameterDialog';
 import { setupHandledKeys } from './scientific-setup';
 import { compatibleKernel } from '../runs/run-model';
 import { effectiveModelFields } from '../cases/case-model';
@@ -1533,6 +1533,10 @@ export default function VersionsPage() {
                         const r = group[0]!;
                         const many = group.length > 2;
                         const values = group.map((x) => x.value);
+                        const numeric = values.map(literalNumber);
+                        const summary = numeric.every((value) => value !== null)
+                          ? `${values[numeric.indexOf(Math.min(...numeric))]} … ${values[numeric.indexOf(Math.max(...numeric))]}`
+                          : [...new Set(values)].join(', ');
                         return (many ? [r] : group).map((row) => (
                           <tr key={many ? key : parameterKey(row)}>
                             <td>
@@ -1572,9 +1576,7 @@ export default function VersionsPage() {
                             </td>
                             <td>
                               <code>
-                                {many
-                                  ? `${values.reduce((a, b) => (Number(a) <= Number(b) ? a : b))} … ${values.reduce((a, b) => (Number(a) >= Number(b) ? a : b))}`
-                                  : row.value}
+                                {many ? summary : row.value}
                                 {row.unit ? ` ${row.unit}` : ''}
                               </code>
                             </td>

@@ -224,6 +224,15 @@ fn global_export_rows_follow_the_group_runs_flag() {
         .unwrap();
     assert!(csv.contains("member_count"));
     assert_eq!(csv.lines().count(), 2, "{csv}");
+    let projects = history
+        .export_csv(&Query {
+            group_runs: true,
+            group_projects: true,
+            ..Query::default()
+        })
+        .unwrap();
+    assert!(!projects.contains("member_count"));
+    assert_eq!(projects.lines().count(), 2);
     // 审计导出（GUI `history_export` 现在强制 group_runs=false）必须一条操作一行。
     let audit = history
         .export_csv(&Query {
@@ -1347,4 +1356,91 @@ fn provenance_summary_keeps_stage_resources_without_copying_unbounded_arguments(
     assert_eq!(reference["summary"]["execution_launches"][0]["ranks"], 2);
     assert!(reference["summary"]["execution_launches"][0]["args"].is_null());
     assert!(serde_json::to_vec(&reference).unwrap().len() < 4096);
+}
+
+#[test]
+fn project_activity_date_uses_latest_event_while_retaining_start() {
+    let h = ledger();
+    for (case, start, end) in [
+        ("/older/site", 1, 500),
+        ("/newer/site", 100, 200),
+        ("/older/other", 10, 11),
+    ] {
+        let mut event = Event::start("run");
+        event.time_ms = Some(start);
+        event.case_path = Some(case.into());
+        let mut done = event.next(EventPhase::Finished, "completed");
+        done.time_ms = Some(end);
+        h.append_batch(&[event, done]).unwrap();
+    }
+    let mut query = Query {
+        group_projects: true,
+        ..Query::default()
+    };
+    let first = h.query(&query).unwrap().items.remove(0);
+    assert_eq!(first.latest.time_ms, Some(500));
+    assert_eq!(first.started_ms, Some(1));
+    query.from_ms = Some(490);
+    assert_eq!(h.query(&query).unwrap().total, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn grouped_projects_and_study_tracking_resolve_aliases_on_both_sides() {
+    let dir = Temp::new();
+    let actual = dir.0.join("project");
+    let alias = dir.0.join("alias");
+    std::fs::create_dir_all(actual.join(".colm/studies/id")).unwrap();
+    std::os::unix::fs::symlink(&actual, &alias).unwrap();
+    for (left, right) in [(&actual, &alias), (&alias, &actual)] {
+        let h = ledger();
+        let mut study = Event::start("study-run");
+        study.case_path = Some(left.join(".colm/studies/id").to_string_lossy().into_owned());
+        h.append(&study).unwrap();
+        assert!(h.tracks_study(&right.join(".colm/studies/id")).unwrap());
+        let mut event = Event::start("run");
+        event.case_path = Some(right.join("case").to_string_lossy().into_owned());
+        h.append(&event).unwrap();
+        let page = h
+            .query(&Query {
+                group_projects: true,
+                ..Query::default()
+            })
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(
+            page.items[0].project_group.as_ref().unwrap().members.len(),
+            2
+        );
+    }
+}
+
+#[test]
+fn windows_shells_and_attached_curl_credentials_are_redacted() {
+    for (program, flag) in [
+        (r"C:\bin\PowerShell.exe", "-command"),
+        ("pwsh.EXE", "-Enc"),
+        ("CMD.EXE", "/C"),
+    ] {
+        let mut command = Command {
+            program: program.into(),
+            argv: vec![flag.into(), "secret".into()],
+            cwd: None,
+        };
+        command.sanitize().unwrap();
+        assert_eq!(command.argv[1], "[REDACTED]");
+    }
+    let mut curl = Command {
+        program: r"C:\bin\CURL.EXE".into(),
+        argv: vec![
+            "--user=secret".into(),
+            "-usecret".into(),
+            "-Hsecret".into(),
+            "--proxy-user".into(),
+            "secret".into(),
+        ],
+        cwd: None,
+    };
+    curl.sanitize().unwrap();
+    assert!(!curl.argv.join(" ").contains("secret"));
 }

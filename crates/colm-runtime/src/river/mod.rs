@@ -2198,7 +2198,11 @@ fn bifurcation_substep(
         &mut run.state.veloc,
         &mut run.state.momen,
     );
-    run.state.wdsrf_prev.copy_from_slice(wdsrf);
+    for (i, &dt) in dt_cells.iter().enumerate() {
+        if dt > 0.0 {
+            run.state.wdsrf_prev[i] = wdsrf[i];
+        }
+    }
     let levels = run.bif.levels;
     for (p, &active) in flux.active.iter().enumerate() {
         if !active {

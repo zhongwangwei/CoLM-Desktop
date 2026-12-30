@@ -516,3 +516,34 @@ fn record_intervals_reject_labels_off_the_frequency_boundary() {
         "unexpected error: {error}"
     );
 }
+
+#[test]
+fn yearly_noon_labels_override_stale_daily_declaration() {
+    let yearly = labels_of(
+        SimulationWindow {
+            start_year: 2006,
+            end_year: 2009,
+            end_julian_day: 1,
+            ..cn_cng_window()
+        },
+        HistoryFrequency::Yearly,
+    );
+    let resolution = classify_frequency(&yearly, Some(HistoryFrequency::Daily), None).unwrap();
+    assert_eq!(resolution.frequency, HistoryFrequency::Yearly);
+    assert_eq!(resolution.mismatch(), Some(HistoryFrequency::Daily));
+}
+
+#[test]
+fn one_day_terminal_fragment_does_not_turn_yearly_into_daily() {
+    let labels = labels_of(
+        SimulationWindow {
+            end_year: 2009,
+            end_julian_day: 2,
+            ..cn_cng_window()
+        },
+        HistoryFrequency::Yearly,
+    );
+    assert_eq!(labels.len(), 2);
+    let result = classify_frequency(&labels, Some(HistoryFrequency::Yearly), None).unwrap();
+    assert_eq!(result.frequency, HistoryFrequency::Yearly);
+}

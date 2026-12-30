@@ -169,3 +169,13 @@ fn topmodel_baseflow_uses_the_water_table_after_recharge() {
 
     assert_eq!(state.subsurface_runoff_mm_s, expected);
 }
+
+#[test]
+fn negative_recharge_continues_below_the_bottom_interface() {
+    let mut column = groundwater_input();
+    column.water_table_depth_m = 0.59;
+    column.recharge_mm_s = -1.0;
+    let state = update_groundwater(column).unwrap();
+    let yield_ = specific_yield(0.4, 0.59, -100.0, 4.0);
+    assert!((state.water_table_depth_m - (0.59 + 0.01 / yield_)).abs() < 1e-12);
+}

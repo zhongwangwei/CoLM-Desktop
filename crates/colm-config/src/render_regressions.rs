@@ -27,7 +27,9 @@ fn shared_prefix_suppresses_default_application_and_clears_old_modules() {
     let root = root("modules");
     let mut loaded = parse_config_str(SHARED).unwrap();
     loaded.config.modules.cdr = Some(serde_json::json!({"enabled": true}));
-    loaded.config.modules.hybrid = Some(serde_json::json!({"slot": "pft"}));
+    loaded.config.modules.hybrid = Some(
+        serde_json::json!({"slot":[{"name":"land_class","kind":"param","features":["temp"],"outputs":[{"name":"alpha"}],"model":"model.onnx","sha256":"0".repeat(64)}]}),
+    );
     let rendered = render_project(&loaded, Some(&root)).unwrap();
     let read = |i: usize| {
         toml::from_str::<toml::Value>(
@@ -82,6 +84,109 @@ fn shared_prefix_rejects_an_experiment_named_spinup_before_writing() {
 }
 
 #[test]
+fn shared_prefix_checks_effective_names_before_writing() {
+    let root = root("unsafe-prefix");
+    for change in [
+        "case.namelist_overrides.DEF_CASE_NAME: '../outside'",
+        "modules.tuning.def_case_name: invalid/name",
+        "case.namelist_overrides.DEF_CASE_NAME: 12",
+        "case.namelist_overrides.DEF_CASE_NAME: different",
+    ] {
+        let loaded = parse_config_str(&format!(
+            "{SHARED}experiments: [{{id: branch, overrides: {{{change}}}}}]"
+        ))
+        .unwrap();
+        let report = validate_config(&loaded, false);
+        assert!(
+            report.errors.iter().any(|e| e.contains("DEF_CASE_NAME")),
+            "{report:?}"
+        );
+        assert!(render_project(&loaded, Some(&root)).is_err(), "{change}");
+        assert!(!root.exists());
+    }
+}
+
+#[test]
+fn scheduler_rejects_unsupported_engines_before_writing() {
+    let root = root("unsupported-engines");
+    for target in ["slurm", "pbs", "lsf"] {
+        for field in ["engine", "preprocessors"] {
+            for yaml in [
+                SHARED.replace("slurm", &format!("{target}, {field}: fortran")),
+                format!(
+                    "{}experiments: [{{id: branch, overrides: {{execution.{field}: fortran}}}}]",
+                    SHARED.replace("slurm", target)
+                ),
+            ] {
+                let loaded = parse_config_str(&yaml).unwrap();
+                assert!(!validate_config(&loaded, false).ok);
+                assert!(render_project(&loaded, Some(&root)).is_err());
+                assert!(!root.exists());
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn branch_uses_override_and_refuses_linked_cleanup_paths() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let root = root("renamed");
+    let yaml = SHARED.replace(
+        "  kind: unstructured",
+        "  kind: unstructured\n  namelist_overrides: {def_CASE_name: renamed}",
+    );
+    let loaded = parse_config_str(&format!(
+        "{yaml}modules: {{tuning: {{DEF_CASE_NAME: ignored}}}}"
+    ))
+    .unwrap();
+    let cases = render_project(&loaded, Some(&root)).unwrap().cases;
+    let restart = cases[0].dir.join("out/renamed/restart/2015-001-00000");
+    fs::create_dir_all(&restart).unwrap();
+    let file = "renamed_restart_2015-001-00000_lc2015.nc";
+    fs::write(restart.join(file), "x").unwrap();
+    let exe = root.join("bin/colm-rs");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, "#!/bin/bash\nexit 0\n").unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = || {
+        std::process::Command::new("bash")
+            .arg(root.join("scripts/branch_from_spinup.sbatch"))
+            .output()
+            .unwrap()
+    };
+    let output = run();
+    assert!(output.status.success(), "{output:?}");
+    let target = cases[1].dir.join("out/renamed");
+    assert!(target.join("restart/2015-001-00000").join(file).is_file());
+    let outside = root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), "owned").unwrap();
+    for path in [
+        target.join("history"),
+        target.join("restart"),
+        target.clone(),
+        cases[1].dir.join("out"),
+        cases[1].dir.clone(),
+        root.join("cases"),
+    ] {
+        let saved = path.with_extension("saved");
+        fs::rename(&path, &saved).unwrap();
+        symlink(&outside, &path).unwrap();
+        if path == cases[1].dir || path == root.join("cases") {
+            assert!(render_project(&loaded, Some(&root)).is_err());
+        }
+        let result = run();
+        assert!(!result.status.success(), "{path:?} {result:?}");
+        assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "owned");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+        fs::remove_file(&path).unwrap();
+        fs::rename(&saved, &path).unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn scheduler_preflight_and_segments_use_the_actual_case_mode() {
     for (target, ext) in [("slurm", "sbatch"), ("pbs", "pbs"), ("lsf", "lsf")] {
         for mode in ["catchment", "unstructured"] {
@@ -92,7 +197,9 @@ fn scheduler_preflight_and_segments_use_the_actual_case_mode() {
                     .replace("unstructured", mode),
             )
             .unwrap();
-            loaded.config.modules.hybrid = Some(serde_json::json!({"slot": "pft"}));
+            loaded.config.modules.hybrid = Some(
+                serde_json::json!({"slot":[{"name":"land_class","kind":"param","features":["temp"],"outputs":[{"name":"alpha"}],"model":"model.onnx","sha256":"0".repeat(64)}]}),
+            );
             let first = render_project(&loaded, Some(&root)).unwrap();
             assert!(first.cases[1].dir.join("case_2015.nml").exists());
             loaded.config.time.segment = SegmentMode::None;
@@ -545,4 +652,216 @@ fn exported_inline_cutoffs_keep_custom_dates_and_seconds() {
         assert!(after.contains(&format!("%spinup_{field}\n")), "{after}");
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn shared_prefix_rejects_incompatible_experiment_topology_before_rendering() {
+    let root = root("shared-topology");
+    for change in [
+        "case.physics.crop: true",
+        "case.physics.bgc.enabled: true",
+        "case.namelist_overrides.def_use_bgc: true",
+        "modules.tuning.DEF_USE_BGC: true",
+        "case.physics.riverlake.enabled: false",
+        "case.namelist_overrides.DEF_USE_GridRiverLakeFlow: false",
+        "case.physics.riverlake.file: other.nc",
+        "case.namelist_overrides.DEF_UnitCatchment_regional: true",
+        "case.subgrid: pft",
+        "case.land_cover: usgs",
+        "case.unstructured.mesh_file: other.nc",
+    ] {
+        let loaded = parse_config_str(&format!(
+            "{SHARED}\nexperiments:\n  - id: branch\n    overrides: {{{change}}}\n"
+        ))
+        .unwrap();
+        let report = validate_config(&loaded, false);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("shared_prefix") && e.contains("branch")),
+            "{change}: {:?}",
+            report.errors
+        );
+        assert!(render_project(&loaded, Some(&root)).is_err(), "{change}");
+        assert!(!root.exists());
+    }
+}
+
+#[test]
+fn grid_river_defaults_only_apply_to_grid_cases() {
+    use crate::schema::CaseKind;
+    let mut cfg = parse_config_str(SHARED).unwrap().config;
+    for (kind, expected) in [
+        (CaseKind::LatLon, true),
+        (CaseKind::Unstructured, true),
+        (CaseKind::Catchment, false),
+        (CaseKind::SinglePoint, false),
+    ] {
+        cfg.case.kind = kind;
+        assert_eq!(crate::validate::grid_river_enabled(&cfg).unwrap(), expected);
+    }
+}
+
+#[test]
+fn shared_prefix_compares_effective_switches_and_prepares_grid_rivers() {
+    for (tag, settings, branch, enabled) in [
+        (
+            "grid-default",
+            "",
+            "case.physics.riverlake.enabled: true, case.physics.riverlake.regional: false, \
+             case.physics.bgc.enabled: false",
+            true,
+        ),
+        (
+            "grid-disabled",
+            "  namelist_overrides: {def_use_gridriverlakeflow: false, DEF_USE_BGC: false}",
+            "case.physics.riverlake.file: unused.nc, case.physics.bgc.enabled: true, \
+             modules.tuning.def_use_bgc: true",
+            false,
+        ),
+    ] {
+        let root = root(tag);
+        let yaml = SHARED.replace(
+            "kind: unstructured",
+            &format!("kind: unstructured\n{settings}"),
+        );
+        let loaded = parse_config_str(&format!(
+            "{yaml}\nexperiments:\n  - id: branch\n    overrides: {{{branch}}}\n"
+        ))
+        .unwrap();
+        let report = validate_config(&loaded, false);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        render_project(&loaded, Some(&root)).unwrap();
+        let prep = fs::read_to_string(root.join("scripts/prep.sbatch")).unwrap();
+        assert_eq!(prep.contains("--grid-river"), enabled, "{prep}");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn scheduler_prepares_and_runs_each_experiment_with_its_own_crop_setting() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = root("experiment-crop");
+    let yaml = SHARED
+        .replace(
+            "kind: unstructured",
+            "kind: unstructured\n  subgrid: pft\n  physics: {crop: true, bgc: {enabled: true}}",
+        )
+        .replace("mode: shared_prefix", "mode: off")
+        .replace("segment: yearly", "segment: none");
+    let loaded = parse_config_str(&format!(
+        "{yaml}\nexperiments:\n  - id: crop\n  - id: plain\n    overrides: {{case.physics.crop: false, case.namelist_overrides.DEF_CASE_NAME: variant}}\n"
+    )).unwrap();
+    render_project(&loaded, Some(&root)).unwrap();
+    fs::create_dir_all(root.join("bin")).unwrap();
+    for name in ["mksrfdata-rs", "mkinidata-rs", "colm-rs", "srun"] {
+        let exe = root.join("bin").join(name);
+        fs::write(&exe, "#!/bin/bash\necho \"$*\" >> \"$LOG\"\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let log = root.join("log");
+    let run = |script: &str, args: &[&str]| {
+        let output = std::process::Command::new("bash")
+            .arg(root.join("scripts").join(script))
+            .args(args)
+            .env("LOG", &log)
+            .env("PATH", format!("{}/bin:/usr/bin:/bin", root.display()))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    run("prep.sbatch", &[]);
+    for case in ["demo_crop", "demo_plain"] {
+        let dir = root.join("cases").join(case);
+        run("run_segment.sbatch", &[dir.to_str().unwrap(), "all"]);
+    }
+    assert!(root.join("cases/demo_plain/out/variant/history").is_dir());
+    let calls = fs::read_to_string(log).unwrap();
+    for case in ["demo_crop", "demo_plain"] {
+        let lines: Vec<_> = calls.lines().filter(|line| line.contains(case)).collect();
+        assert_eq!(lines.len(), 4, "{calls}");
+        for line in lines {
+            assert_eq!(line.contains("--crop"), case == "demo_crop", "{line}");
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn scheduler_rejects_fortran_and_incompatible_experiment_launchers_before_writes() {
+    let target = root("unsupported-launcher");
+    for field in [
+        "execution.preprocessors: fortran",
+        "execution.engine: fortran",
+        "execution.target: pbs",
+        "name: renamed",
+    ] {
+        let loaded = parse_config_str(&format!(
+            "{SHARED}\nexperiments: [{{id: exp, overrides: {{{field}}}}}]"
+        ))
+        .unwrap();
+        assert!(!validate_config(&loaded, false).ok, "{field}");
+        assert!(render_project(&loaded, Some(&target)).is_err(), "{field}");
+        assert!(!target.exists());
+    }
+}
+
+#[test]
+fn forcing_overrides_preserve_inline_entries_and_group_end_comments() {
+    let root = root("inline-overrides");
+    fs::create_dir_all(&root).unwrap();
+    let input = root.join("src.nml");
+    let mut cfg = parse_config_str(SHARED).unwrap().config;
+    let forcing = cfg.forcing.as_mut().unwrap();
+    forcing.preset = None;
+    forcing.file = Some(input.to_string_lossy().into_owned());
+    forcing.regional = Some(true);
+    forcing
+        .overrides
+        .insert("DEF_forcing%dtime".into(), 3600.into());
+    for end in ["&end", "/ ! done"] {
+        fs::write(&input,format!("&nl_colm_forcing\n DEF_forcing%regional=.false., DEF_forcing%nvar=8 ! retained\n{end}\n")).unwrap();
+        let text = crate::render_forcing_nml(&cfg).unwrap().unwrap();
+        let doc = colm_namelist::parse(&text).unwrap();
+        assert_eq!(
+            doc.get("DEF_forcing%nvar"),
+            Some(&colm_namelist::Value::Int(8))
+        );
+        assert_eq!(
+            doc.get("DEF_forcing%dtime"),
+            Some(&colm_namelist::Value::Int(3600))
+        );
+        assert_eq!(
+            doc.get("DEF_forcing%regional"),
+            Some(&colm_namelist::Value::Bool(true))
+        );
+        assert!(text.contains("! retained"));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn local_input_paths_include_experiments_and_hybrid_models() {
+    let yaml = SHARED.replace("mode: shared_prefix", "mode: off");
+    let mut loaded = parse_config_str(&format!("{yaml}\nexperiments: [{{id: alt, overrides: {{case.unstructured.mesh_file: missing-experimental-mesh.nc}}}}]")).unwrap();
+    let errors = validate_config(&loaded, true).errors;
+    assert!(
+        errors
+            .iter()
+            .any(|msg| msg.contains("missing-experimental-mesh.nc") && msg.contains("alt")),
+        "{errors:?}"
+    );
+    loaded.config.modules.hybrid = Some(
+        serde_json::json!({"slot":[{"name":"land_class","kind":"param","features":["temp"],"outputs":[{"name":"alpha"}],"model":"model.onnx","sha256":"0".repeat(64)}]}),
+    );
+    let text = crate::render::case_hybrid(&loaded.config).unwrap().unwrap();
+    let toml: toml::Value = toml::from_str(&text).unwrap();
+    assert_eq!(
+        toml["slot"][0]["model"].as_str(),
+        std::path::absolute("model.onnx").unwrap().to_str()
+    );
+    loaded.config.modules.hybrid = Some(serde_json::json!({"slot": "invalid"}));
+    assert!(!validate_config(&loaded, false).ok);
 }

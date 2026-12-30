@@ -39,7 +39,7 @@ pub struct CatchmentSetup<'a> {
 }
 
 /// basin history 的累加器（`MOD_Catch_Hist`：`a_*` 与 `nac_basin`，起点都是 `spval`）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct BasinHistory {
     steps: usize,
     wdsrf_bsn: Vec<f64>,
@@ -77,7 +77,79 @@ impl BasinHistory {
         }
     }
 
-    fn flush(&mut self) {
+    // 保存原始累加值而非写历史时的均值。流域、单元与 HRU 的顺序不同，分别使用独立维度。
+    fn write(&self, file: &mut netcdf::FileMut, ntacc: &[f64]) -> Result<()> {
+        for (name, dim, values) in [
+            ("ntacc_bsn", "acc_basin", ntacc),
+            ("a_wdsrf_bsn", "acc_basin", &self.wdsrf_bsn),
+            ("a_veloc_riv", "acc_basin", &self.veloc_riv),
+            ("a_discharge", "acc_basin", &self.discharge),
+            ("a_xsubs_elm", "basin", &self.xsubs_elm),
+            ("a_wdsrf_bsnhru", "acc_bsnhru", &self.wdsrf_bsnhru),
+            ("a_veloc_bsnhru", "acc_bsnhru", &self.veloc_bsnhru),
+            ("a_xsubs_hru", "hydrounit", &self.xsubs_hru),
+            ("a_volresv", "acc_reservoir", &self.volresv),
+            ("a_qresv_in", "acc_reservoir", &self.qresv_in),
+            ("a_qresv_out", "acc_reservoir", &self.qresv_out),
+        ] {
+            if !values.is_empty() {
+                if file.dimension(dim).is_none() {
+                    file.add_dimension(dim, values.len())?;
+                }
+                file.add_variable::<f64>(name, &[dim])?
+                    .put_values(values, ..)?;
+            }
+        }
+        file.add_variable::<u64>("nac_basin", &[])?
+            .put_value(self.steps as u64, ())?;
+        Ok(())
+    }
+
+    fn restore(&mut self, file: &netcdf::File, steps: usize, ntacc: &mut [f64]) -> Result<()> {
+        let count = file
+            .variable("nac_basin")
+            .context("missing basin history in an open restart window")?;
+        ensure!(count.dimensions().is_empty(), "nac_basin must be a scalar");
+        let count = count.get_value::<u64, _>(())?;
+        ensure!(
+            count == steps as u64,
+            "basin history has {count} steps, land history has {steps}"
+        );
+        for (name, values) in [
+            ("ntacc_bsn", ntacc),
+            ("a_wdsrf_bsn", &mut self.wdsrf_bsn),
+            ("a_veloc_riv", &mut self.veloc_riv),
+            ("a_discharge", &mut self.discharge),
+            ("a_xsubs_elm", &mut self.xsubs_elm),
+            ("a_wdsrf_bsnhru", &mut self.wdsrf_bsnhru),
+            ("a_veloc_bsnhru", &mut self.veloc_bsnhru),
+            ("a_xsubs_hru", &mut self.xsubs_hru),
+            ("a_volresv", &mut self.volresv),
+            ("a_qresv_in", &mut self.qresv_in),
+            ("a_qresv_out", &mut self.qresv_out),
+        ] {
+            let variable = file.variable(name);
+            if values.is_empty() && variable.is_none() {
+                continue;
+            }
+            let variable =
+                variable.with_context(|| format!("missing basin history accumulator {name}"))?;
+            ensure!(
+                variable.dimensions().len() == 1 && variable.len() == values.len(),
+                "incompatible basin history shape for {name}"
+            );
+            variable.get_values_into(values, ..)?;
+        }
+        self.steps = steps;
+        Ok(())
+    }
+
+    fn finish_record(&mut self, natural_boundary: bool, ntacc: &mut [f64]) {
+        // 末段均值已写出，但重启仍需与陆面 raw_at_end 一样保留未结束窗口的原始和。
+        if !natural_boundary {
+            return;
+        }
+        ntacc.fill(0.0);
         self.steps = 0;
         for values in [
             &mut self.wdsrf_bsn,
@@ -387,7 +459,7 @@ impl CatchmentRuntime {
         acc1d(&m.reservoir_flow.qresv_out_ta, &mut h.qresv_out);
     }
 
-    /// `hist_basin_out`：写一条记录（`<case>_hist_basin_<suffix>.nc`），然后清零。
+    /// `hist_basin_out`：写一条记录（`<case>_hist_basin_<suffix>.nc`），自然边界才清零。
     pub fn write_history(
         &mut self,
         directory: &Path,
@@ -581,9 +653,24 @@ impl CatchmentRuntime {
         }
         file.close()
             .with_context(|| format!("cannot close {}", path.display()))?;
-        self.model.acc.ntacc_bsn.fill(0.0);
-        self.history.flush();
+        self.history
+            .finish_record(record.natural_boundary, &mut self.model.acc.ntacc_bsn);
         Ok(path)
+    }
+
+    /// 仅在陆面旁车确认窗口尚未结束时恢复。已结束的窗口从零重开。
+    pub fn restore_history(&mut self, path: &Path, steps: usize) -> Result<()> {
+        let file = netcdf::open(path)?;
+        let elements = file
+            .variable("acc_elements")
+            .context("open catchment window lacks basin history, restart at a history boundary")?
+            .get_values::<i64, _>(..)?;
+        ensure!(
+            elements == self.model.topology.elements,
+            "basin history element order has changed"
+        );
+        self.history
+            .restore(&file, steps, &mut self.model.acc.ntacc_bsn)
     }
 
     /// `WRITE_CatchTimeVariables`，并把非湖 patch 的湖层写进刚写好的各块时间重启。
@@ -605,6 +692,13 @@ impl CatchmentRuntime {
             &self.model.state,
             compression_level,
         )?;
+        if self.history.steps > 0 {
+            let mut file = netcdf::append(basin_path)?;
+            file.add_variable::<i64>("acc_elements", &["basin"])?
+                .put_values(&self.model.topology.elements, ..)?;
+            self.history.write(&mut file, &self.model.acc.ntacc_bsn)?;
+            file.close()?;
+        }
         for (path, range) in block_restarts {
             let mut file =
                 netcdf::append(path).with_context(|| format!("cannot open {}", path.display()))?;
@@ -809,4 +903,42 @@ pub fn basin_restart_path(directory: &Path, name: &str, label: &str, year: i64) 
     directory
         .join(label)
         .join(format!("{name}_restart_basin_{label}_lc{year:04}.nc"))
+}
+
+#[test]
+fn basin_history_requires_matching_land_steps_and_retains_substeps() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("colm-basin-history-{}.nc", std::process::id()));
+    for reservoirs in [0, 1] {
+        let mut file = netcdf::create(&path)?;
+        let mut history = BasinHistory::new(2, 1, 3, 2, reservoirs);
+        history.steps = 2;
+        history.discharge = vec![3.5, 4.5];
+        history.xsubs_hru = vec![0.0, -5.0];
+        history.volresv.fill(7.0);
+        let mut substeps = [9.0, 12.0];
+        history.finish_record(false, &mut substeps);
+        history.write(&mut file, &substeps)?;
+        file.close()?;
+        let file = netcdf::open(&path)?;
+        let mut restored = BasinHistory::new(2, 1, 3, 2, reservoirs);
+        let mut ntacc = [0.0; 2];
+        assert!(restored.restore(&file, 1, &mut ntacc).is_err());
+        let mut wrong_topology = BasinHistory::new(2, 1, 3, 2, 1 - reservoirs);
+        assert!(wrong_topology.restore(&file, 2, &mut ntacc).is_err());
+        restored.restore(&file, 2, &mut ntacc)?;
+        assert_eq!(restored, history);
+        assert_eq!(ntacc, [9.0, 12.0]);
+        // One more step must give the same mean as continuing without a restart.
+        for sums in [&mut history, &mut restored] {
+            acc1d(&[1.0, 3.0], &mut sums.discharge);
+            sums.steps += 1;
+        }
+        assert_eq!(mean(&restored.discharge, restored.steps), [1.5, 2.5]);
+        assert_eq!(restored, history);
+        restored.finish_record(true, &mut ntacc);
+        assert_eq!(restored, BasinHistory::new(2, 1, 3, 2, reservoirs));
+        assert_eq!(ntacc, [0.0, 0.0]);
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
 }

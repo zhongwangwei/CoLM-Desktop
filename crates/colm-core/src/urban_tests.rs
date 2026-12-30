@@ -85,15 +85,16 @@ fn urban_geometry_matches_fraction_height_and_layer_rules() {
         2,
     )
     .unwrap();
-    assert_eq!(state.roof_fraction, vec![0.7, 0.3]);
+    assert!((state.roof_fraction[0] - 0.25).abs() < 1e-14);
+    assert_eq!(state.roof_fraction[1], 0.3);
     assert_eq!(state.roof_height_m, vec![8.0, 5.0]);
-    assert_eq!(state.building_height_to_width, vec![1.0, 2.0]);
+    assert_eq!(state.building_height_to_width, vec![0.8, 0.5]);
     assert_eq!(state.pervious_road_fraction, vec![1.0, 0.4]);
     assert_eq!(state.water_fraction, vec![0.2, 0.0]);
-    assert!((state.tree_fraction[0] - 0.3).abs() < 1e-14);
+    assert!((state.tree_fraction[0] - 0.75).abs() < 1e-14);
     assert!((state.tree_fraction[1] - 0.3).abs() < 1e-14);
     assert!((state.patch_tree_fraction[0] - 0.3).abs() < 1e-14);
-    assert!((state.patch_tree_fraction[1] - 0.3).abs() < 1e-14);
+    assert!((state.patch_tree_fraction[1] - 0.75).abs() < 1e-14);
     assert_eq!(state.tree_top_m, vec![8.0, 2.0]);
     assert_eq!(state.tree_bottom_m, vec![1.0, 1.0]);
     assert_eq!(state.roof_node_depth_m, vec![0.25, 0.5, 0.75, 1.5]);

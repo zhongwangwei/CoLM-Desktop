@@ -2532,7 +2532,7 @@ ENDIF
                   zwt = zi_soisno(j)
                ENDIF
             ENDDO
-            IF (qcharge_tot > 0.) zwt = max(0.,zwt - qcharge_tot/1000./rous)
+            IF (qcharge_tot < 0.) zwt = max(0.,zwt - qcharge_tot/1000./rous)
          ENDIF
       ENDIF
 

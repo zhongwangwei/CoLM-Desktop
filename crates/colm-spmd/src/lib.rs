@@ -15,7 +15,7 @@
 //! 占用时改分块流式发送（Phase 4 的任务，不在本模块假装支持）。
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -259,6 +259,15 @@ impl Comms {
         // 每轮都重新读端点文件。被 kill 掉的旧运行会留下指向旧端口的端点文件；若只在开头
         // 读一次、之后一直重试同一个地址，root 覆盖文件后 worker 仍然连不上（bd 上实测挂死）。
         let mut last_revalidate: Option<Instant> = None;
+        let mut retry = || {
+            if last_revalidate.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                last_revalidate = Some(Instant::now());
+                refresh_rendezvous(rendezvous);
+            }
+            std::thread::sleep(
+                CONNECT_RETRY.min(deadline.saturating_duration_since(Instant::now())),
+            );
+        };
         let mut stream = loop {
             let (host, port) = match read_endpoint(rendezvous) {
                 Ok(endpoint) => endpoint,
@@ -274,11 +283,7 @@ impl Comms {
                         timeout.as_secs(),
                         rendezvous.display()
                     );
-                    if last_revalidate.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
-                        last_revalidate = Some(Instant::now());
-                        refresh_rendezvous(rendezvous);
-                    }
-                    std::thread::sleep(CONNECT_RETRY);
+                    retry();
                     continue;
                 }
                 Err(error) => {
@@ -288,16 +293,36 @@ impl Comms {
                 }
             };
             let address = format!("{host}:{port}");
-            match TcpStream::connect(&address) {
+            let mut result = Err(std::io::Error::from(ErrorKind::AddrNotAvailable));
+            for addr in address
+                .to_socket_addrs()
+                .with_context(|| format!("cannot resolve {address}"))?
+            {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    result = Err(ErrorKind::TimedOut.into());
+                    break;
+                }
+                result = TcpStream::connect_timeout(&addr, remaining);
+                if result.is_ok() {
+                    break;
+                }
+            }
+            match result {
                 Ok(stream) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionRefused | ErrorKind::TimedOut
+                    ) =>
+                {
                     ensure!(
                         Instant::now() < deadline,
                         "timed out after {} s connecting to {address} (rendezvous file {})",
                         timeout.as_secs(),
                         rendezvous.display()
                     );
-                    std::thread::sleep(CONNECT_RETRY);
+                    retry();
                 }
                 Err(error) => {
                     return Err(error).with_context(|| format!("cannot connect to {address}"))

@@ -1066,6 +1066,33 @@ fn conversion_checks_station_dimensions_and_packing_before_flattening() {
 }
 
 #[test]
+fn selecting_only_wind_n_cannot_discard_the_eastward_component() {
+    let dir = std::env::temp_dir().join(format!("colm-wind-pair-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = tiny_met(&dir, "Wind_N", &[4.0, 4.0]);
+    let dst = dir.join("out.nc");
+    let plan = super::Plan {
+        slots: vec![super::parse_slot_spec("6=Wind_N:m/s").unwrap()],
+        heights: None,
+    };
+    super::convert(&src, &dst, &plan).unwrap();
+    let before = std::fs::read(&dst).unwrap();
+    {
+        let mut file = netcdf::append(&src).unwrap();
+        file.add_variable::<f64>("Wind_E", &["time"])
+            .unwrap()
+            .put_values(&[3.0, 3.0], ..)
+            .unwrap();
+    }
+    assert!(super::convert(&src, &dst, &plan)
+        .unwrap_err()
+        .to_string()
+        .contains("Wind_N"));
+    assert_eq!(std::fs::read(&dst).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn scalar_wind_cannot_be_mistaken_for_a_component() {
     let dir = std::env::temp_dir().join("colm-convert-scalar-wind");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1109,11 +1136,28 @@ fn scalar_wind_cannot_be_mistaken_for_a_component() {
             .unwrap();
         file.add_variable::<u8>("Wind_N_gapfill_qc", &["time"])
             .unwrap();
+        for name in [
+            "eastward_wind",
+            "northward_wind",
+            "northward_wind_gapfill_qc",
+            "northward_wind_gapfill_method",
+            "northward_wind_gapfill_samples",
+            "northward_wind_gapfill_confidence",
+            "northward_wind_height",
+        ] {
+            file.add_variable::<f64>(name, &["time"]).unwrap();
+        }
     }
     super::convert(&src, &dst, &plan).unwrap();
     let output = netcdf::open(&dst).unwrap();
     assert!(!output.variables().any(|v| v.name().starts_with("Wind_E")));
     assert!(output.variable("Wind_N_gapfill_qc").is_none());
+    assert!(output.variable("eastward_wind").is_none());
+    assert!(output.variable("northward_wind").is_none());
+    assert!(!output
+        .variables()
+        .any(|v| v.name().starts_with("northward_wind_gapfill_")));
+    assert!(output.variable("northward_wind_height").is_some());
 }
 
 #[test]
@@ -1300,7 +1344,15 @@ fn staging_custom_humidity_distinguishes_fraction_from_dimensionless_specific_hu
         .unwrap()
         .get_values::<f64, _>(..)
         .unwrap();
-    assert_eq!(rh[..2], [0.05, 0.06]);
+    assert_eq!(rh[0], 0.05);
+    assert!(rh[1].is_nan() && q[1].is_finite());
+    assert_eq!(
+        file.variable("RH_gapfill_qc")
+            .unwrap()
+            .get_values::<u8, _>(..)
+            .unwrap(),
+        [0, 5, 9]
+    );
     assert!(rh[2].is_nan() && q[2].is_nan());
     assert!((q[0] - 0.000727).abs() < 1e-6);
     assert_eq!(
@@ -1509,6 +1561,14 @@ fn station_stage_tracks_fullset_and_paired_humidity_quality() {
         assert_eq!(flags("Tair_gapfill_qc"), [0, 5, 0]);
         assert_eq!(flags("Psurf_gapfill_qc"), pressure);
         assert_eq!(flags("Qair_gapfill_qc"), humidity);
+        assert_eq!(flags("VPD_gapfill_qc"), [5, 0, 0]);
+        let vpd = staged
+            .variable("VPD")
+            .unwrap()
+            .get_values::<f64, _>(..)
+            .unwrap();
+        assert!(vpd[0].is_nan());
+        assert!(vpd[1].is_finite() && vpd[2].is_finite());
         assert!(staged.variable("Wind_gapfill_qc").is_none());
         drop(staged);
         std::fs::remove_file(&dst).unwrap();

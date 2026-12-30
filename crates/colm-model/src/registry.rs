@@ -354,6 +354,19 @@ impl Registry {
     pub fn force_remove(&self, version: &VersionRef) -> Result<Vec<PathBuf>> {
         self.remove_checked(version, true)
     }
+    // Case bindings outlive deletion of the entire versions/<id> directory.
+    fn retired_revision(&self, id: &str) -> Result<(PathBuf, u64)> {
+        let path = self
+            .root
+            .join("retired-revisions")
+            .join(format!("{id}.json"));
+        let last = if path.try_exists()? {
+            read_json::<std::num::NonZeroU64>(&path)?.get()
+        } else {
+            0
+        };
+        Ok((path, last))
+    }
     fn remove_checked(&self, version: &VersionRef, force: bool) -> Result<Vec<PathBuf>> {
         let _lock = self.lock()?;
         let dir = self.revision_dir(version)?;
@@ -367,6 +380,15 @@ impl Registry {
         };
         if let Some(reason) = blocker {
             anyhow::bail!(reason);
+        }
+        // Persist the number under write.lock before removing its last evidence.
+        // The latest official revision is never removable.
+        if version.id != "official" {
+            let (path, last) = self.retired_revision(&version.id)?;
+            if version.revision > last {
+                fs::create_dir_all(path.parent().context("retired revision directory")?)?;
+                write_json(&path, &version.revision)?;
+            }
         }
         self.discard_revision(&dir)?;
         let mut removed = vec![dir];
@@ -672,6 +694,7 @@ impl Registry {
             .into_iter()
             .filter(|r| r.version.id == id)
             .collect();
+        let (_, retired) = self.retired_revision(id)?;
         let mut frozen = FrozenRevision {
             schema: SCHEMA,
             version: VersionRef {
@@ -681,7 +704,9 @@ impl Registry {
                     .map(|r| r.version.revision)
                     .max()
                     .unwrap_or(0)
-                    + 1,
+                    .max(retired)
+                    .checked_add(1)
+                    .context("model revision number exhausted")?,
             },
             name: draft.name,
             note: draft.note,

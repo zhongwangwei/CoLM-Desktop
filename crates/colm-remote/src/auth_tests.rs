@@ -43,14 +43,13 @@ fn explicit_auth_sets_identity_without_password_in_command() {
     a.password = Some("test secret".into());
     a.broker = Some(("127.0.0.1:1234".into(), "a".repeat(64)));
     let mut command = Command::new("ssh");
-    a.apply(&mut command).unwrap();
+    a.apply(&mut command, false).unwrap();
     let args: Vec<_> = command.get_args().map(|v| v.to_string_lossy()).collect();
     for expected in [
         "StrictHostKeyChecking=yes",
         "BatchMode=no",
         "ControlPath=none",
-        "PreferredAuthentications=password",
-        "KbdInteractiveAuthentication=no",
+        "PreferredAuthentications=password,keyboard-interactive",
         "researcher",
         "2222",
     ] {
@@ -59,7 +58,7 @@ fn explicit_auth_sets_identity_without_password_in_command() {
     assert!(!format!("{command:?}").contains("test secret"));
     let a = auth("key");
     let mut command = Command::new("ssh");
-    a.apply(&mut command).unwrap();
+    a.apply(&mut command, false).unwrap();
     assert!(command.get_args().any(|a| a == "BatchMode=yes"));
     assert!(command.get_args().any(|a| a == "StrictHostKeyChecking=yes"));
     assert!(command.get_envs().all(|(key, _)| key != TOKEN));
@@ -68,7 +67,7 @@ fn explicit_auth_sets_identity_without_password_in_command() {
 #[test]
 fn config_mode_preserves_host_key_policy_from_openssh_config() {
     let mut command = Command::new("ssh");
-    auth("config").apply(&mut command).unwrap();
+    auth("config").apply(&mut command, false).unwrap();
     let args: Vec<_> = command
         .get_args()
         .map(|arg| arg.to_string_lossy())
@@ -82,9 +81,10 @@ fn config_mode_preserves_host_key_policy_from_openssh_config() {
     }
     let mut fallback = Command::new("ssh");
     configure(&mut fallback).unwrap();
-    assert!(fallback
+    assert!(fallback.get_args().any(|arg| arg == "BatchMode=yes"));
+    assert!(!fallback
         .get_args()
-        .any(|arg| arg == "StrictHostKeyChecking=yes"));
+        .any(|arg| arg.to_string_lossy().starts_with("StrictHostKeyChecking")));
 }
 
 #[test]
@@ -339,7 +339,7 @@ fn combined_mode_keeps_identity_and_password_negotiation() {
     a.broker = Some(("127.0.0.1:1234".into(), "a".repeat(64)));
     a.validate().unwrap();
     let mut command = Command::new("ssh");
-    a.apply(&mut command).unwrap();
+    a.apply(&mut command, false).unwrap();
     let args: Vec<_> = command.get_args().collect();
     assert!(args
         .iter()
@@ -393,9 +393,15 @@ fn gui_initialization_supports_no_stdin_and_missing_password() {
     let mut command = Command::new("ssh");
     configure(&mut command).unwrap();
     assert!(command.get_args().any(|arg| arg == "BatchMode=no"));
-    assert!(command
-        .get_args()
-        .any(|arg| arg == "StrictHostKeyChecking=yes"));
+    if mode == "config" {
+        assert!(!command
+            .get_args()
+            .any(|arg| arg.to_string_lossy().starts_with("StrictHostKeyChecking")));
+    } else {
+        assert!(command
+            .get_args()
+            .any(|arg| arg == "StrictHostKeyChecking=yes"));
+    }
     assert!(!command
         .get_args()
         .any(|arg| arg == "NumberOfPasswordPrompts=1"));
@@ -474,7 +480,7 @@ fn gui_registered_password_is_target_bound_and_used_only_once() {
             std::fs::write(
                 &ssh,
                 format!(
-                    "#!/bin/sh\nprintf 'user scientist\\nhostname target\\n{}'\n",
+                    "#!/bin/sh\n[ -z \"$COLM_SSH_GUI_BROKER$COLM_SSH_GUI_TOKEN\" ] || exit 1\nprintf 'user scientist\\nhostname target\\n{}'\n",
                     if mode == "direct" {
                         "".to_owned()
                     } else {
@@ -548,6 +554,14 @@ fn gui_registered_password_is_target_bound_and_used_only_once() {
     initialize_from_stdin().unwrap();
     assert_eq!(GUI_TARGET_PASSWORD.lock().unwrap().is_some(), direct);
     let (address, token) = GUI_RELAY.get().unwrap();
+    if direct {
+        assert_eq!(
+            request_secret(address, token, "scientist@target's password: ").unwrap(),
+            b"registered target secret"
+        );
+        finish_ssh_attempt(Some(1)); // test -x on a fresh server
+        begin_ssh_attempt();
+    }
     for (prompt, answer) in [
         ("jump@host's password: ", "jump secret"),
         ("Enter passphrase for key '/tmp/key': ", "key secret"),
@@ -567,7 +581,59 @@ fn gui_registered_password_is_target_bound_and_used_only_once() {
         );
         assert_eq!(redact(answer), "[redacted]");
     }
-    assert!(GUI_TARGET_PASSWORD.lock().unwrap().is_none());
+    assert!(GUI_TARGET_PASSWORD
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_none_or(|pw| pw.rejected));
+}
+
+#[test]
+fn pam_password_prompts_are_accepted_while_non_password_prompts_are_rejected() {
+    for ok in [
+        "Password: ",
+        "user@host's password: ",
+        "Password for researcher@cluster: ",
+        "Enter password for researcher@cluster: ",
+        "Enter passphrase for key '/tmp/id_ed25519': ",
+    ] {
+        assert!(validate_prompt(ok).is_ok(), "{ok:?}");
+    }
+    for bad in [
+        "Are you sure you want to continue connecting (yes/no)? ",
+        "Verification code: ",
+        "Password for user\n: ",
+        "Password:\r",
+    ] {
+        assert!(validate_prompt(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn registered_password_survives_remote_errors_but_not_an_uncertain_connection() {
+    for failure in [Some(255), None] {
+        *GUI_TARGET_PASSWORD.lock().unwrap() = Some(TargetPassword {
+            prompt: "u@h's password: ".into(),
+            secret: "s3cr3t".into(),
+            used_in_attempt: false,
+            rejected: false,
+        });
+        // A failure before askpass runs says nothing about the registered password.
+        finish_ssh_attempt(failure);
+        for code in [Some(0), Some(1), Some(127), Some(254), failure] {
+            begin_ssh_attempt();
+            {
+                let mut guard = GUI_TARGET_PASSWORD.lock().unwrap();
+                let pw = guard.as_mut().unwrap();
+                assert!(!pw.rejected && !pw.used_in_attempt);
+                pw.used_in_attempt = true;
+            }
+            finish_ssh_attempt(code);
+        }
+        begin_ssh_attempt();
+        let pw = GUI_TARGET_PASSWORD.lock().unwrap().take().unwrap();
+        assert!(pw.rejected && pw.used_in_attempt);
+    }
 }
 
 #[test]

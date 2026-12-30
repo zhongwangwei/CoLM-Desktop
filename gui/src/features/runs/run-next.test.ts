@@ -18,7 +18,7 @@ function render(
   onBack?: () => void,
   expert = false,
 ) {
-  const effects: (() => void)[] = [];
+  const effects: (() => void | (() => void))[] = [];
   const contracts: {
     details?: { runs?: { run: { casePath: string } | null }[]; run?: unknown };
   }[] = [];
@@ -56,7 +56,7 @@ function render(
       Object.assign(state, typeof patch === 'function' ? patch(state) : patch),
   };
   const react = {
-    useEffect: (effect: () => void) => effects.push(effect),
+    useEffect: (effect: (typeof effects)[number]) => effects.push(effect),
     // The stored completion has already been reconciled; other boolean defaults are false.
     useState: (initial: unknown) => {
       const index = stateIndex++;
@@ -79,7 +79,11 @@ function render(
     }),
   };
   const native = {
-    invoke: async (command: string) => {
+    invoke: async (command: string, args: Record<string, unknown>) => {
+      if (command.startsWith('remote_load')) {
+        invocations.push({ command, args });
+        return null;
+      }
       if (command === 'set_case_run_host') {
         calls.push(command);
         if (saveError) throw new Error(saveError);
@@ -546,7 +550,7 @@ test('a fresh batch tolerates unrelated active runs without exposing their Stop 
   assert.equal(page.stop, undefined);
 });
 
-test('an unknown remote batch job without an identity still offers explicit reconciliation', () => {
+test('an unknown remote batch job without an identity still offers explicit reconciliation', async () => {
   const page = render(
     {
       ...success,
@@ -564,6 +568,45 @@ test('an unknown remote batch job without an identity still offers explicit reco
   assert.ok(page.remoteStatus);
   assert.equal(page.remoteStatus.props.disabled, false);
   assert.equal(page.remoteFetch?.props.disabled, true);
+  await (page.remoteStatus.props.onClick as () => Promise<void>)();
+  const reading = page.invocations.find((call) => call.command === 'remote_load')?.args;
+  assert.equal(reading?.host, 'server');
+  assert.equal(reading?.interactive, true);
+  assert.ok(reading?.requestId);
+});
+
+test('refresh and host cleanup cancel only outstanding load requests from this panel', async () => {
+  const page = render(undefined, [], undefined, {}, undefined, 'server');
+  const cleanup = page.effects[9]();
+  assert.ok(cleanup);
+  page.effects[12]();
+  page.effects[12]();
+  cleanup();
+  const [first, cancelFirst, second, cancelSecond] = page.invocations;
+  assert.equal(first.command, 'remote_load');
+  assert.equal(second.command, 'remote_load');
+  assert.notEqual(first.args.requestId, second.args.requestId);
+  for (const [load, cancel] of [
+    [first, cancelFirst],
+    [second, cancelSecond],
+  ]) {
+    assert.deepEqual(cancel, {
+      command: 'remote_load_cancel',
+      args: { requestId: load.args.requestId },
+    });
+  }
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    page.invocations.slice(4),
+    [first, second].map(({ args }) => ({
+      command: 'remote_load_finish',
+      args: { requestId: args.requestId },
+    })),
+  );
+  page.effects[12]();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  cleanup();
+  assert.equal(page.invocations.at(-1)?.command, 'remote_load');
 });
 
 test('batch monitor belongs to the all-stations page while single-case progress remains visible', () => {

@@ -1028,7 +1028,7 @@ fn validate(input: PlantHydraulicInput<'_>, state: PlantHydraulicState) -> Resul
             // `DEF_RSS_SCHEME` 的 0 是**合法值**：`MOD_Namelist.F90:1947-1951` 在
             // 关掉 Campbell 土壤模型时把它置 0，而 `MOD_PlantHydraulic.F90:674-679`
             // 的 `ELSE` 把 0 与 1 同等对待（只有 4 走导通支）。
-            && (0..=5).contains(&input.soil_surface_resistance_scheme),
+            && (0..=6).contains(&input.soil_surface_resistance_scheme),
         "plant-hydraulic inputs are physically invalid"
     );
     Ok(layers)

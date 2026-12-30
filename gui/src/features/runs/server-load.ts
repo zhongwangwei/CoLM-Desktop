@@ -1,3 +1,4 @@
+import type { invoke as invokeIpc } from '../../lib/ipc';
 import { waitingReason } from './run-model';
 
 /** What `remote_load` reports (`colm_remote::load::Load`). */
@@ -25,6 +26,22 @@ export type ServerLoad = {
   queues: { name: string; pending: number; running: number }[];
   mine: { partition: string; state: string; reason: string; count: number }[];
 };
+
+/** Each panel owns its request, even when several panels read the same host. */
+export function startServerLoad(invoke: typeof invokeIpc, host: string, interactive: boolean) {
+  const requestId = crypto.randomUUID();
+  const result = invoke<ServerLoad | null>('remote_load', { host, interactive, requestId });
+  return {
+    result,
+    cancel() {
+      const cancellation = invoke('remote_load_cancel', { requestId });
+      // Either IPC call can arrive first. Keep the marker through late child registration.
+      void Promise.allSettled([result, cancellation])
+        .then(() => invoke('remote_load_finish', { requestId }))
+        .catch(() => {});
+    },
+  };
+}
 
 const percent = (used: number, total: number) => (total ? Math.round((used / total) * 100) : 0);
 
@@ -97,6 +114,14 @@ export function serverLoadSummary(load: ServerLoad, en = false, partition = ''):
     );
   parts.push(myJobsText(load, en));
   return parts.join(t('；', '; '));
+}
+
+/** Queues that do not match a single partition (e.g. Slurm multi-partition `first,old`). */
+export function unmatchedPartitionQueues(load: ServerLoad) {
+  const known = new Set(load.partitions.map((entry) => entry.name));
+  return load.queues.filter(
+    (queue) => !known.has(queue.name) && (queue.pending > 0 || queue.running > 0),
+  );
 }
 
 export const loadPercent = percent;

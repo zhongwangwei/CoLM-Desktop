@@ -200,6 +200,23 @@ export type ProjectRunSettings = {
 /** 单算例页面按算例目录记住的选择；不覆盖项目级批量交接设置。 */
 export type CaseRunSettings = Omit<ProjectRunSettings, 'root' | 'cases' | 'batch'>;
 
+/** remote_fetch reply. Older bundled CLIs omit per-transfer counts and paths. */
+export type ResultFetch = {
+  run_case: string;
+  history_dir?: string;
+  saved_dir?: string;
+  save_error?: string;
+  server?: string;
+  job?: string;
+  partial: boolean;
+  downloaded_files?: number;
+  downloaded_bytes?: number;
+  variables?: string[];
+  logs?: string[];
+  fetched?: string[];
+  subset?: { files?: number; variables?: string[] } | null;
+};
+
 export type AppState = {
   /** True until the first backend/kernel/version load has finished; the cover shows meanwhile. */
   starting?: boolean;
@@ -251,7 +268,7 @@ export type AppState = {
   simulationReturn: {
     route: 'new-case' | 'case';
     resourceHost?: string;
-    step: 1 | 2 | 3 | 4 | 5;
+    step?: 1 | 2 | 3 | 4 | 5;
     subgrid?: 'LCT' | 'PFT' | 'PC';
     setup?: { id: string; value: string };
   } | null;
@@ -294,8 +311,10 @@ export type AppState = {
   language: 'zh' | 'en';
   theme: 'light' | 'dark';
   assistantOpen: boolean;
+  assistantDrawerOpen: boolean;
   assistantSettingsOpen: boolean;
   running: Record<string, RunState>;
+  lastResultFetch?: ResultFetch;
   notices: string[];
   /** Notices raised as errors (`notify(message, true)`), shown in the error style. */
   errorNotices?: string[];

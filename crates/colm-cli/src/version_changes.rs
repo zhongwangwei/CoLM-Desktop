@@ -238,9 +238,13 @@ fn hash_file(file: &Path) -> Result<Option<String>> {
         .stdin(Stdio::null())
         .output()
         .context("cannot run git (is it installed?)")?;
-    Ok(Some(
-        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-    ))
+    anyhow::ensure!(
+        output.status.success(),
+        "git hash-object failed for {}: {}",
+        file.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(Some(String::from_utf8(output.stdout)?.trim().to_owned()))
 }
 
 /// 参数改值按"变量 + 作用范围"认同一条。

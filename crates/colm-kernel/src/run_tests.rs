@@ -92,6 +92,22 @@ fn mpi_prefers_the_runtime_bundled_beside_kernel_presets() {
     assert_eq!(program, launcher);
     assert_eq!(args[0..2], ["-n", "2"]);
 
+    let mut serial = Command::new(&exe);
+    configure_kernel_runtime(&mut serial, &exe, false).unwrap();
+    assert!(!serial
+        .get_envs()
+        .any(|(key, _)| key == "OPAL_PREFIX" || key == "PATH"));
+    #[cfg(target_os = "linux")]
+    {
+        let (_, paths) = serial
+            .get_envs()
+            .find(|(key, _)| *key == "LD_LIBRARY_PATH")
+            .unwrap();
+        assert_eq!(
+            std::env::split_paths(paths.unwrap()).next().unwrap(),
+            root.join("kernels/_runtime/lib")
+        );
+    }
     let _ = std::fs::remove_dir_all(root);
 }
 

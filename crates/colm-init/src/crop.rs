@@ -244,7 +244,8 @@ pub(crate) fn spatial_crop_cold_start_from_management(
     let mut planting_dates = BTreeMap::new();
     for &class in classes {
         if class >= CFT_FIRST && !planting_dates.contains_key(&class) {
-            let field = map_field_2d(&planting, &format!("PLANTDATE_CFT_{class:02}"), &crop_grid)?;
+            let field =
+                map_crop_field(&planting, &format!("PLANTDATE_CFT_{class:02}"), &crop_grid)?;
             planting_dates.insert(class, crop_pft.average(&field)?);
         }
     }
@@ -919,6 +920,14 @@ impl AreaMapping {
     }
 }
 
+fn map_crop_field(file: &netcdf::File, name: &str, grid: &MapGrid) -> Result<MapField> {
+    if required_variable(file, name)?.dimensions().len() == 3 {
+        map_field_time_3d(file, name, 0, grid)
+    } else {
+        map_field_2d(file, name, grid)
+    }
+}
+
 pub(crate) fn map_field_2d(file: &netcdf::File, name: &str, grid: &MapGrid) -> Result<MapField> {
     let variable = required_variable(file, name)?;
     require_dimensions(&variable, name, &["lat", "lon"])?;
@@ -1108,7 +1117,7 @@ fn read_spatial_fertilizer_source_one(
     let mut fertilizer = BTreeMap::new();
     for &class in classes {
         if class >= CFT_FIRST && !fertilizer.contains_key(&class) {
-            let field = map_field_2d(&file, &format!("CONST_FERTNITRO_CFT_{class:02}"), &grid)?;
+            let field = map_crop_field(&file, &format!("CONST_FERTNITRO_CFT_{class:02}"), &grid)?;
             fertilizer.insert(class, mapping.average(&field)?);
         }
     }

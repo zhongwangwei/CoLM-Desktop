@@ -2001,7 +2001,7 @@ fn spatial_lct_cold_start_uses_explicit_edge_water_table_without_soil() {
     };
     let output = crate::write_spatial_lct_cold_time_restart(config).unwrap();
     let file = netcdf::open(output.block).unwrap();
-    assert_eq!(values_f64(&file, "zwt").unwrap(), [2.0]);
+    assert_eq!(values_f64(&file, "zwt").unwrap(), [3.0]);
     assert_eq!(values_f64(&file, "t_soisno").unwrap()[5], 283.0);
     crate::remove_test_tree(root);
 }
@@ -2318,7 +2318,8 @@ fn write_crop_runtime(runtime: &Path) {
         .unwrap()
         .put_values(&[2.0; 8], ..)
         .unwrap();
-    file.add_variable::<f64>("PLANTDATE_CFT_15", &["lat", "lon"])
+    file.add_dimension("time", 1).unwrap();
+    file.add_variable::<f64>("PLANTDATE_CFT_15", &["time", "lat", "lon"])
         .unwrap()
         .put_values(&[123.0; 8], ..)
         .unwrap();
@@ -2333,7 +2334,7 @@ fn write_crop_runtime(runtime: &Path) {
         .unwrap();
         let mut file = netcdf::append(path).unwrap();
         if source == 1 {
-            file.add_variable::<f64>("CONST_FERTNITRO_CFT_15", &["lat", "lon"])
+            file.add_variable::<f64>("CONST_FERTNITRO_CFT_15", &["time", "lat", "lon"])
                 .unwrap()
                 .put_values(&[12.5; 8], ..)
                 .unwrap();
@@ -2947,7 +2948,7 @@ fn write_observed_wtd(path: &Path) {
     file.add_variable::<f32>("wtd", &["time", "lat", "lon"])
         .unwrap()
         .put_values(
-            &std::iter::repeat_n([1.0_f32, 3.0], 12)
+            &std::iter::repeat_n([f32::NAN, 3.0], 12)
                 .flatten()
                 .collect::<Vec<_>>(),
             ..,
@@ -3119,4 +3120,43 @@ fn vic_parameter_path_rejects_nonstring_inputs_and_missing_runtime() {
             .to_string()
             .contains("DEF_dir_runtime"));
     }
+}
+
+#[test]
+fn terrain_axes_are_checked_before_transposition() {
+    let _netcdf_guard = crate::netcdf_test_guard();
+    let root = temp_dir("terrain-axis-order");
+    let stem = "slp_type_patches";
+    let config = SpatialLctStaticConfig::new(
+        &root,
+        &root,
+        "test",
+        2005,
+        "w180_s90",
+        LandCoverScheme::Igbp,
+        HydraulicModel::VanGenuchten,
+    );
+    let path = block_path(&root, "topography", stem, 2005, "w180_s90");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for (axes, valid) in [
+        (["slope_type", "patch"], false),
+        (["patch", "slope_type"], true),
+    ] {
+        let mut file = netcdf::create(&path).unwrap();
+        file.add_dimension("patch", 2).unwrap();
+        file.add_dimension("slope_type", 3).unwrap();
+        file.add_variable::<f64>(stem, &axes)
+            .unwrap()
+            .put_values(&[1., 2., 3., 4., 5., 6.], (.., ..))
+            .unwrap();
+        file.close().unwrap();
+        let values = read_layered_f64(config, stem, stem, 2, 3);
+        if valid {
+            assert_eq!(values.unwrap(), [1., 4., 2., 5., 3., 6.]);
+        } else {
+            assert!(values.is_err());
+        }
+        assert!(read_f64(&root, "topography", stem, stem, 2005, "w180_s90", 6).is_err());
+    }
+    crate::remove_test_tree(root);
 }

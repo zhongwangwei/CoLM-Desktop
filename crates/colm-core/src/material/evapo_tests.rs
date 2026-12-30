@@ -322,3 +322,29 @@ fn snow_melt_carry_moves_the_melted_fraction() {
     material_snow_melt_carry(&set, &mut state, -1, 0.0, 3.0);
     assert_eq!(state.step[0].sm_carry, 0.0);
 }
+
+#[test]
+fn sublimated_ice_returns_solute_to_the_same_layer() {
+    let set = set_of(None, "cl");
+    for liquid in [0.0, 2.0] {
+        let mut s = scene();
+        let k = soisno_slot(1);
+        s.wice[k] = 0.0;
+        s.wliq[k] = liquid;
+        s.wliq_bef[k] = liquid;
+        let mut state = PatchMaterialState::allocated(&set);
+        state.pools[0].wice_soisno[k] = 0.7;
+        material_evapo(
+            &set,
+            &mut state,
+            MaterialPhysics::default(),
+            &[0.0],
+            &input(&s),
+        )
+        .unwrap();
+        let p = &state.pools[0];
+        assert_eq!(p.wice_soisno[k], 0.0);
+        assert_eq!(p.wliq_soisno[k] + p.solid_soisno[k], 0.7);
+        assert_eq!(p.wliq_soisno[k] > 0.0, liquid > 0.0);
+    }
+}

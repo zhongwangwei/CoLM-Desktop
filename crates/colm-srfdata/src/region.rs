@@ -238,29 +238,22 @@ fn mesh_selection(file: &Path, pixel: &PixelAxes, bounds: SpatialBounds) -> Resu
             "{} has truncated mesh coordinates",
             file.display()
         );
-        let contains = coordinates[offset..offset + width]
-            .chunks_exact(2)
-            .any(|coordinate| {
-                let longitude = usize::try_from(coordinate[0])
-                    .ok()
-                    .and_then(|index| index.checked_sub(1));
-                let latitude = usize::try_from(coordinate[1])
-                    .ok()
-                    .and_then(|index| index.checked_sub(1));
-                match (longitude, latitude) {
-                    (Some(longitude), Some(latitude))
-                        if longitude < pixel.lon_w.len() && latitude < pixel.lat_s.len() =>
-                    {
-                        latitude_overlap(pixel.lat_s[latitude], pixel.lat_n[latitude], bounds)
-                            && longitude_overlap(
-                                pixel.lon_w[longitude],
-                                pixel.lon_e[longitude],
-                                bounds,
-                            )
-                    }
-                    _ => false,
-                }
-            });
+        let mut contains = false;
+        for pair in coordinates[offset..offset + width].chunks_exact(2) {
+            let x = usize::try_from(pair[0])?
+                .checked_sub(1)
+                .context("mesh longitude is zero")?;
+            let y = usize::try_from(pair[1])?
+                .checked_sub(1)
+                .context("mesh latitude is zero")?;
+            ensure!(
+                x < pixel.lon_w.len() && y < pixel.lat_s.len(),
+                "{} mesh pixel is outside pixel axes",
+                file.display()
+            );
+            contains |= latitude_overlap(pixel.lat_s[y], pixel.lat_n[y], bounds)
+                && longitude_overlap(pixel.lon_w[x], pixel.lon_e[x], bounds);
+        }
         selected.push(contains);
         offset += width;
     }
@@ -724,7 +717,7 @@ fn clip_vector_file(
     Ok(())
 }
 
-fn write_variable(
+pub(crate) fn write_variable(
     variable: &netcdf::Variable<'_>,
     output: &mut netcdf::FileMut,
     name: &str,
@@ -746,6 +739,7 @@ fn write_variable(
     match variable.vartype() {
         NcVariableType::Float(FloatType::F64) => write!(f64),
         NcVariableType::Float(FloatType::F32) => write!(f32),
+        NcVariableType::Char => write!(colm_ncchar::NcChar),
         NcVariableType::Int(IntType::I8) => write!(i8),
         NcVariableType::Int(IntType::I16) => write!(i16),
         NcVariableType::Int(IntType::I32) => write!(i32),
@@ -797,6 +791,17 @@ fn update_mesh_counts(
         .map(|dimension| dimension.name())
         .collect::<Vec<_>>();
     ensure!(dimensions.len() == 2, "nelm_blk must have two dimensions");
+    ensure!(
+        variable
+            .dimensions()
+            .iter()
+            .all(|axis| match axis.name().as_str() {
+                "xblk" => axis.len() == blocks.lon_w.len(),
+                "yblk" => axis.len() == blocks.lat_s.len(),
+                _ => false,
+            }),
+        "nelm_blk dimensions disagree with block coordinates"
+    );
     let mut counts = vec![0_i32; variable.len()];
     for (y, &south) in blocks.lat_s.iter().enumerate() {
         for (x, &west) in blocks.lon_w.iter().enumerate() {

@@ -87,14 +87,17 @@ impl Command {
             !self.program.is_empty() && !self.program.contains('\0'),
             "command requires a valid program"
         );
-        let shell = std::path::Path::new(&self.program)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        let curl = shell == "curl";
+        let executable = self
+            .program
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let executable = executable.strip_suffix(".exe").unwrap_or(&executable);
+        let curl = executable == "curl";
         let shell = matches!(
-            shell,
-            "sh" | "bash" | "zsh" | "fish" | "cmd" | "cmd.exe" | "powershell" | "pwsh"
+            executable,
+            "sh" | "bash" | "zsh" | "fish" | "cmd" | "powershell" | "pwsh"
         );
         let mut redact_next = false;
         for arg in &mut self.argv {
@@ -106,21 +109,37 @@ impl Command {
             }
             if shell
                 && matches!(
-                    arg.as_str(),
-                    "-c" | "-lc" | "-ic" | "/C" | "/c" | "-Command" | "-EncodedCommand"
+                    arg.to_ascii_lowercase().as_str(),
+                    "-c" | "-lc" | "-ic" | "/c" | "-command" | "-enc" | "-encodedcommand"
                 )
             {
                 redact_next = true;
                 continue;
             }
-            if curl
-                && matches!(
+            if curl {
+                if matches!(
                     arg.as_str(),
                     "-u" | "--user" | "-U" | "--proxy-user" | "-H" | "--header" | "-b" | "--cookie"
-                )
-            {
-                redact_next = true;
-                continue;
+                ) {
+                    redact_next = true;
+                    continue;
+                }
+                if [
+                    "--user=",
+                    "--proxy-user=",
+                    "--header=",
+                    "--cookie=",
+                    "-u",
+                    "-U",
+                    "-H",
+                    "-b",
+                ]
+                .iter()
+                .any(|prefix| arg.starts_with(prefix))
+                {
+                    *arg = "[REDACTED]".into();
+                    continue;
+                }
             }
             if let Some((key, _)) = arg.split_once('=') {
                 if secret_key(key) {

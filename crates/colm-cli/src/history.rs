@@ -624,7 +624,7 @@ fn now_unix_ms() -> u64 {
 fn command_sync(opts: &Opts) -> Result<Value> {
     let root = opts.need("--history-root")?;
     let selection = SyncSelection::parse(&opts.need_str("--repository")?)?;
-    let offline = opts.get("--offline").is_some();
+    let offline = opts.enabled("--offline")?;
     let overrides = PathOverrides::from_opts(opts);
     let mut config = read_config(&root);
     if !config["repos"].is_object() {
@@ -1360,9 +1360,6 @@ fn merge_commit(
     symbol: &str,
     relevance: &'static str,
 ) -> bool {
-    if map.len() >= MAX_COMMITS_INSPECTED {
-        return false;
-    }
     let mut relevant_files = Vec::new();
     for (path, mut hunks) in parsed.files {
         hunks.retain(|hunk| hunk.touches(symbol));
@@ -1371,7 +1368,9 @@ fn merge_commit(
         }
         relevant_files.push((path, hunks));
     }
-    if relevant_files.is_empty() {
+    if relevant_files.is_empty()
+        || (map.len() >= MAX_COMMITS_INSPECTED && !map.contains_key(&parsed.sha))
+    {
         return false;
     }
     let entry = map
@@ -1487,8 +1486,16 @@ fn file_history(
         )
         .unwrap_or_default();
         for parsed in parse_log_patches(&output) {
-            if !merge_commit(&mut map, parsed, symbol, relevance) {
+            let at_limit = map.len() >= MAX_COMMITS_INSPECTED && !map.contains_key(&parsed.sha);
+            if at_limit
+                && parsed
+                    .files
+                    .iter()
+                    .any(|(_, hunks)| hunks.iter().any(|h| h.touches(symbol)))
+            {
                 truncated = true;
+            } else {
+                merge_commit(&mut map, parsed, symbol, relevance);
             }
         }
     }
@@ -1557,12 +1564,8 @@ fn add_blame_commits(
             continue;
         }
         let output =
-            git_ok(dir, &["show", "-U0", "--format=", &sha, "--", &path]).unwrap_or_default();
-        let mut parsed =
-            parse_log_patches(&format!("\u{1e}{sha}\u{1f}blame\u{1f}0\u{1f}0\u{1f}blame",));
-        if let Some(commit) = parsed.pop() {
-            let mut commit = commit;
-            commit.files = parse_patch(&output);
+            git_ok(dir, &["show", "-U0", LOG_FORMAT, &sha, "--", &path]).unwrap_or_default();
+        if let Some(commit) = parse_log_patches(&output).pop() {
             if merge_commit(map, commit, symbol, "blame") {
                 continue;
             }
@@ -1976,7 +1979,7 @@ fn query_target(
     });
     let total = commits.len();
     let start = offset.min(total);
-    let end = (offset + limit).min(total);
+    let end = start.saturating_add(limit).min(total);
     let mut truncated = total > end || budget_truncated;
     if truncated {
         push_limit(
@@ -3100,7 +3103,10 @@ fn command_track(opts: &Opts) -> Result<Value> {
         upstream_repo = Some(repo);
     }
     if let (Some(desktop), Some(upstream)) = (&desktop_report, &upstream_report) {
-        let desktop_path = desktop_repo.as_ref().map(|repo| repo.path.clone());
+        let desktop_path = desktop_repo
+            .as_ref()
+            .filter(|_| !desktop.endpoint_sha.is_empty() && !upstream.endpoint_sha.is_empty())
+            .map(|repo| repo.path.clone());
         let upstream_path = upstream_repo.as_ref().map(|repo| repo.path.clone());
         if let (Some(desktop_path), Some(upstream_path)) = (desktop_path, upstream_path) {
             cross = cross_links(

@@ -1773,7 +1773,14 @@ fn write_site_file(
                     }
                 }
             }
-            crate::convert::write_humidity_fallback(&mut file, aux, name, units, raw, quality)?;
+            crate::convert::write_humidity_support(
+                &mut file,
+                aux,
+                name,
+                units,
+                raw,
+                quality.as_deref(),
+            )?;
         }
         for &index in external_slots {
             let mut variable =
@@ -1808,11 +1815,14 @@ fn write_site_file(
             };
             let mut converted = if let Some(name) = humidity {
                 // Keep observed humidity so repaired T/P can recover Qair at the affected times.
-                let mut auxiliary = file.add_variable::<f64>(name, field_dims)?;
-                auxiliary.set_fill_value(f64::NAN)?;
-                auxiliary.put_attribute("units", slot.source_units.as_str())?;
-                auxiliary.put_attribute("source", slot.column.as_str())?;
-                auxiliary.put_values(&raw, ..)?;
+                crate::convert::write_humidity_support(
+                    &mut file,
+                    name,
+                    &slot.column,
+                    &slot.source_units,
+                    raw.clone(),
+                    quality.as_deref(),
+                )?;
                 let temperature =
                     tabular_support_values(table, rows, start, step, steps, plan, 1, &mut quality)?;
                 let pressure =

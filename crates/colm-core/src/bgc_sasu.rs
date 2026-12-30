@@ -412,6 +412,9 @@ pub fn cn_sasu(s: &mut BgcState, p: &BgcPhysics, sw: BgcSwitches) -> Result<()> 
             vegetation_capacity(s, m, VEG_N, NVEGN, false)?,
         );
         for cap in c_cap.iter_mut().chain(n_cap.iter_mut()) {
+            if !cap.is_finite() {
+                bail!("CNSASU: non-finite capacity");
+            }
             if *cap < 0.0 {
                 *cap = EPSI;
             }
@@ -432,6 +435,9 @@ pub fn cn_sasu(s: &mut BgcState, p: &BgcPhysics, sw: BgcSwitches) -> Result<()> 
 
     let (mut soil_c, mut soil_n) = soil_capacity(s)?;
     for value in soil_c.iter_mut().chain(soil_n.iter_mut()) {
+        if !value.is_finite() {
+            bail!("CNSASU: non-finite capacity");
+        }
         if *value < 0.0 {
             *value = 0.0;
         }
@@ -599,16 +605,15 @@ fn negated_matmul(a: &[f64], b: &[f64], n: usize) -> Vec<f64> {
 
 /// `inverse`（`:964-1070`）：Doolittle LU 分解后逐列回代。对角元为 0 时上游 `abort`。
 pub(crate) fn inverse(a: &[f64], n: usize) -> Result<Vec<f64>> {
-    for k in 0..n {
-        if a[k + k * n] == 0.0 {
-            bail!("CNSASU inverse: zero pivot a({0},{0})", k + 1);
-        }
-    }
     let at = |row: usize, col: usize| row + col * n;
     let mut aa = a.to_vec();
     let mut l = vec![0.0; n * n];
     // Step 1：`aa(i,j) = aa(i,j) − coeff·aa(k,j)` 是 `.FNMA`。
-    for k in 0..n.saturating_sub(1) {
+    for k in 0..n {
+        let pivot = aa[at(k, k)];
+        if pivot == 0.0 || !pivot.is_finite() {
+            bail!("CNSASU inverse: zero or non-finite pivot a({0},{0})", k + 1);
+        }
         for i in k + 1..n {
             let coeff = aa[at(i, k)] / aa[at(k, k)];
             l[at(i, k)] = coeff;
@@ -636,6 +641,9 @@ pub(crate) fn inverse(a: &[f64], n: usize) -> Result<Vec<f64>> {
                 x[i] = (-aa[at(i, j)]).contract(x[j], x[i]);
             }
             x[i] /= aa[at(i, i)];
+        }
+        if x.iter().any(|value| !value.is_finite()) {
+            bail!("CNSASU inverse: non-finite solution");
         }
         c[k * n..(k + 1) * n].copy_from_slice(&x);
         b[k] = 0.0;

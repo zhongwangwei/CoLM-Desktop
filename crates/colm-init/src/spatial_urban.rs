@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context, Result};
 
 use crate::spatial_static::{
-    block_path, read_canopy, read_f64, read_i32, read_patches, spatial_patch_type, values_i32,
-    values_i64, write_spatial_lct_constant_restart_with_canopy,
+    block_path, read_canopy, read_f64, read_f64_shape, read_i32, read_patches, spatial_patch_type,
+    values_i32, values_i64, write_spatial_lct_constant_restart_with_canopy,
 };
 use crate::spatial_time::write_spatial_lct_cold_time_restart_with_urban;
 use crate::{
@@ -18,7 +18,6 @@ use crate::{
 };
 
 const URBAN_LAYERS: usize = 10;
-const URBAN_SPECTRAL_VALUES: usize = 4;
 
 /// Static cold-start inputs for one spatial `landurban` block.
 #[derive(Debug, Clone, Copy)]
@@ -438,15 +437,8 @@ fn urban_layer(
     year: i32,
     block: &str,
 ) -> Result<Vec<f64>> {
-    let disk = read_f64(
-        landdata,
-        "urban",
-        "urban",
-        variable,
-        year,
-        block,
-        URBAN_LAYERS * urban,
-    )?;
+    let path = block_path(landdata, "urban", "urban", year, block);
+    let disk = read_f64_shape(&path, variable, &[urban, URBAN_LAYERS], Some("urban"))?;
     let mut values = vec![0.0; disk.len()];
     for patch in 0..urban {
         for layer in 0..URBAN_LAYERS {
@@ -463,15 +455,8 @@ fn urban_spectral(
     year: i32,
     block: &str,
 ) -> Result<Vec<f64>> {
-    let disk = read_f64(
-        landdata,
-        "urban",
-        "urban",
-        variable,
-        year,
-        block,
-        URBAN_SPECTRAL_VALUES * urban,
-    )?;
+    let path = block_path(landdata, "urban", "urban", year, block);
+    let disk = read_f64_shape(&path, variable, &[urban, 2, 2], Some("urban"))?;
     let mut values = vec![0.0; disk.len()];
     for patch in 0..urban {
         for radiation in 0..2 {

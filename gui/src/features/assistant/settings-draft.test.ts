@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { defaultSettings, settingsForSave, type Settings } from './model';
+import { defaultSettings, selectAssistantModel, settingsForSave, type Settings } from './model';
 import {
   mergeSettingsDraft,
   draftApiOptions,
@@ -119,7 +119,10 @@ test('discarding the settings draft restores every field and clears the textarea
   const restored: Settings[] = [];
   const options: string[] = [];
   const status: string[] = [];
+  const pending = { model: 'draft-model-key', retrieval: 'draft-retrieval-key' };
   const discard = evaluate<() => void>(body, 'discardDraft', {
+    setKey: (value: string) => (pending.model = value),
+    setRetrievalKey: (value: string) => (pending.retrieval = value),
     settings: saved,
     setDraft: (value: Settings) => restored.push(value),
     setOptions: (value: string) => options.push(value),
@@ -128,8 +131,32 @@ test('discarding the settings draft restores every field and clears the textarea
   });
   discard();
   assert.deepEqual(restored, [saved]);
+  assert.deepEqual(pending, { model: '', retrieval: '' });
   assert.deepEqual(options, [JSON.stringify(saved.api_options, null, 2)]);
   assert.equal(status.length, 1);
+});
+
+test('the settings model picker clears incompatible thinking options when switching to Kimi K3', () => {
+  const draft = {
+    ...saved,
+    provider_id: 'kimi',
+    model: 'kimi-k2.6',
+    thinking: false,
+    context_window: 64000,
+  };
+  const picker = settingsSource.source.text.match(
+    /list="assistant-model-choices"[^]*?onChange=\{([^]*?)\}\s*\/>/,
+  );
+  assert.ok(picker);
+  const change = evaluate<(event: { target: { value: string } }) => Settings>(
+    `const change = ${picker[1]};`,
+    'change',
+    { draft, selectAssistantModel, patch: (value: Settings) => value },
+  );
+  const next = change({ target: { value: 'kimi-k3' } });
+  assert.equal(next.model, 'kimi-k3');
+  assert.equal(next.thinking, null);
+  assert.equal(next.context_window, null);
 });
 
 test('closing dirty settings asks first and keeps the panel open when the user cancels', async () => {

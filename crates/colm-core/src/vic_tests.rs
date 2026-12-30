@@ -62,7 +62,15 @@ fn vic_runoff_matches_the_desktop_fortran_unfrozen_reference() {
 fn vic_runoff_preserves_three_frost_tiles_without_nonfinite_water() {
     let mut frozen = input();
     frozen.ice_water_kg_m2 = &[0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 3.0, 0.0, 4.0, 5.0];
+    let (_, cell, _, _) = build_state(frozen);
+    let liquid = grouped_sum(frozen.liquid_water_kg_m2);
+    let ice = grouped_sum(frozen.ice_water_kg_m2);
+    assert_eq!(cell.moisture_mm, add(liquid, ice));
     let state = vic_runoff(frozen).unwrap();
+    let projected = grouped_sum(&state.colm_equivalent_moisture_kg_m2);
+    for (actual, expected) in projected.into_iter().zip(cell.moisture_mm) {
+        close(actual, expected);
+    }
     assert!(state.surface_runoff_mm_s.is_finite());
     assert!(state.subsurface_runoff_mm_s.is_finite());
     assert!((0.0..=1.0).contains(&state.saturated_fraction));

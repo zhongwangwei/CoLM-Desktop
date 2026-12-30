@@ -206,7 +206,7 @@ fn submit(ws: &Workspace, opts: &Opts) -> Result<Value> {
         let spec = job::Spec {
             scheduler: super::remote_cmd::parse_scheduler(opts, &ssh, &record.root)?,
             resources,
-            name: format!("colm-ws-{}", ws.info.name),
+            name: colm_remote::sched::job_name(&format!("ws-{}", ws.info.name)),
         };
         if let Some(case) = &record.request.case {
             ssh.run_ok(&format!(

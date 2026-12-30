@@ -63,8 +63,10 @@ pub(super) fn tools(p: &mut Prompt<'_>, task: usize) -> Result<Action> {
                     p.ask("提交作业时使用的本机算例目录", "")?,
                 ]
             } else {
-                let host = p.ask("SSH 别名或 user@host", "")?;
-                colm_remote::ssh::Ssh::new(&host)?;
+                let host = p.read("SSH 别名或 user@host", "", |host| {
+                    colm_remote::ssh::Ssh::new(host)?;
+                    Ok(host.to_owned())
+                })?;
                 if op == 1 {
                     vec!["remote-probe".into(), "--host".into(), host]
                 } else {

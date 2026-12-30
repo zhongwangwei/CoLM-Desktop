@@ -910,7 +910,11 @@ pub(crate) fn spatial_land_classes(
     };
     let mut classes = BTreeSet::new();
     for year in years {
-        for file in fs::read_dir(year?.path())? {
+        let year = year?;
+        if !year.file_type()?.is_dir() {
+            continue;
+        }
+        for file in fs::read_dir(year.path())? {
             let path = file?.path();
             if path.extension().is_some_and(|extension| extension == "nc") {
                 let file = netcdf::open(&path)

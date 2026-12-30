@@ -38,6 +38,25 @@ slurm=\npbs=\nlsf=\nqueues=\nroot_exists=\nroot_writable=1\nroot_free_kb=2791728
 }
 
 #[test]
+fn darwin_source_build_requires_the_same_lock_tool_and_path_as_publication() {
+    let ready = "os=macOS\nkernel=Darwin\narch=arm64\ncargo=cargo 1.95\ncmake=cmake\ncc=cc\n";
+    assert!(parse("", &format!("{ready}flock=\n"))
+        .build_problems
+        .iter()
+        .any(|reason| reason.contains("flock")));
+    assert!(
+        parse("", &format!("{ready}flock=/opt/homebrew/bin/flock\n"))
+            .build_problems
+            .is_empty()
+    );
+    assert!(parse("", &format!("{ready}python3=\n"))
+        .problems
+        .iter()
+        .any(|reason| reason.contains("Python 3")));
+    assert!(BUILD_PATH_PRELUDE.contains("/opt/homebrew/bin"));
+}
+
+#[test]
 fn slurm_partitions_carry_their_node_sizes_and_limits() {
     // land02 as it answered on 2026-10-19 (Slurm 19.05; first is the default).
     let text = "os=Ubuntu\narch=x86_64\nslurm=/usr/bin/sbatch\n\
@@ -137,9 +156,13 @@ mod shell {
                 std::os::unix::fs::symlink(path, sandbox.bin.join(tool)).unwrap();
             }
             sandbox.stub("cargo", "exit 0");
-            sandbox.stub("rustc", "echo \"$HOME\"");
+            sandbox.stub(
+                "rustc",
+                "if [ \"$1\" = --version ]; then echo 'rustc 1.97.1 (test)'; else echo \"$HOME\"; fi",
+            );
             std::fs::write(sandbox.root.join("libstd-test.rlib"), "").unwrap();
             sandbox.stub("nproc", "echo 4");
+            sandbox.stub("flock", "exit 0");
             sandbox.stub("qsub", "echo qsub >> \"$STUBS/submitted\"; exit 99");
             // Emulate the bounded timeout command on macOS as well as Linux.
             sandbox.stub(

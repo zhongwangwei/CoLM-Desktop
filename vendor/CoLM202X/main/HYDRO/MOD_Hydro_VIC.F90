@@ -54,9 +54,8 @@ MODULE MOD_Hydro_VIC
 
         CALL compute_vic_runoff(soil_con, ppt*deltim, soil_con%frost_fract, cell)
 
-        DO ilay = 1, Nlayer
-            vic_tmp(ilay) = cell%layer(ilay)%moist
-        ENDDO
+        ! Project liquid only. The VIC cell also includes frozen storage.
+        CALL CoLM2VIC(wliq_soisno, vic_tmp)
         wliq_soisno_tmp = 0.
         CALL VIC2CoLM(wliq_soisno_tmp, vic_tmp)
 

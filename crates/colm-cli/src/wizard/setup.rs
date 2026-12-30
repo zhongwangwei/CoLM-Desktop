@@ -354,6 +354,7 @@ fn prepare_inputs(cfg: &mut ColmConfig, inputs: &Path) -> Result<()> {
             point.met_file.take().context("缺少气象强迫文件")?,
         ),
         ("--mode".into(), mode),
+        ("--engine".into(), cfg.execution.engine.as_str().into()),
         ("--name".into(), cfg.name.clone()),
         ("--start".into(), cfg.time.run.start.clone()),
         ("--end".into(), cfg.time.run.end.clone()),
@@ -403,10 +404,24 @@ fn geometry(p: &mut Prompt<'_>, kind: CaseKind) -> Result<Value> {
             return Ok(grid);
         }
     }
-    let south = p.number("南界纬度", "-90", -90., 90., true)?;
+    let south = p.read("南界纬度", "-90", |v| {
+        let n = v.parse::<f64>()?;
+        ensure!((-90.0..90.0).contains(&n), "需要 -90 ≤ 数值 < 90。");
+        Ok(n)
+    })?;
     let north = p.number("北界纬度", "90", south, 90., false)?;
-    let west = p.number("西界经度", "-180", -180., 360., true)?;
-    let east = p.number("东界经度", "180", west, 360., false)?;
+    let west = p.read("西界经度", "-180", |v| {
+        let n = v.parse::<f64>()?;
+        ensure!((-180.0..360.0).contains(&n), "需要 -180 ≤ 数值 < 360。");
+        Ok(n)
+    })?;
+    let east = p.number(
+        "东界经度",
+        if west < 180.0 { "180" } else { "360" },
+        west,
+        360.,
+        false,
+    )?;
     grid["domain"] = json!({"south": south, "north": north, "west": west, "east": east});
     if kind == CaseKind::LatLon {
         let dlon = p.number("经度分辨率（度）", "0.1", 0., 360., false)?;
@@ -521,10 +536,19 @@ fn execution(
         v.chars()
             .all(|c| c.is_alphanumeric() || "_-./+".contains(c))
     };
+    // Treat native separators and a Windows drive as path syntax only.
+    let safe_path = |path: &str| {
+        use std::path::{Component, Prefix};
+        Path::new(path).components().all(|part| match part {
+            Component::Prefix(prefix) => matches!(prefix.kind(), Prefix::Disk(_)),
+            Component::Normal(name) => name.to_str().is_some_and(safe),
+            Component::RootDir | Component::CurDir | Component::ParentDir => true,
+        })
+    };
     if matches!(target, "local" | "bare") {
         let engine =
             ["rust", "fortran"][p.choose("模型与预处理引擎", &["Rust", "Fortran"], 1)? - 1];
-        if engine == "fortran" && (!safe(root) || !safe(name)) {
+        if engine == "fortran" && (!safe_path(root) || !safe(name)) {
             writeln!(
                 p.out,
                 "Fortran 的模拟名称和输出目录不能含空格或 shell 特殊字符。"
@@ -542,7 +566,7 @@ fn execution(
             json!({"target": target, "engine":engine, "preprocessors":engine, "kernel_dir":kernel}),
         );
     }
-    if !safe(root) || !safe(name) {
+    if !safe_path(root) || !safe(name) {
         writeln!(
             p.out,
             "调度脚本的模拟名称和输出路径不能包含空格或 shell 特殊字符，请返回修改或选择直接运行。"
@@ -554,7 +578,7 @@ fn execution(
         &format!("{root}/bin"),
         |v| {
             let path = absolute(v)?;
-            ensure!(safe(&path), "调度路径不能包含空格或 shell 特殊字符。");
+            ensure!(safe_path(&path), "调度路径不能包含空格或 shell 特殊字符。");
             Ok(path)
         },
     )?;

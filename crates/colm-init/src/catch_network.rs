@@ -332,7 +332,8 @@ fn block_origin(name: &str) -> Result<(f64, f64)> {
 pub fn basin_to_element(topology: &CatchTopology, numbasin: usize) -> Result<Vec<Option<usize>>> {
     let mut out = vec![None; numbasin];
     for (ie, &id) in topology.elements.iter().enumerate() {
-        let index = usize::try_from(id - 1).context("element index must be positive")?;
+        let index = usize::try_from(id.checked_sub(1).context("invalid basin id")?)
+            .context("element index must be positive")?;
         ensure!(
             index < numbasin,
             "element {id} exceeds the basin count {numbasin}"
@@ -402,12 +403,32 @@ pub struct BasinInputs {
     pub riverdpth: Option<Vec<f64>>,
 }
 
+fn validate_downstream(riverdown: &[i32]) -> Result<()> {
+    for (basin, &down) in riverdown.iter().enumerate() {
+        ensure!(
+            down <= 0 || down as usize <= riverdown.len(),
+            "basin {}: basin_downstream {down} exceeds basin count {}",
+            basin + 1,
+            riverdown.len()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn downstream_bounds_allow_outlets_and_reject_invalid_indices() {
+    assert!(validate_downstream(&[2]).is_err());
+    assert!(validate_downstream(&[i32::MAX]).is_err());
+    validate_downstream(&[2, 0, -1]).unwrap();
+}
+
 impl BasinInputs {
     pub fn read(mesh_file: &Path, runtime_dir: &Path, estimated_depth: bool) -> Result<Self> {
         let file = netcdf::open(mesh_file)
             .with_context(|| format!("cannot open {}", mesh_file.display()))?;
         let lake_id = read_i32_any(&file, "lake_id")?;
         let riverdown = read_i32_any(&file, "basin_downstream")?;
+        validate_downstream(&riverdown)?;
         // `riverlen = riverlen * 1.e3`（`RiverLakeNetwork.F90:176`）：变量是 float，读成 r8 后乘。
         let riverlen = read_f64_any(&file, "river_length")?
             .into_iter()
@@ -577,7 +598,8 @@ pub fn element_neighbours(
     }
     let mut neighbours = Vec::with_capacity(topology.numelm());
     for (ie, &id) in topology.elements.iter().enumerate() {
-        let index = usize::try_from(id - 1).context("element index must be positive")?;
+        let index = usize::try_from(id.checked_sub(1).context("invalid basin id")?)
+            .context("element index must be positive")?;
         ensure!(
             index < nnball.len(),
             "element {id} is outside the neighbour file"
@@ -728,7 +750,8 @@ pub fn hillslope_networks(inputs: &HillslopeInputs, ids: &[i64]) -> Result<Vec<H
     let mut hs = 0;
     let mut out = Vec::with_capacity(ids.len());
     for &id in ids {
-        let b = usize::try_from(id - 1).context("basin index must be positive")?;
+        let b = usize::try_from(id.checked_sub(1).context("invalid basin id")?)
+            .context("basin index must be positive")?;
         ensure!(
             b < inputs.numhru.len(),
             "basin {id} is outside the catchment file"
@@ -808,6 +831,7 @@ pub fn estimate_river_depths(
     riverdown: &[i32],
     runtime_dir: &Path,
 ) -> Result<Vec<f64>> {
+    validate_downstream(riverdown)?;
     let path = runtime_dir.join("runoff_clim.nc");
     let file = netcdf::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
     let lat = read_f64_any(&file, "lat")?;
@@ -841,7 +865,7 @@ pub fn estimate_river_depths(
         let myarea = topology.patch_area[topology.elm_patch[ie].clone()]
             .iter()
             .fold(0.0, |acc, a| acc + a);
-        let index = usize::try_from(id - 1)?;
+        let index = usize::try_from(id.checked_sub(1).context("invalid basin id")?)?;
         ensure!(index < n, "element {id} exceeds the basin count");
         bsnrnof[index] = ((value / 24.0) / 3600.0) * myarea;
     }
@@ -989,6 +1013,12 @@ pub fn river_lake_network(
     let basin_element = basin_to_element(topology, n)?;
     let basin_hru = BasinHru::build(topology, &basin_element);
     let riverdown = inputs.riverdown.clone();
+    validate_downstream(&riverdown)?;
+    ensure!(inputs.lake_id.len() == n, "one lake id per basin is needed");
+    ensure!(
+        neighbours.len() == topology.elements.len() && lakedepth.len() == topology.patch_area.len(),
+        "inconsistent catchment neighbour or lake-depth vectors"
+    );
     let to_lake = riverdown
         .iter()
         .map(|&d| d > 0 && inputs.lake_id[(d - 1) as usize] > 0)
@@ -998,31 +1028,7 @@ pub fn river_lake_network(
         .iter()
         .map(|&d| if d > 0 { Some((d - 1) as usize) } else { None })
         .collect::<Vec<_>>();
-    // `riversystem == -1`：沿下游找到已编号的系统或河口（`:575-598`）。
-    let mut irivsys: Vec<Option<usize>> = vec![None; n];
-    let mut numrivsys = 0;
-    for ibasin in 0..n {
-        if irivsys[ibasin].is_none() {
-            let mut route = vec![ibasin];
-            let mut j = ibasin;
-            while riverdown[j] > 0 && irivsys[j].is_none() {
-                route.push(j);
-                j = ilocdown[j].expect("riverdown > 0");
-            }
-            let sys = match irivsys[j] {
-                Some(s) => s,
-                None => {
-                    numrivsys += 1;
-                    irivsys[j] = Some(numrivsys - 1);
-                    numrivsys - 1
-                }
-            };
-            for r in route {
-                irivsys[r] = Some(sys);
-            }
-        }
-    }
-    let irivsys = irivsys.into_iter().map(|s| s.expect("assigned")).collect();
+    let (irivsys, numrivsys) = river_systems(&ilocdown)?;
     let ids = (1..=n as i64).collect::<Vec<_>>();
     let mut hillslope_basin = hillslope_networks(hillslope_inputs, &ids)?;
     for (b, net) in hillslope_basin.iter().enumerate() {
@@ -1094,7 +1100,10 @@ pub fn river_lake_network(
         match inputs.lake_id[b].cmp(&0) {
             std::cmp::Ordering::Equal => {
                 net.area = unitarea_bsnhru[range].to_vec();
-                riverarea[b] = net.area[0];
+                riverarea[b] = *net
+                    .area
+                    .first()
+                    .with_context(|| format!("basin {} has no HRU", b + 1))?;
                 riverwth[b] = riverarea[b] / riverlen[b];
                 if net.nhru > 1 {
                     for h in net.hand.iter_mut().skip(1) {
@@ -1203,6 +1212,55 @@ pub fn river_lake_network(
         hillslope_basin,
         basin_hru,
     })
+}
+
+fn river_systems(ilocdown: &[Option<usize>]) -> Result<(Vec<usize>, usize)> {
+    let n = ilocdown.len();
+    // `riversystem == -1`：沿下游找到已编号的系统或河口（`:575-598`）。
+    let mut irivsys: Vec<Option<usize>> = vec![None; n];
+    let mut numrivsys = 0;
+    let mut visited = vec![false; n];
+    for ibasin in 0..n {
+        if irivsys[ibasin].is_none() {
+            let mut route = Vec::new();
+            let mut j = ibasin;
+            while ilocdown[j].is_some() && irivsys[j].is_none() {
+                ensure!(
+                    !visited[j],
+                    "basin_downstream contains a loop at basin {}",
+                    j + 1
+                );
+                visited[j] = true;
+                route.push(j);
+                j = ilocdown[j].expect("downstream basin");
+                ensure!(j < n, "downstream basin out of range");
+            }
+            let sys = match irivsys[j] {
+                Some(s) => s,
+                None => {
+                    numrivsys += 1;
+                    irivsys[j] = Some(numrivsys - 1);
+                    numrivsys - 1
+                }
+            };
+            for r in route {
+                irivsys[r] = Some(sys);
+            }
+        }
+    }
+    let irivsys = irivsys.into_iter().map(|s| s.expect("assigned")).collect();
+    Ok((irivsys, numrivsys))
+}
+
+#[test]
+fn river_routes_reject_loops_and_out_of_range_destinations() {
+    assert!(river_systems(&[Some(1), Some(0)]).is_err());
+    assert!(river_systems(&[Some(0)]).is_err());
+    assert!(river_systems(&[Some(1)]).is_err());
+    assert_eq!(
+        river_systems(&[Some(2), Some(2), None]).unwrap(),
+        (vec![0, 0, 0], 1)
+    );
 }
 
 /// `MOD_Utils::quicksort_real8`（`MOD_Utils.F90:890-940`）的逐句移植：排序值与次序一起换。
@@ -1781,7 +1839,8 @@ pub fn read_basin_restart(
         let i = *position
             .get(&id)
             .with_context(|| format!("{} has no basin {id}", path.display()))?;
-        let b = usize::try_from(id - 1).context("basin ids start at 1")?;
+        let b = usize::try_from(id.checked_sub(1).context("invalid basin id")?)
+            .context("basin ids start at 1")?;
         ensure!(b < numbasin, "basin {id} is outside the river network");
         state.veloc_riv[b] = veloc_riv[i];
         state.wdsrf_bsn_prev[b] = wdsrf_bsn_prev[i];

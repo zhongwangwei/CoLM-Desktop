@@ -6324,3 +6324,133 @@ fn metadata_commands_open_manifest_without_reading_kernel_executables() {
 
     let _ = std::fs::remove_dir_all(&kernel_dir);
 }
+
+#[test]
+fn cached_forcing_paths_stay_in_the_selected_case() {
+    use std::path::Path;
+    let dir = batch("remote-forcing-check", &[SAMPLE]).remove(0);
+    let root = Path::new(&dir);
+    let check = |path: &str| {
+        case_forcing::cached_forcing_path(root, Path::new("/server/test"), Path::new(path))
+    };
+    for path in [
+        "/server/test/../../local/file",
+        "../other.nml",
+        "/opt/shared/forcing.nml",
+        "/server/test/dir/../forcing.nml",
+    ] {
+        assert!(check(path).is_err(), "{path}");
+    }
+    assert_eq!(
+        check("/server/test/forcing.nml").unwrap(),
+        root.join("forcing.nml")
+    );
+    assert_eq!(check("forcing.nml").unwrap(), root.join("forcing.nml"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.parent().unwrap(), root.join("escape")).unwrap();
+        assert!(check("escape/forcing.nml").is_err());
+    }
+}
+
+#[test]
+fn staged_history_header_creates_nothing_before_commit_and_refuses_symlinks() {
+    let dir = batch("history-memory", &[SAMPLE]).remove(0);
+    let root = std::path::Path::new(&dir);
+    let mut doc = colm_namelist::parse(SAMPLE).unwrap();
+    let (target, text) = stage_history_file(
+        &mut doc,
+        root,
+        &[FieldChange {
+            path: "DEF_hist_vars%fsena".into(),
+            value: ".false.".into(),
+        }],
+    )
+    .unwrap();
+    assert!(text.contains("fsena"));
+    assert!(!target.exists());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("case.nml"), target).unwrap();
+        assert!(stage_history_file(&mut doc, root, &[]).is_err());
+    }
+}
+
+#[test]
+fn reset_removes_history_override_from_its_header() {
+    let dirs = batch("reset-header", &[SAMPLE]);
+    let path = "DEF_hist_vars%fsena";
+    set_batch(dirs.clone(), path.into(), ".false.".into()).unwrap();
+    let target = std::path::Path::new(&dirs[0]).join(HISTORY_FILE);
+    assert!(std::fs::read_to_string(&target).unwrap().contains(path));
+    reset_field(dirs, path.into(), None).unwrap();
+    assert!(!std::fs::read_to_string(target).unwrap().contains(path));
+}
+
+#[test]
+fn external_cbl_header_is_copied_into_the_case_and_referenced_locally() {
+    let dirs = batch("external-cbl", &[SAMPLE, SAMPLE]);
+    let dir = std::path::Path::new(&dirs[0]);
+    let external = std::path::Path::new(&dirs[1]).join("forcing.nml");
+    let original =
+        "&nl_colm_forcing\n DEF_forcing%dataset = 'POINT'\n DEF_forcing%CBL_vname = 'old'\n/\n";
+    let edited = original.replace("'old'", "'PBLH'");
+    let case = dir.join("case.nml");
+    let case_text=format!("&nl_colm\n DEF_CASE_NAME = 'cbl-test'\n DEF_USE_CBL_HEIGHT = .false.\n DEF_forcing_namelist = '{}'\n/\n", external.display());
+    std::fs::write(&external, original).unwrap();
+    std::fs::write(&case, &case_text).unwrap();
+    let forcing = Prepared::replacement(
+        external.clone(),
+        original.into(),
+        edited.clone(),
+        (case.clone(), case_text),
+    )
+    .unwrap();
+    set_fields_with_forcing(
+        vec![dirs[0].clone()],
+        vec![FieldChange {
+            path: "DEF_USE_CBL_HEIGHT".into(),
+            value: ".true.".into(),
+        }],
+        &[],
+        None,
+        None,
+        Some(&forcing),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&external).unwrap(), original);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("forcing.nml")).unwrap(),
+        edited
+    );
+    let doc = colm_namelist::parse(&std::fs::read_to_string(case).unwrap()).unwrap();
+    assert_eq!(character(&doc, "DEF_forcing_namelist"), "forcing.nml");
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_parent_links_are_not_case_local_headers() {
+    let dir = batch("linked-parent", &[SAMPLE]).remove(0);
+    let root = std::path::Path::new(&dir);
+    let link = root.join("shared");
+    std::os::unix::fs::symlink(root.parent().unwrap(), &link).unwrap();
+    let shared = root.with_extension("shared.nml");
+    std::fs::write(&shared, "shared").unwrap();
+    let source = link.join(shared.file_name().unwrap());
+    assert!(!inside_case(&source, root));
+    assert_eq!(
+        forcing_target(root, &source).unwrap(),
+        (root.join("forcing.nml"), false)
+    );
+    std::fs::remove_file(shared).unwrap();
+    assert!(inside_case(&root.join("forcing.nml"), root));
+    let mut doc = colm_namelist::parse(SAMPLE).unwrap();
+    put(
+        &mut doc,
+        "DEF_HIST_vars_namelist",
+        colm_namelist::Value::Str("shared/linked_history.nml".into()),
+    )
+    .unwrap();
+    let (target, _) = stage_history_file(&mut doc, root, &[]).unwrap();
+    assert_eq!(target, root.join(HISTORY_FILE));
+}

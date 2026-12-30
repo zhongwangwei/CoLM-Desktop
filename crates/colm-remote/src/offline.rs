@@ -538,9 +538,10 @@ fn install_script(base: &str, stage: &str, need_rust: bool, need_cmake: bool) ->
 
 fn publish_vendor_script(stage: &str, dest: &str) -> String {
     format!(
-        "set -e\nmkdir -p {parent}\nexec 9>{lock}\nflock 9\n\
+        "set -e\n{build_path}mkdir -p {parent}\nexec 9>{lock}\nflock 9\n\
          if [ -f {dest}/.complete ]; then rm -rf -- {stage}; else\n\
            touch {stage}/.complete\n  rm -rf -- {dest}\n  mv -- {stage} {dest}\nfi\n",
+        build_path = crate::probe::BUILD_PATH_PRELUDE,
         parent = quote(dest.rsplit_once('/').map_or(".", |(parent, _)| parent)),
         lock = quote(&format!("{dest}.lock")),
         stage = quote(stage),

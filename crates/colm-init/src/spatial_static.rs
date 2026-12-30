@@ -1010,14 +1010,16 @@ pub(crate) fn read_i32(
 ) -> Result<Vec<i32>> {
     let path = block_path(landdata, directory, stem, year, block);
     let file = netcdf::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
-    let values = values_i32(&file, variable)?;
+    let var = file
+        .variable(variable)
+        .with_context(|| format!("{} has no {variable}", path.display()))?;
     ensure!(
-        values.len() == expected,
-        "{} has {} values; expected {expected}",
-        path.display(),
-        values.len()
+        var.dimensions().len() == 1 && var.len() == expected,
+        "{} variable {variable} must be 1D with length {expected}",
+        path.display()
     );
-    Ok(values)
+    var.get_values(..)
+        .with_context(|| format!("cannot read {variable}"))
 }
 
 pub(crate) fn read_f64(
@@ -1030,15 +1032,30 @@ pub(crate) fn read_f64(
     expected: usize,
 ) -> Result<Vec<f64>> {
     let path = block_path(landdata, directory, stem, year, block);
-    let file = netcdf::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
-    let values = values_f64(&file, variable)?;
+    read_f64_shape(&path, variable, &[expected], None)
+}
+
+pub(crate) fn read_f64_shape(
+    path: &Path,
+    variable: &str,
+    shape: &[usize],
+    first_axis: Option<&str>,
+) -> Result<Vec<f64>> {
+    let file = netcdf::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let var = file
+        .variable(variable)
+        .with_context(|| format!("{} has no {variable}", path.display()))?;
+    let dims = var.dimensions();
     ensure!(
-        values.len() == expected,
-        "{} has {} values; expected {expected}",
+        dims.iter().map(|d| d.len()).eq(shape.iter().copied())
+            && first_axis.is_none_or(|name| dims.first().is_some_and(|d| d.name() == name)),
+        "{} variable {variable} has unexpected axes {:?}, expected {shape:?} with first axis {}",
         path.display(),
-        values.len()
+        dims.iter().map(|d| (d.name(), d.len())).collect::<Vec<_>>(),
+        first_axis.unwrap_or("unrestricted")
     );
-    Ok(values)
+    var.get_values(..)
+        .with_context(|| format!("cannot read {variable}"))
 }
 
 fn read_optional_f64(
@@ -1074,15 +1091,14 @@ fn read_layered_f64(
     patches: usize,
     layers: usize,
 ) -> Result<Vec<f64>> {
-    let values = read_f64(
+    let path = block_path(
         config.landdata,
         "topography",
         stem,
-        variable,
         config.land_cover_year,
         config.block_label,
-        patches * layers,
-    )?;
+    );
+    let values = read_f64_shape(&path, variable, &[patches, layers], Some("patch"))?;
     let mut result = vec![0.0; values.len()];
     for patch in 0..patches {
         for layer in 0..layers {
@@ -1224,8 +1240,20 @@ pub fn read_spatial_pixel_sets(
     let counts = values_i32(&mesh, "elmnpxl")?;
     let points = values_i32(&mesh, "elmpixels")?;
     ensure!(
-        ids.len() == counts.len() && points.len() == 2 * counts.iter().sum::<i32>() as usize,
+        ids.len() == counts.len()
+            && counts
+                .iter()
+                .try_fold(0usize, |n, &v| n.checked_add(usize::try_from(v).ok()?))
+                .and_then(|n| n.checked_mul(2))
+                == Some(points.len()),
         "mesh block has inconsistent element vectors"
+    );
+    ensure!(
+        points.chunks_exact(2).all(|p| p[0] > 0
+            && p[0] as usize <= lon_w.len()
+            && p[1] > 0
+            && p[1] as usize <= lat_s.len()),
+        "mesh pixel is outside pixel axes"
     );
     let mut elements = BTreeMap::new();
     let mut offset = 0;

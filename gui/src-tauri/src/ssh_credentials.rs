@@ -89,7 +89,7 @@ fn random_id() -> Result<String, String> {
     }
     #[cfg(windows)]
     {
-        let output = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", "$b=New-Object byte[] 32; $r=[System.Security.Cryptography.RandomNumberGenerator]::Create(); $r.GetBytes($b); [BitConverter]::ToString($b).Replace('-','').ToLowerInvariant()"] ).output().map_err(|_| "SSH credential entropy unavailable")?;
+        let output = crate::sidecar::sidecar_command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", "$b=New-Object byte[] 32; $r=[System.Security.Cryptography.RandomNumberGenerator]::Create(); $r.GetBytes($b); [BitConverter]::ToString($b).Replace('-','').ToLowerInvariant()"] ).output().map_err(|_| "SSH credential entropy unavailable")?;
         let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if !output.status.success()
             || token.len() != 64
@@ -299,14 +299,15 @@ impl Session {
         }
     }
     pub(crate) fn redact(&self, text: &str) -> String {
-        let mut text = text.to_owned();
-        for secret in self
+        let mut secrets = self
             .operation
             .secrets
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .iter()
-        {
+            .clone();
+        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        let mut text = text.to_owned();
+        for secret in secrets.iter().filter(|s| !s.is_empty()) {
             text = text.replace(secret, "[redacted]");
         }
         text
@@ -360,7 +361,10 @@ fn serve(mut stream: TcpStream, token: &str, operation: &Arc<Operation>, deadlin
     let lower = prompt.trim().to_ascii_lowercase();
     let kind = if lower.starts_with("enter passphrase for key '") && lower.ends_with("':") {
         "passphrase"
-    } else if lower.ends_with("password:") {
+    } else if lower.ends_with("password:")
+        || (lower.starts_with("password for ") && lower.ends_with(':'))
+        || (lower.starts_with("enter password for ") && lower.ends_with(':'))
+    {
         "password"
     } else {
         return;

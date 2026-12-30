@@ -503,7 +503,7 @@ fn cancelling_kills_the_registered_child_and_reports_stopped() {
     }
     std::thread::sleep(std::time::Duration::from_millis(100));
     // 真正的停止按钮：先推进取消代次，再终止已登记的子进程。
-    let stopped = bench_cancel().unwrap();
+    let stopped = tauri::async_runtime::block_on(bench_cancel()).unwrap();
     assert!(stopped >= 1, "登记表里应该有一个比较页子进程");
     assert_eq!(worker.join().unwrap().unwrap_err(), STOPPED);
     // 被杀掉而不是睡满：整条命令 4 秒内返回，登记的进程也没了。

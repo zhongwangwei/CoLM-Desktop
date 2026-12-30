@@ -411,8 +411,14 @@ fn transport_error(error: ureq::Error) -> anyhow::Error {
     anyhow::anyhow!("cannot reach model service: {category}")
 }
 fn redacted_detail(c: &ProviderConfig, message: &str) -> String {
+    let redacted;
+    let message = if c.api_key.is_empty() {
+        message
+    } else {
+        redacted = message.replace(&c.api_key, "[redacted]");
+        &redacted
+    };
     message
-        .replace(&c.api_key, "[redacted]")
         .chars()
         .filter(|c| !c.is_control())
         .take(400)

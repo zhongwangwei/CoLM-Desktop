@@ -83,7 +83,7 @@ impl Session {
     /// 续接一个历史会话：读回全部消息，系统提示换成当前版本（只在内存里换，文件不改）。
     pub fn open(data_dir: &Path, id: &str, system_prompt: &str) -> Result<Self> {
         let dir = session_dir(data_dir, id)?;
-        let mut history = read_messages(&dir)?;
+        let mut history = replay_history(read_messages(&dir)?);
         match history.first_mut() {
             Some(Message::System { content }) => *content = system_prompt.to_owned(),
             _ => history.insert(
@@ -288,10 +288,28 @@ fn session_dir(data_dir: &Path, id: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+// A crash may cut a UTF-8 character, and append() later separates that fragment with a newline.
+// Ignore only such incomplete records. Never repair invalid bytes into valid audit evidence.
+fn read_journal(path: &Path) -> std::io::Result<String> {
+    String::from_utf8(std::fs::read(path)?).or_else(|error| {
+        let mut text = String::new();
+        for line in error.as_bytes().split(|b| *b == b'\n') {
+            match std::str::from_utf8(line) {
+                Ok(line) => {
+                    text.push_str(line);
+                    text.push('\n');
+                }
+                Err(e) if e.error_len().is_none() => continue,
+                Err(e) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+            }
+        }
+        Ok(text)
+    })
+}
+
 fn read_messages(dir: &Path) -> Result<Vec<Message>> {
     let path = dir.join("messages.jsonl");
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    let text = read_journal(&path).with_context(|| format!("cannot read {}", path.display()))?;
     // 坏行（例如写到一半断电）跳过，不让整段对话打不开。
     Ok(text
         .lines()
@@ -302,7 +320,17 @@ fn read_messages(dir: &Path) -> Result<Vec<Message>> {
 /// 用户消息里界面自动附上的“当前页面”部分，列表和对话记录里不显示。
 const VIEW_MARKER: &str = "\n\n[Current view in the application]";
 
-fn user_text(content: &str) -> &str {
+fn user_text(mut content: &str) -> &str {
+    // Strip only the GUI's leading attachment blocks, before looking for metadata inside the prompt.
+    while content.starts_with("<document name=\"") {
+        let Some((_, body)) = content.split_once("\">\n") else {
+            break;
+        };
+        let Some((_, prompt)) = body.split_once("\n</document>\n\n") else {
+            break;
+        };
+        content = prompt;
+    }
     content.split(VIEW_MARKER).next().unwrap_or(content).trim()
 }
 
@@ -547,6 +575,38 @@ pub fn saved(data_dir: &Path, id: &str) -> bool {
 pub fn delete(data_dir: &Path, id: &str) -> Result<()> {
     let dir = session_dir(data_dir, id)?;
     std::fs::remove_dir_all(&dir).with_context(|| format!("cannot delete {}", dir.display()))
+}
+
+// A journal can end between a tool request and its replies. Repair only the
+// provider replay; the journal and the side-effect audit remain authoritative.
+fn replay_history(messages: Vec<Message>) -> Vec<Message> {
+    let mut replay = Vec::with_capacity(messages.len());
+    let mut pending = Vec::<String>::new();
+    for message in messages {
+        if let Message::Tool { tool_call_id, .. } = &message {
+            if let Some(index) = pending.iter().position(|id| id == tool_call_id) {
+                pending.remove(index);
+                replay.push(message);
+            }
+            continue;
+        }
+        replay.extend(pending.drain(..).map(unrecorded_result));
+        if let Message::Assistant { tool_calls, .. } = &message {
+            pending.extend(tool_calls.iter().map(|call| call.id.clone()));
+        }
+        replay.push(message);
+    }
+    replay.extend(pending.into_iter().map(unrecorded_result));
+    replay
+}
+
+fn unrecorded_result(tool_call_id: String) -> Message {
+    Message::Tool {
+        tool_call_id,
+        content:
+            "No result was recorded. Effects are unknown. Inspect existing state before retrying."
+                .into(),
+    }
 }
 
 #[cfg(test)]

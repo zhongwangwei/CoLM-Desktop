@@ -157,7 +157,11 @@ CONTAINS
 
       ! weighted qg
       fwetfac = fgimp*fwet_gimp + fgper
-      qg = (qgimp*fgimp*fwet_gimp + qgper*fgper)/fwetfac
+      IF (fwetfac > 0.) THEN
+         qg = (qgimp*fgimp*fwet_gimp + qgper*fgper)/fwetfac
+      ELSE
+         qg = qm
+      ENDIF
 
 !-----------------------------------------------------------------------
 !     Compute sensible and latent fluxes and their derivatives with respect

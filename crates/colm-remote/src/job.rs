@@ -73,15 +73,16 @@ pub fn job_script(root: &str, id: &str, body: &str, spec: &Spec) -> Result<Strin
     if spooled {
         script.push_str(&format!("exec >> {} 2>&1\n", quote(&format!("{dir}/log"))));
     }
-    script.push_str(&format!("cd {}\n", quote(&dir)));
+    script.push_str(&format!("cd {} || exit 1\n", quote(&dir)));
     if let Some(env) = &spec.resources.env_script {
-        script.push_str(env.trim_end());
+        let normalized = env.replace("\r\n", "\n").replace('\r', "\n");
+        script.push_str(normalized.trim_end());
         script.push('\n');
     }
     // `set -e`：作业体里任何一步失败就停，退出码如实反映（否则最后一条命令的状态会把前面的失败盖住）。
     // The scheduler must see the body's result, not the successful receipt write.
     script.push_str(&format!(
-        "(\nset -e\n{body}\n)\nCOLM_JOB_EXIT_CODE=$?\necho \"$COLM_JOB_EXIT_CODE\" > exit_code || exit 1\nexit \"$COLM_JOB_EXIT_CODE\"\n"
+        "(\nset -e\n{body}\n)\nCOLM_JOB_EXIT_CODE=$?\n[ ! -d exit_code ] || exit 1\nCOLM_RECEIPT=$(mktemp ./exit_code.XXXXXX) || exit 1\necho \"$COLM_JOB_EXIT_CODE\" > \"$COLM_RECEIPT\" && mv -f \"$COLM_RECEIPT\" exit_code || exit 1\nexit \"$COLM_JOB_EXIT_CODE\"\n"
     ));
     anyhow::ensure!(
         !script.contains('\0') && !script.lines().any(|line| line == "COLM_JOB_EOF"),
@@ -125,7 +126,13 @@ pub fn packed_submit_script(
     pack: &crate::pack::Pack,
 ) -> Result<String> {
     let launch = crate::pack::launch(root, id, pack, spec.scheduler, &spec.resources)?;
-    submit_script_with(root, id, body, spec, &launch, "", "")
+    // Packed stations rely on setsid for group cancellation, even on macOS.
+    let check = if spec.scheduler == Scheduler::Bare {
+        "command -v setsid >/dev/null 2>&1 || { echo 'packed background jobs require setsid; submit individually or install setsid' >&2; exit 1; }\n"
+    } else {
+        ""
+    };
+    submit_script_with(root, id, body, spec, &launch, check, "")
 }
 
 fn submit_script_with(
@@ -140,7 +147,7 @@ fn submit_script_with(
     let dir = quote(&job_dir(root, id));
     let script = job_script(root, id, body, spec)?;
     let prelude = if spec.scheduler == Scheduler::Bare {
-        ""
+        crate::probe::BUILD_PATH_PRELUDE
     } else {
         sched::PATH_PRELUDE
     };
@@ -226,9 +233,9 @@ pub fn status_script(root: &str, id: &str, lines: usize) -> String {
 colm_status_query() {{
 {query}}}
 COLM_QUERY=
-if [ ! -f exit_code ]; then COLM_QUERY=$(colm_status_query); fi
-if [ -f exit_code ] && [ -f cancelled ]; then echo "state=lost"; echo "detail=CANCELLED by request (exit $(cat exit_code))"; echo "terminal=confirmed"
-elif [ -f exit_code ]; then echo "state=finished $(cat exit_code)"
+if [ ! -s exit_code ]; then COLM_QUERY=$(colm_status_query); fi
+if [ -s exit_code ] && [ -f cancelled ]; then echo "state=lost"; echo "detail=CANCELLED by request (exit $(cat exit_code))"; echo "terminal=confirmed"
+elif [ -s exit_code ]; then echo "state=finished $(cat exit_code)"
 elif [ -f operator_stop ] && [ ! -L operator_stop ] && [ -O operator_stop ] && grep -Fqx -- "$(cat scheduler):$(cat sched_id):${{PWD##*/}}" operator_stop && printf '%s\n' "$COLM_QUERY" | grep -Eq '^state=(unknown|lost)$' && ! printf '%s\n' "$COLM_QUERY" | grep -Eq '^(query=failed|terminal=confirmed)'; then
   echo "state=lost"; echo "detail=CANCELLED: operator verified station processes stopped; original outcome unavailable"; echo "terminal=confirmed"
 else printf '%s\n' "$COLM_QUERY"; fi
@@ -246,6 +253,9 @@ true
 /// Caller must hold the lifecycle lease and prepend the recorded job identity check.
 /// Re-probe within this same SSH call before recording the operator's explicit attestation.
 pub fn confirm_stopped_script(root: &str, id: &str) -> String {
+    if check_id(id).is_err() {
+        return "echo 'invalid job id' >&2; exit 1\n".to_owned();
+    }
     let report = status_script(root, id, 0);
     format!(
         r#"set -e

@@ -65,9 +65,6 @@ body,
   height: 100%;
   overflow: hidden;
 }
-body {
-  min-width: 960px;
-}
 button,
 input,
 select,
@@ -848,6 +845,18 @@ table input {
   font-size: 12px;
   padding: 5px 10px;
 }
+@media (max-width: 560px) {
+  .app-toolbar .brand strong {
+    display: none;
+  }
+  .app-toolbar {
+    padding-inline: 6px;
+    overflow-x: auto;
+  }
+  .toolbar-actions {
+    flex: none;
+  }
+}
 .assistant-pane {
   grid-column: 3;
   grid-row: 2;
@@ -923,6 +932,15 @@ table input {
   background: rgb(0 0 0 / 45%);
 }
 /* --- U-06 桌面壳变体结束 --- */
+.assistant-feed {
+  flex: 1 1 0;
+  min-height: min(180px, 35vh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.assistant-subpanel {
+  min-height: min(180px, 35vh);
+}
 .assistant-attach-button {
   align-items: center;
   display: inline-flex;
@@ -1993,9 +2011,12 @@ table input {
 .dialog-content.remote-browser {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  padding: 16px;
   width: min(1080px, 94vw);
-  overflow: hidden;
+}
+.remote-browser > :not(.remote-browser-list) {
+  flex-shrink: 0;
 }
 .remote-browser-bar > button,
 .remote-browser-footer > button,
@@ -2017,6 +2038,8 @@ table input {
 .remote-browser-crumbs {
   display: flex;
   flex-wrap: wrap;
+  max-height: 64px;
+  overflow: auto;
   align-items: center;
   gap: 2px;
   padding: 6px 8px;
@@ -2055,7 +2078,8 @@ table input {
 .remote-browser-list {
   display: flex;
   flex-direction: column;
-  min-height: 220px;
+  flex: 1 1 auto;
+  min-height: 60px;
   max-height: 56vh;
   overflow-y: auto;
   padding: 4px;
@@ -2546,7 +2570,7 @@ table input {
 }
 .batch-tiles {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 114px), 1fr));
   gap: 8px;
   margin-bottom: 14px;
 }
@@ -2585,6 +2609,8 @@ table input {
 .batch-tile-label {
   color: var(--muted);
   font-size: 12px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .batch-run {
   margin: 6px 0;
@@ -2671,11 +2697,6 @@ table input {
 }
 .batch-group[open] > summary {
   margin-bottom: 6px;
-}
-@media (max-width: 900px) {
-  .batch-tiles {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .batch-run.is-running .batch-dot {
@@ -3879,7 +3900,12 @@ table input {
   gap: 10px;
   width: min(1180px, 95vw);
   height: 88vh;
-  overflow: hidden;
+}
+@media (max-height: 720px) {
+  .dialog-content.param-dialog {
+    padding: 16px;
+    gap: 6px;
+  }
 }
 .dialog-content.cdr-settings-dialog {
   display: flex;
@@ -3990,7 +4016,7 @@ table input {
 }
 .param-body {
   flex: 1;
-  min-height: 0;
+  min-height: min(160px, 32vh);
   overflow: auto;
 }
 .param-split {

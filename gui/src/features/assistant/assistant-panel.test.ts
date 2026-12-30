@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { withTimeout } from '../../lib/ipc';
-import { respondToUiRequest } from './ui-request';
+import { respondToUiRequest, uiGrant } from './ui-request';
 import {
   appendDelta,
   defaultSettings,
@@ -594,7 +594,12 @@ function sendHarness(
     setError: updates.setError,
   };
   const beginSendTurn = compileFunction<
-    (typed: string, prompt: string, requestId: string) => PendingTurn<Attachment>
+    (
+      typed: string,
+      prompt: string,
+      requestId: string,
+      files: Attachment[],
+    ) => PendingTurn<Attachment>
   >('beginSendTurn', common);
   const settleSendTurn = compileFunction<
     (id: number, delivered: boolean, failure?: unknown) => void
@@ -621,6 +626,9 @@ function sendHarness(
       refs.running.current = value;
     },
     grant: refs.grant,
+    grantPage: { current: '' },
+    uiGrant,
+    currentApprovalSnapshot: () => 'snapshot',
     setApproval: updates.setApproval,
     setUsage: updates.setUsage,
     setSessionUsage: updates.setSessionUsage,
@@ -719,6 +727,35 @@ function sendHarness(
 
 const rejection = { type: 'error', message: 'no API key is stored for this service; set it' };
 
+test('a rejected first turn cannot resume an unsaved id after the agent restarts', async () => {
+  const h = sendHarness({ manualReady: true });
+  h.refs.fresh.current = true;
+  h.refs.session.current = null;
+  const first = h.send();
+  await settle();
+  h.handleEvent({ type: 'ready', session: 'old-agent' });
+  h.handleEvent({ type: 'ready', session: 'never-saved' });
+  await settle();
+  h.resolveAck();
+  await first;
+  const rejected = h.refs.outgoing.current?.requestId;
+  h.handleEvent({ ...rejection, request_id: rejected });
+  h.handleEvent({ type: 'turn_started', request_id: rejected });
+  const retry = h.send();
+  await settle();
+  assert.equal(
+    h.invocations.filter((x) => x.command === 'assistant_start').at(-1)?.args.resume,
+    null,
+  );
+  h.handleEvent({ type: 'ready', session: 'restarted' });
+  h.handleEvent({ type: 'ready', session: 'saved' });
+  await retry;
+  assert.equal(h.refs.fresh.current, true);
+  h.handleEvent({ type: 'turn_started', request_id: h.refs.outgoing.current?.requestId });
+  assert.equal(h.refs.fresh.current, false);
+  assert.equal(h.refs.session.current, 'saved');
+});
+
 test('GUI-18: rejection first, IPC ack later — the restored draft is not cleared again', async () => {
   const paper = attachment('paper.pdf');
   const harness = sendHarness({ attachments: [paper] });
@@ -783,7 +820,7 @@ test('GUI-18: a late ack from an old turn cannot clear the next turn draft', asy
   await settle();
   harness.handleEvent(rejection);
   assert.equal(harness.ui.draft, 'hello');
-  const next = harness.beginSendTurn('next question', 'next question', 'turn-next-1');
+  const next = harness.beginSendTurn('next question', 'next question', 'turn-next-1', []);
   harness.ui.draft = 'next question';
   harness.resolveAck();
   await sending;
@@ -1553,8 +1590,8 @@ for (const eventsFirst of [false, true]) {
       task: { goal: 'new-B', requires_reconciliation: true },
     });
     assert.equal(harness.refs.session.current, 'new-B');
-    assert.equal(harness.refs.fresh.current, false);
-    assert.equal((harness.ui.taskSnapshot as AgentTaskSnapshot | null)?.goal, 'new-B');
+    assert.equal(harness.refs.fresh.current, true);
+    assert.equal(harness.ui.taskSnapshot, null, 'new conversation is empty before acceptance');
     newSession.resolve();
     await settle();
     harness.resolveAck();
@@ -1754,8 +1791,12 @@ for (const phase of ['start', 'sent'] as const) {
         },
       },
     );
-    keydown(keyboardEvent('Escape', { nativeEvent: { isComposing: true } }));
-    keydown(keyboardEvent('Escape', { nativeEvent: { keyCode: 229 } }));
+    for (const nativeEvent of [{ isComposing: true }, { keyCode: 229 }]) {
+      const ime = keyboardEvent('Escape', { nativeEvent });
+      keydown(ime);
+      assert.equal(ime.stopped, true);
+      assert.equal(ime.prevented, false);
+    }
     keydown(keyboardEvent('Escape', { defaultPrevented: true }));
     app.current.assistantSettingsOpen = true;
     keydown(keyboardEvent('Escape'));
@@ -2500,4 +2541,150 @@ test('a delivered UI result with an audit warning is acknowledged once and shown
   warning = null;
   await respond('next', true, {});
   assert.equal(notices.at(-1), '');
+});
+
+test('Continue never consumes or sends the draft even if it matches the prompt', async () => {
+  const file = attachment('private.pdf');
+  const harness = sendHarness({ typed: 'Continue', attachments: [file] });
+  const sending = harness.send('Continue');
+  await settle();
+  assert.equal(harness.invocations.at(-1)?.args.text, 'Continue');
+  assert.equal(harness.ui.messages[0].text, 'Continue');
+  harness.resolveAck();
+  await sending;
+  assert.deepEqual(harness.ui.attachments, [file]);
+  assert.equal(harness.ui.draft, 'Continue');
+  assert.deepEqual(harness.refs.history.current, []);
+  harness.ui.draft = '';
+  harness.handleEvent(rejection);
+  assert.equal(harness.ui.draft, '');
+  assert.deepEqual(harness.ui.attachments, [file]);
+});
+
+test('a request-scoped refusal restores only its own draft and attachments', async () => {
+  const file = attachment('private.pdf');
+  const harness = sendHarness({ attachments: [file] });
+  const sending = harness.send();
+  await settle();
+  harness.resolveAck();
+  await sending;
+  harness.handleEvent({ ...rejection, request_id: 'previous' });
+  assert.equal(harness.refs.running.current, true);
+  assert.equal(harness.ui.draft, '');
+  harness.handleEvent({
+    type: 'error',
+    request_id: harness.refs.outgoing.current?.requestId,
+    message: 'cannot parse key file',
+  });
+  assert.equal(harness.refs.running.current, false);
+  assert.equal(harness.ui.draft, 'hello');
+  assert.deepEqual(harness.ui.attachments, [file]);
+  assert.equal(harness.ui.messages.length, 0);
+});
+
+test('stop after the ready event but before the start acknowledgement clears busy', async () => {
+  const start = deferred<void>();
+  const harness = sendHarness({ start: start.promise });
+  const sending = harness.send();
+  harness.handleEvent({ type: 'ready', session: 'original' });
+  harness.handleEvent({ type: 'ready', session: 'session' });
+  await harness.stop();
+  assert.equal(harness.refs.running.current, false);
+  start.resolve();
+  await sending;
+  assert.ok(!harness.commands.includes('assistant_send'));
+  assert.equal(harness.ui.draft, 'hello');
+});
+
+test('a late approval acknowledgement keeps the next approval, even for a reused id', async () => {
+  const approval = { id: 'tool-1' };
+  let current: typeof approval | null = approval;
+  const ack = deferred<{ warning: string }>();
+  let notice = '';
+  const decide = compileFunction<(allow: boolean) => Promise<void>>('decide', {
+    approval,
+    deciding: false,
+    setDeciding: () => {},
+    grant: { current: null },
+    invoke: () => ack.promise,
+    setApproval: (update: ((old: typeof current) => typeof current) | null) => {
+      current = update ? update(current) : null;
+    },
+    t: (_zh: string, en: string) => en,
+    setAttachNotice: (text: string) => {
+      notice = text;
+    },
+    setError: assert.fail,
+  });
+  const deciding = decide(true);
+  const next = { id: 'tool-1' };
+  current = next;
+  ack.resolve({ warning: 'audit unavailable' });
+  await deciding;
+  assert.equal(current, next);
+  assert.match(notice, /audit unavailable/);
+});
+
+test('reused tool IDs update only the latest pending call', () => {
+  const panel = sendHarness();
+  for (const result of ['A', 'B']) {
+    panel.handleEvent({ type: 'tool_call', id: 'id', name: 'read', arguments: '{}' });
+    panel.handleEvent({ type: 'tool_result', id: 'id', result, ok: true });
+  }
+  assert.deepEqual(
+    panel.ui.messages.map((m) => m.result),
+    ['A', 'B'],
+  );
+});
+
+test('short windows keep settings and history scrollable above the composer', () => {
+  const css = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.assistant-feed\s*\{[^}]*overflow:\s*auto/);
+  assert.match(css, /\.assistant-subpanel\s*\{[^}]*min-height:\s*min\(180px, 35vh\)/);
+  assert.equal(panelSource.match(/className="assistant-subpanel /g)?.length, 2);
+  assert.match(panelSource, /\{feed\}\s*<textarea/);
+});
+
+test('approval actions are brought into view without moving keyboard focus', () => {
+  const seen: string[] = [];
+  const scroll = compileExpression<() => void>(effectWith('approvalCard.current').body, {
+    approvalCard: {
+      current: { scrollIntoView: ({ block }: ScrollIntoViewOptions) => seen.push(String(block)) },
+    },
+    consentCard: { current: null },
+  });
+  scroll();
+  assert.deepEqual(seen, ['end']);
+});
+
+test('index reconnection preserves the current session and selected model without a user turn', async () => {
+  const versionRef = { id: 'official', revision: 7 };
+  const startupId = { current: 'old' };
+  const calls: unknown[] = [];
+  const reconnect = compileFunction<() => Promise<void>>('reconfigureAssistant', {
+    runningRef: { current: false },
+    app: { current: { root: '/project', selectedCase: { entry: { dir: '/case' } }, versionRef } },
+    startupId,
+    newRequestId: () => 'new',
+    setReconfigureNotice: () => {},
+    guideState: () => ({ kernelDir: '/kernel' }),
+    session: { current: 'live-session' },
+    fresh: { current: false },
+    invoke: async (...args: unknown[]) => calls.push(args),
+  });
+  await reconnect();
+  assert.equal(startupId.current, 'new');
+  assert.deepEqual(calls, [
+    [
+      'assistant_start',
+      {
+        startupId: 'new',
+        projectRoot: '/project',
+        kernelDir: '/kernel',
+        resume: 'live-session',
+        caseDir: '/case',
+        modelRevision: versionRef,
+      },
+    ],
+  ]);
 });

@@ -303,9 +303,7 @@ fn run_stage_streaming_with_command(
     configure_preprocessor_run(&mut cmd, stage, external_launcher)?;
     let hdf5_file_locking = std::env::var_os("HDF5_USE_FILE_LOCKING");
     configure_hdf5_file_locking(&mut cmd, hdf5_file_locking.as_deref());
-    if uses_mpi {
-        configure_mpi_runtime(&mut cmd, exe)?;
-    }
+    configure_kernel_runtime(&mut cmd, exe, uses_mpi)?;
     no_console(&mut cmd)
         .args(args)
         .current_dir(work)
@@ -505,15 +503,18 @@ fn bundled_mpiexec(root: &Path) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn configure_mpi_runtime(cmd: &mut Command, exe: &Path) -> Result<()> {
+fn configure_kernel_runtime(cmd: &mut Command, exe: &Path, uses_mpi: bool) -> Result<()> {
     let Some(root) = bundled_mpi_root(exe) else {
         return Ok(());
     };
-    let bin = root.join("bin");
     let lib = root.join("lib");
-    prepend_env_path(cmd, "PATH", &bin)?;
+    // Linux serial presets also link to the bundled NetCDF and Fortran libraries.
     #[cfg(target_os = "linux")]
     prepend_env_path(cmd, "LD_LIBRARY_PATH", &lib)?;
+    if !uses_mpi {
+        return Ok(());
+    }
+    prepend_env_path(cmd, "PATH", &root.join("bin"))?;
     #[cfg(target_os = "macos")]
     {
         prepend_env_path(cmd, "DYLD_LIBRARY_PATH", &lib)?;

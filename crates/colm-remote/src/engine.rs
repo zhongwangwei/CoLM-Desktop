@@ -880,7 +880,8 @@ pub(crate) fn upload_stage(ssh: &Ssh, dest: &str) -> Result<String> {
     let (parent, _) = dest.rsplit_once('/').context("missing remote parent")?;
     let prefix = format!("{dest}.upload.");
     let stage = ssh.run_ok(&format!(
-        "mkdir -p -- {} && mktemp -d {}",
+        "{}command -v flock >/dev/null 2>&1 || {{ echo 'flock is required to publish the remote engine' >&2; exit 1; }}\nmkdir -p -- {} && mktemp -d {}",
+        crate::probe::BUILD_PATH_PRELUDE,
         quote(parent),
         quote(&format!("{prefix}XXXXXXXX")),
     ))?;
@@ -933,7 +934,7 @@ pub fn upload(ssh: &Ssh, root: &str, snapshot: &Snapshot) -> Result<bool> {
 fn publish_source_script(stage: &str, dest: &str) -> String {
     format!(
         r#"set -e
-exec 9>{lock}
+{build_path}exec 9>{lock}
 flock 9
 if [ -f {dest}/.upload-complete ]; then
   rm -rf -- {stage}
@@ -944,6 +945,7 @@ else
   mv -- {stage} {dest}
 fi
 "#,
+        build_path = crate::probe::BUILD_PATH_PRELUDE,
         lock = quote(&format!("{dest}.upload.lock")),
         stage = quote(stage),
         dest = quote(dest)
@@ -1068,7 +1070,7 @@ pub struct BuildProgress {
 /// 不是终端也照样输出 `Building [==>  ] 312/664: 名字`）。取最新的、还没有 `bin/colm-rs` 的引擎目录。
 pub fn progress_script(root: &str) -> String {
     format!(
-        r#"cd {engines} 2>/dev/null || exit 0
+        r#"{build_path}cd {engines} 2>/dev/null || exit 0
 E=
 for d in $(ls -t 2>/dev/null); do
   [ -d "$d" ] && [ ! -x "$d/bin/colm-rs" ] && [ -d "$d/src" ] || continue
@@ -1085,6 +1087,7 @@ if [ -f "$E/build.log" ]; then
   echo "current=$(printf '%s' "$L" | sed -n 's/.*\] *[0-9]*\/[0-9]*: *//p' | sed 's/ *$//')"
 fi
 "#,
+        build_path = crate::probe::BUILD_PATH_PRELUDE,
         engines = quote(&format!("{}/engine", root.trim_end_matches('/'))),
         phase = quote(&format!("{}/phase", root.trim_end_matches('/'))),
     )
@@ -1459,7 +1462,7 @@ pub fn upload_prebuilt(ssh: &Ssh, root: &str, prebuilt: &Prebuilt) -> Result<boo
         .and_then(|()| {
             ssh.run_ok(&format!(
                 r#"set -e
-E={dest}
+{build_path}E={dest}
 stage={stage}
 exec 9>"$E.upload.lock"
 flock 9
@@ -1473,6 +1476,7 @@ if [ ! -f "$E/.upload-complete" ] || ! ( {ready} ); then
 fi
 rm -rf -- "$stage"
 "#,
+                build_path = crate::probe::BUILD_PATH_PRELUDE,
                 dest = quote(&dest),
                 stage = quote(&stage),
                 ready = programs_ready("\"$E\""),

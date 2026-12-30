@@ -91,7 +91,7 @@ fn find_action<'a>(task: &'a mut TaskSnapshot, event: &Value) -> Option<&'a mut 
 
 pub(super) fn load(dir: &Path, resumed: bool) -> Result<Option<TaskSnapshot>> {
     let path = dir.join("audit.jsonl");
-    let text = match std::fs::read_to_string(&path) {
+    let text = match super::read_journal(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
@@ -308,8 +308,16 @@ fn fold_audit(text: &str, resumed: bool, proofs: &BTreeMap<String, Value>) -> Op
                         .collect()
                 })
                 .unwrap_or_default();
+            // Older journals included the attachment prefix, sometimes cut off at 2,000 chars.
+            let prompt = super::user_text(goal);
+            let truncated_document =
+                prompt.starts_with("<document name=\"") && goal.chars().count() == 2000;
             task = Some(TaskSnapshot {
-                goal: excerpt(goal, 2000),
+                goal: if truncated_document {
+                    String::new()
+                } else {
+                    excerpt(prompt, 2000)
+                },
                 state: "running".into(),
                 phase: "checkdata".into(),
                 actions: pending,

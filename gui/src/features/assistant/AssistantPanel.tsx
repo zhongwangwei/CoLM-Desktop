@@ -267,6 +267,9 @@ export default function AssistantPanel() {
   const historyIndex = useRef<number | null>(null);
   const historyDraft = useRef('');
   const log = useRef<HTMLDivElement>(null);
+  const approvalCard = useRef<HTMLElement>(null);
+  const consentCard = useRef<HTMLElement>(null);
+  const subpanel = useRef<HTMLElement>(null);
   // 流式自动滚动：默认跟随底部；用户上滚后暂停并提示"有新内容"，回到底部再恢复（U-07）。
   const stick = useRef(true);
   const latestMessages = useRef(messages);
@@ -350,16 +353,12 @@ export default function AssistantPanel() {
     }
   }
   function handlePanelKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (
-      event.key !== 'Escape' ||
-      event.defaultPrevented ||
-      composing.current ||
-      event.nativeEvent.isComposing ||
-      event.nativeEvent.keyCode === 229 ||
-      !runningRef.current ||
-      app.current.assistantSettingsOpen
-    )
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+      event.stopPropagation();
       return;
+    }
+    if (!runningRef.current || app.current.assistantSettingsOpen) return;
     event.preventDefault();
     event.stopPropagation();
     void perform(stop);
@@ -385,6 +384,14 @@ export default function AssistantPanel() {
       setUnread(false);
     } else if (changed) setUnread(followAfterContent({ stick: false, unread }).unread);
   }, [messages, approval, unread]);
+  // 审批可以在助手收起时到达。重新展开时显示操作按钮，但不抢走键盘焦点。
+  useEffect(() => {
+    const card = approvalCard.current ?? consentCard.current;
+    card?.scrollIntoView({ block: 'end' });
+  }, [approval, consent, state.assistantOpen, state.assistantDrawerOpen]);
+  useEffect(() => {
+    subpanel.current?.scrollIntoView({ block: 'nearest' });
+  }, [state.assistantSettingsOpen, sessions, ready]);
   useEffect(() => {
     if (!hasBackend()) return;
     let active = true;
@@ -393,14 +400,13 @@ export default function AssistantPanel() {
     const handler = (event: AgentEvent) => {
       // A3：只有匹配本轮 requestId 的 turn_started 才证明“消息已被模型接受”；IPC 确认只代表送达。
       // usage/context/tool_result/task_state 等即使属于本轮也不标记接受，迟到旧事件更不会。
-      if (outgoing.current && eventBelongsToTurn(outgoing.current, event))
-        outgoing.current = turnOutput(outgoing.current);
       if (!active || (event.startup_id && event.startup_id !== startupId.current)) return;
       switch (event.type) {
         case 'ready': {
           const starting = sessionStart.current;
           if (
             !starting ||
+            starting.ready ||
             !runningRef.current ||
             !event.session ||
             event.startup_id !== starting.id
@@ -417,16 +423,18 @@ export default function AssistantPanel() {
           if (!starting.onSnapshot) clearTaskReview();
           setMessages((old) => old.filter((item) => item.kind !== 'task'));
           session.current = event.session;
-          fresh.current = false;
-          if (starting.onSnapshot) starting.ready = true;
-          else {
-            sessionStart.current = null;
-            starting.onReady?.();
-          }
+          // ready 和启动 IPC 可以任意先后到达。两者都完成前保留启动状态，停止时才能释放 busy。
+          starting.ready = true;
+          starting.onReady?.();
           break;
         }
         case 'turn_started':
-          // A3：turn_started 只用于标记本轮接受（上面已处理）；不清 busy、不写消息。
+          // 新会话在首条消息被接受之前还未落盘，重启助手后不能按 ready 的临时 ID 恢复。
+          if (outgoing.current && eventBelongsToTurn(outgoing.current, event)) {
+            const turn = turnOutput(outgoing.current);
+            if (turn !== outgoing.current) fresh.current = false;
+            outgoing.current = turn;
+          }
           break;
         case 'assistant_delta':
           streamed.current = true;
@@ -453,13 +461,19 @@ export default function AssistantPanel() {
           break;
         case 'tool_result':
           if (grant.current?.toolId === event.id) grant.current = null;
-          setMessages((old) =>
-            old.map((item) =>
-              item.kind === 'tool' && item.id === event.id
-                ? { ...item, result: event.result, ok: event.ok }
-                : item,
-            ),
-          );
+          setMessages((old) => {
+            // 工具 ID 只在单次回复内唯一，不能改写前几轮的同名调用。
+            for (let i = old.length - 1; i >= 0; i--) {
+              const item = old[i];
+              if (item.kind === 'user') break;
+              if (item.kind !== 'tool' || item.id !== event.id) continue;
+              if (item.result != null || item.ok != null) break;
+              const next = old.slice();
+              next[i] = { ...item, result: event.result, ok: event.ok };
+              return next;
+            }
+            return old;
+          });
           break;
         case 'approval_request':
           setApproval(event);
@@ -523,7 +537,7 @@ export default function AssistantPanel() {
           }
           // turn_done 后迟到的快照仍属于后台 agent，不能带进刚打开的另一个对话。
           if (
-            (starting && !(starting.onSnapshot && starting.ready)) ||
+            (starting && !starting.ready) ||
             fresh.current ||
             agentSession.current !== session.current
           )
@@ -582,6 +596,12 @@ export default function AssistantPanel() {
           setApproval(null);
           break;
         case 'error': {
+          const sent = outgoing.current;
+          if (
+            event.request_id != null &&
+            (sessionStart.current || event.request_id !== sent?.requestId)
+          )
+            break;
           sessionStart.current?.onError?.(
             new Error(event.message || t('助手错误', 'Assistant error')),
           );
@@ -596,8 +616,7 @@ export default function AssistantPanel() {
           // 助手在开始这一轮之前就拒绝了（会话到上限、上一条还在答、没有 Key）：这条消息没被记下，
           // 撤回刚显示的气泡，把输入和附件放回去，免得用户打的字和附件白白没了（GUI 审查 D-06）。
           // 只有还没被模型接受的轮次能撤；已经被接受的轮次收到同样的文字只是运行错误（GUI-18）。
-          const sent = outgoing.current;
-          if (sent && rejectedBeforeTurn(event.message || '')) {
+          if (sent && (event.request_id != null || rejectedBeforeTurn(event.message || ''))) {
             const outcome = turnPreTurnRejected(sent);
             outgoing.current = outcome.turn;
             if (outcome.restore) {
@@ -766,6 +785,24 @@ export default function AssistantPanel() {
     // 与核心设置分开重试；新增 attempt 只重读历史，不重新订阅事件。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [historyAttempt]);
+  async function reconfigureAssistant() {
+    if (runningRef.current)
+      throw new Error(t('请先停止当前回答。', 'Stop the current response first.'));
+    const page = app.current;
+    const startup = newRequestId();
+    startupId.current = startup;
+    setReconfigureNotice('');
+    await invoke('assistant_start', {
+      startupId: startup,
+      projectRoot: page.root,
+      kernelDir: guideState().kernelDir,
+      resume: fresh.current ? null : session.current,
+      caseDir: page.selectedCase?.entry.dir || null,
+      modelRevision: page.versionRef,
+    });
+    if (startupId.current !== startup)
+      throw new Error(t('助手启动已被取代。', 'Assistant startup was replaced.'));
+  }
   async function save(next: Settings) {
     if (!ready)
       throw new Error(
@@ -782,21 +819,8 @@ export default function AssistantPanel() {
     // agent 进程还在时立刻重发 configure：检索/模型/预算改动不该等下一次发送才生效，
     // 否则保存后马上点“更新文档索引”用的还是旧配置（GUI 审查 A-03）。进程没起时下次发送会配置。
     if (ready) {
-      const page = app.current;
-      // 新 configure 的 ready/docs_index_status 事件带这个 startup_id；保存流程必须自己接管，
-      // 否则会被旧 id 过滤掉，重配期间界面看不到新状态（F-A-07）。
-      const startup = newRequestId();
-      startupId.current = startup;
-      setReconfigureNotice('');
       try {
-        await invoke('assistant_start', {
-          startupId: startup,
-          projectRoot: page.root,
-          kernelDir: guideState().kernelDir,
-          resume: session.current ?? null,
-          caseDir: page.selectedCase?.entry.dir || null,
-          modelRevision: page.versionRef,
-        });
+        await reconfigureAssistant();
       } catch (error) {
         // 设置已经落盘，不把保存报错；但要明确告诉用户"重配失败、何时生效"（F-A-07）。
         // 后端错误自己可能带句号，先去掉再拼，避免真实界面出现"。。"。
@@ -1024,8 +1048,13 @@ export default function AssistantPanel() {
     return `turn-${++requestSeq.current}-${Math.random().toString(36).slice(2, 8)}`;
   }
   /** 开始一轮发送：快照这一轮要发出的草稿，并分配轮次号与请求 id（GUI-18 / A3）。 */
-  function beginSendTurn(typed: string, prompt: string, requestId: string) {
-    const record = newTurn(++turnSeq.current, typed, prompt, attachmentsRef.current, requestId);
+  function beginSendTurn(
+    typed: string,
+    prompt: string,
+    requestId: string,
+    files: DocumentAttachment[],
+  ) {
+    const record = newTurn(++turnSeq.current, typed, prompt, files, requestId);
     outgoing.current = record;
     return record;
   }
@@ -1041,6 +1070,8 @@ export default function AssistantPanel() {
       outgoing.current = settled;
       // 轮次前拒绝的事件已经先到：气泡撤了、草稿恢复了；这里再清一次就会把用户的内容又抹掉。
       if (!clearsDraftAfterAck(settled)) return;
+      // “继续”只发送预设指令，不消费输入框、附件或输入历史。
+      if (!settled.typed && !settled.attachments.length) return;
       // 只清还等于这次发出的内容：等待期间用户新打的字保留（GUI-18）。
       setInput((value) => (value.trim() === settled.typed ? '' : value));
       setAttachments([]);
@@ -1058,17 +1089,18 @@ export default function AssistantPanel() {
     setError(errorText(String(failure)));
   }
   async function send(next?: string) {
-    const typed = (next ?? input).trim();
-    const fallback = attachments.length
+    const typed = next === undefined ? input.trim() : '';
+    const files = next === undefined ? attachments : [];
+    const fallback = files.length
       ? t(
           '请阅读这些附件并总结要点。',
           'Please read the attached documents and summarize the key points.',
         )
       : '';
-    const prompt = typed || fallback;
+    const prompt = next?.trim() ?? (typed || fallback);
     // 附件还在读：先等它读完，否则这条消息不带附件就发出去了，读完的附件又挂到下一条上（GUI 审查 D-07）。
     if (!prompt || deletingSessionRef.current || runningRef.current || !ready || attaching) return;
-    const documentText = attachments
+    const documentText = files
       .map((attachment) => {
         const name = attachment.name.replaceAll('"', '');
         const pages = attachment.pages ? ` pages="${attachment.pages}"` : '';
@@ -1126,6 +1158,7 @@ export default function AssistantPanel() {
         t('启动助手', 'starting the assistant'),
       );
       if (epoch !== sendEpoch.current) return;
+      sessionStart.current = null;
       if (identity !== currentApprovalSnapshot())
         throw new Error(
           t(
@@ -1134,13 +1167,13 @@ export default function AssistantPanel() {
           ),
         );
       streamed.current = false;
-      const shown = attachments.length
-        ? `${prompt}\n\n${t('附件：', 'Attachments: ')}${attachments.map((item) => item.name).join('、')}`
+      const shown = files.length
+        ? `${prompt}\n\n${t('附件：', 'Attachments: ')}${files.map((item) => item.name).join('、')}`
         : prompt;
       setMessages((old) => [...old, { kind: 'user', text: shown }]);
       // A3：先把本轮请求 id 记进 pending 状态，再随 assistant_send 交给后端。
       const requestId = newRequestId();
-      sent = beginSendTurn(typed, prompt, requestId);
+      sent = beginSendTurn(typed, prompt, requestId, files);
       // U02：每条消息都带上当前历史范围（保留 guideState 的页面上下文）；范围改动会先落盘到设置。
       await invoke('assistant_send', {
         text,
@@ -1164,18 +1197,26 @@ export default function AssistantPanel() {
   async function decide(approve: boolean, remember = false) {
     if (!approval?.id || deciding) return;
     setDeciding(true);
+    const activeGrant = grant.current;
     try {
       // The backend may emit ui_request before the invoke promise resolves.
-      if (grant.current && grant.current.toolId === approval.id) grant.current.approved = approve;
-      await invoke('assistant_approve', {
+      if (activeGrant?.toolId === approval.id) activeGrant.approved = approve;
+      const delivery = await invoke<{ warning?: string | null }>('assistant_approve', {
         id: approval.id,
         approve,
         note: approve ? null : t('用户拒绝', 'User declined'),
         remember,
       });
-      setApproval(null);
+      setApproval((current) => (current === approval ? null : current));
+      if (delivery?.warning)
+        setAttachNotice(
+          t(
+            `助手已收到审批决定，但记录失败：${delivery.warning}`,
+            `Approval delivered, but recording failed: ${delivery.warning}`,
+          ),
+        );
     } catch (e) {
-      if (grant.current && grant.current.toolId === approval.id) grant.current.approved = false;
+      if (activeGrant?.toolId === approval.id) activeGrant.approved = false;
       setError(String(e));
     } finally {
       setDeciding(false);
@@ -1465,8 +1506,8 @@ export default function AssistantPanel() {
       </details>
     );
   }
-  return (
-    <div className="flex h-full min-h-0 flex-col gap-3 border-l p-4" onKeyDown={handlePanelKeyDown}>
+  const feed = (
+    <div className="assistant-feed flex flex-col gap-3">
       <header className="flex items-center justify-between">
         <strong>{t('AI 助手', 'AI assistant')}</strong>
         <Button
@@ -1579,10 +1620,11 @@ export default function AssistantPanel() {
           </Button>
         </Notice>
       )}
-      {sessions && (
+      {sessions && !state.assistantSettingsOpen && (
         <section
+          ref={subpanel}
           aria-label={t('会话历史', 'Conversation history')}
-          className="max-h-60 overflow-auto"
+          className="assistant-subpanel max-h-60 overflow-auto"
         >
           {sessions.length === 0 && <p>{t('没有历史会话。', 'No saved conversations.')}</p>}
           {sessions.map((item) => (
@@ -1605,15 +1647,16 @@ export default function AssistantPanel() {
         </section>
       )}
       {state.assistantSettingsOpen && ready && (
-        <div className="max-h-[55vh] overflow-auto">
+        <section ref={subpanel} className="assistant-subpanel max-h-[55vh] overflow-auto">
           <AssistantSettings
             settings={settings}
             onSave={save}
+            onReconnect={reconfigureAssistant}
             disabled={running}
             onDirtyChange={setSettingsDirty}
             docsIndex={docsIndex}
           />
-        </div>
+        </section>
       )}
       <p className="text-xs text-muted-foreground">
         {t('上下文：', 'Context: ')}
@@ -1760,6 +1803,7 @@ export default function AssistantPanel() {
       </div>
       {approval && (
         <section
+          ref={approvalCard}
           aria-label={t('工具审批', 'Tool approval')}
           role="alert"
           aria-live="assertive"
@@ -1790,7 +1834,7 @@ export default function AssistantPanel() {
         </section>
       )}
       {consent && (
-        <section className="rounded border p-3">
+        <section ref={consentCard} className="rounded border p-3">
           <p>
             {t(
               '本次输入与当前页面上下文将发送至',
@@ -1926,6 +1970,11 @@ export default function AssistantPanel() {
         {scopeBusy && <span>{t('正在保存范围…', 'Saving scope…')}</span>}
       </div>
       <p className="text-xs text-muted-foreground">{historyScopeHint(state.language)}</p>
+    </div>
+  );
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-3 border-l p-4" onKeyDown={handlePanelKeyDown}>
+      {feed}
       <textarea
         aria-label={t('给助手的消息', 'Message to assistant')}
         placeholder={t(
@@ -2057,7 +2106,7 @@ export default function AssistantPanel() {
           </Select>
         </label>
       </div>
-      <p className="text-xs text-muted-foreground" role="status">
+      <p className="max-h-14 overflow-auto text-xs text-muted-foreground" role="status">
         {running
           ? t('正在处理…', 'Working…')
           : usagePending

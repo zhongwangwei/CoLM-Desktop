@@ -21,8 +21,14 @@ struct Point {
 }
 
 #[derive(Debug, Clone)]
+struct Ring {
+    points: Vec<Point>,
+    center: f64,
+}
+
+#[derive(Debug, Clone)]
 pub struct PolygonDomain {
-    records: Vec<Vec<Vec<Point>>>,
+    records: Vec<Vec<Ring>>,
     bounds: Bounds,
 }
 
@@ -104,10 +110,10 @@ impl PolygonDomain {
             let mut inside = false;
             for ring in rings {
                 let point = Point {
-                    x: align_longitude(lon, ring[0].x),
+                    x: align_longitude(lon, ring.center),
                     y: lat,
                 };
-                match relation(point, ring) {
+                match relation(point, &ring.points) {
                     Relation::Boundary => return true,
                     Relation::Inside => inside = !inside,
                     Relation::Outside => {}
@@ -263,24 +269,33 @@ fn read_polygon_record(content: &[u8]) -> Result<Option<Vec<Vec<Point>>>> {
     Ok(Some(rings))
 }
 
-fn unwrap_dateline_rings(rings: Vec<Vec<Point>>) -> (Vec<Vec<Point>>, bool) {
+fn unwrap_dateline_rings(rings: Vec<Vec<Point>>) -> (Vec<Ring>, bool) {
     let mut crosses_dateline = false;
     let rings = rings
         .into_iter()
-        .map(|ring| {
-            crosses_dateline |= ring
+        .map(|mut points| {
+            // Classify each edge independently. Preserve explicit global ±180° edges.
+            let crosses = points
                 .iter()
-                .zip(ring.iter().cycle().skip(1))
-                .take(ring.len())
-                .any(|(left, right)| (left.x - right.x).abs() > 180.0);
-            let mut unwrapped = Vec::with_capacity(ring.len());
-            for point in ring {
-                let x = unwrapped.last().map_or(point.x, |previous: &Point| {
-                    align_longitude(point.x, previous.x)
+                .zip(points.iter().cycle().skip(1))
+                .any(|(a, b)| {
+                    let span = (a.x - b.x).abs();
+                    a.x.abs() >= 90. && b.x.abs() >= 90. && span > 180. && span < 360.
                 });
-                unwrapped.push(Point { x, y: point.y });
+            if crosses {
+                crosses_dateline = true;
+                let mut previous = points[0].x;
+                for point in &mut points[1..] {
+                    point.x = align_longitude(point.x, previous);
+                    previous = point.x;
+                }
             }
-            unwrapped
+            let min = points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            let max = points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            Ring {
+                points,
+                center: (min + max) * 0.5,
+            }
         })
         .collect();
     (rings, crosses_dateline)
@@ -486,6 +501,43 @@ mod tests {
         assert_eq!(mesh.window.nlon, 4);
         assert_eq!(mesh.window.nlat, 4);
         assert_eq!(mesh.summary().unwrap().active_cells, 12);
+    }
+
+    #[test]
+    fn wide_and_global_rings_keep_both_hemispheres() {
+        for (west, east) in [(-180., 180.), (-150., 80.)] {
+            let outer = [
+                (west, -5.),
+                (east, -5.),
+                (east, 5.),
+                (west, 5.),
+                (west, -5.),
+            ];
+            let domain = PolygonDomain::read(fixture_with_rings(&[&outer])).unwrap();
+            assert!(
+                domain.contains(west + 1., 0.)
+                    && domain.contains(east - 1., 0.)
+                    && domain.contains(0., 0.)
+            );
+        }
+    }
+
+    #[test]
+    fn dateline_crossing_is_not_cancelled_by_a_distant_vertex() {
+        let outer = [
+            (80., -10.),
+            (80., 10.),
+            (170., 10.),
+            (-170., 10.),
+            (-170., -10.),
+            (170., -10.),
+            (80., -10.),
+        ];
+        let domain = PolygonDomain::read(fixture_with_rings(&[&outer])).unwrap();
+        assert_eq!((domain.bounds().west, domain.bounds().east), (-180., 180.));
+        assert!(domain.contains(179., 0.) && domain.contains(-179., 0.));
+        assert!(domain.contains(85., 0.));
+        assert!(!domain.contains(0., 0.));
     }
 
     #[test]

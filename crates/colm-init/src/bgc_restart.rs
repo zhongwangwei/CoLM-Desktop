@@ -35,6 +35,26 @@ pub fn write_cold_start_bgc_constant_restart(
     use_nitrification: bool,
     compression_level: u8,
 ) -> Result<BgcConstantRestartFiles> {
+    write_bgc_block(
+        restart_dir,
+        case_name,
+        land_cover_year,
+        block_label,
+        patches,
+        Some(use_nitrification),
+        compression_level,
+    )
+}
+
+pub(crate) fn write_bgc_block(
+    restart_dir: impl AsRef<Path>,
+    case_name: &str,
+    land_cover_year: i32,
+    block_label: &str,
+    patches: usize,
+    shared_nitrification: Option<bool>,
+    compression_level: u8,
+) -> Result<BgcConstantRestartFiles> {
     validate_restart_compression(compression_level)?;
     validate_filename_component(case_name, "case name")?;
     validate_filename_component(block_label, "block label")?;
@@ -50,7 +70,9 @@ pub fn write_cold_start_bgc_constant_restart(
     let stem = format!("{case_name}_restart_bgc_const_lc{land_cover_year:04}");
     let constants = constants_dir.join(format!("{stem}.nc"));
     let block = constants_dir.join(format!("{stem}_{block_label}.nc"));
-    write_constants(&constants, use_nitrification)?;
+    if let Some(use_nitrification) = shared_nitrification {
+        write_constants(&constants, use_nitrification)?;
+    }
     write_block(&block, patches, compression_level)?;
     Ok(BgcConstantRestartFiles { constants, block })
 }

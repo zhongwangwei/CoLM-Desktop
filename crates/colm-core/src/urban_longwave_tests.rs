@@ -2,6 +2,16 @@ use super::*;
 
 #[test]
 fn urban_longwave_closes_bare_and_vegetated_transfer_energy() {
+    let mut overhead = input(None);
+    overhead.zenith_angle_radians = 0.0;
+    let transfer = urban_longwave_transfer(overhead).unwrap();
+    assert!(
+        urban_longwave_fluxes(&transfer, None)
+            .unwrap()
+            .energy_balance_error_w_m2
+            .abs()
+            < 1e-10
+    );
     let bare = urban_longwave_transfer(input(None)).unwrap();
     let bare_fluxes = urban_longwave_fluxes(&bare, None).unwrap();
     assert_eq!(bare.surface_count, 4);

@@ -2039,7 +2039,7 @@ CONTAINS
                         qq(lb-1) = min(ubc_val, qtest)
 
                         IF (is_update_sublevel) THEN
-                           IF (qq(lb-1) > qtest) THEN
+                           IF (ubc_val > qtest) THEN
                               has_wf(lb) = .true.
                               wf(lb) = 0.0
                            ENDIF

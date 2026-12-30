@@ -3,7 +3,7 @@
 //! 命令都预先定义，参数受校验；在沙箱里跑（断网，只能写工作区与临时目录）。所以 cargo 用 `--offline --locked`：
 //! 依赖要事先在本机的 cargo 缓存里（在正式仓库里编译过一次就有了）。真缺依赖时报错，由用户决定是否放开联网。
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Instant;
@@ -70,6 +70,24 @@ fn tail(text: &str, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
+fn write_log(reports: &Path, label: &str, timestamp: u64, text: &str) -> Result<PathBuf> {
+    let mut path = reports.join(format!("{label}-{timestamp}.log"));
+    let mut suffix = 0;
+    loop {
+        match std::fs::File::create_new(&path) {
+            Ok(mut file) => {
+                file.write_all(text.as_bytes())?;
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                suffix += 1;
+                path = reports.join(format!("{label}-{timestamp}-{suffix}.log"));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 /// 在沙箱里跑一条命令，输出全部写进 `reports/<label>-<时间>.log`，返回结果。
 #[allow(clippy::too_many_arguments)]
 pub fn run_logged(
@@ -83,7 +101,7 @@ pub fn run_logged(
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Outcome> {
     std::fs::create_dir_all(workspace.reports())?;
-    let log = workspace.reports().join(format!("{label}-{}.log", now()));
+    let timestamp = now();
     let policy = Policy {
         writable: vec![workspace.dir.clone()],
         allow_network,
@@ -142,7 +160,7 @@ pub fn run_logged(
         program.display(),
         args.join(" ")
     );
-    std::fs::write(&log, &combined)?;
+    let log = write_log(&workspace.reports(), label, timestamp, &combined)?;
     Ok(Outcome {
         ok: status.success(),
         command: format!("{} {}", program.display(), args.join(" ")),

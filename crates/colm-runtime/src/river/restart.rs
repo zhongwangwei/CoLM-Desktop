@@ -840,19 +840,17 @@ pub fn read_river_materials(
     }
     materials.validate_for_restart()?;
     // 当前配置下没有堤的单元流域：堤内池并回可见池（开了堤防才有 `has_levee`）。
-    if let Some(levee) = levee {
-        for i in 0..n {
-            if levee.has[i] {
-                continue;
-            }
-            for &itrc in &transport {
-                materials.mass[itrc][i] += materials.levsto[itrc][i];
-                materials.levsto[itrc][i] = 0.0;
-                if materials.set.materials[itrc].has_dissolved_limit() {
-                    if let Some((solid, levsto_solid)) = materials.solid.as_mut() {
-                        solid[itrc][i] += levsto_solid[itrc][i];
-                        levsto_solid[itrc][i] = 0.0;
-                    }
+    for i in 0..n {
+        if levee.is_some_and(|data| data.has[i]) {
+            continue;
+        }
+        for &itrc in &transport {
+            materials.mass[itrc][i] += materials.levsto[itrc][i];
+            materials.levsto[itrc][i] = 0.0;
+            if materials.set.materials[itrc].has_dissolved_limit() {
+                if let Some((solid, levsto_solid)) = materials.solid.as_mut() {
+                    solid[itrc][i] += levsto_solid[itrc][i];
+                    levsto_solid[itrc][i] = 0.0;
                 }
             }
         }

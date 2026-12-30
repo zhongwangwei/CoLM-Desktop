@@ -38,6 +38,7 @@ mod sitedata;
 mod sites;
 mod ssh_credentials;
 mod station_table;
+mod window_fit;
 mod workspace;
 mod xerj_manager;
 mod yaml_config;
@@ -74,6 +75,9 @@ fn print_report(window: tauri::WebviewWindow) -> Result<(), String> {
 /// 关窗与退出走同一套停止规则。原来两处各写一份，退出路径漏了 AI 助手（第 732 轮）。
 /// 两个事件在单窗口下都会触发；每一步都是幂等的，重复调用无害。
 pub(crate) fn stop_everything(app: &tauri::AppHandle, when: &str) {
+    // Pruning pins both idle registries while its sidecar is running.
+    // Stop it before waiting on those locks, including a late registration.
+    crate::sidecar::stop_pruning_on_shutdown();
     crate::ssh_credentials::cancel_all();
     if let Err(error) = app.state::<RunProcesses>().cancel_on_shutdown() {
         eprintln!("failed to stop every run while {when}: {error}");
@@ -102,6 +106,9 @@ pub fn run() {
     crate::sidecar::install_run_registry(&run_processes);
     let builder = tauri::Builder::default();
     let builder = builder.setup(|app| {
+        if let Some(window) = app.get_webview_window("main") {
+            window_fit::install(&window);
+        }
         ssh_credentials::initialize(app.handle());
         #[cfg(feature = "e2e-driver")]
         e2e_driver::start(app.handle());
@@ -344,10 +351,14 @@ pub fn run() {
             remote_set_password,
             remote_ssh_hosts,
             remote_probe,
+            remote_probe_cancel,
+            remote_probe_finish,
             remote_scan_sites,
             remote_prepare_engine,
             remote_engine_progress,
             remote_load,
+            remote_load_cancel,
+            remote_load_finish,
             remote_create_case,
             remote_create_cases,
             remote_create_cases_cancel,
@@ -419,6 +430,7 @@ pub fn run() {
             remote_cancel,
             remote_confirm_stopped,
             remote_fetch,
+            save_local_results,
             hybrid_check,
             hybrid_climate,
             hybrid_install,

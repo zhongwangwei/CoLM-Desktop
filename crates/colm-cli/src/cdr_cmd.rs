@@ -265,7 +265,6 @@ impl CdrUiConfig {
         let mineral_fractions: Vec<(String, f64)> = self
             .mineral_fractions
             .iter()
-            .filter(|(_, v)| **v > 0.0)
             .map(|(k, v)| (k.clone(), *v))
             .collect();
         let cfg = CdrConfig {
@@ -1346,8 +1345,17 @@ fn cmd_clone_control(src: &Path, dest: &Path) -> Result<()> {
             let mut text = std::fs::read_to_string(&src_file)?;
             let mut doc = colm_namelist::parse(&text)?;
             let new_out = canonical_dest.join("out").display().to_string();
-            text = doc.replace_or_set_character("DEF_CASE_NAME", &dest_name, &text);
-            text = doc.replace_or_set_character("DEF_dir_output", &new_out, &text);
+            doc.insert(
+                "DEF_CASE_NAME",
+                colm_namelist::Value::Str(dest_name.to_string()),
+                "nl_colm",
+            )?;
+            doc.insert(
+                "DEF_dir_output",
+                colm_namelist::Value::Str(new_out),
+                "nl_colm",
+            )?;
+            text = doc.to_string();
             text = rewrite_cloned_namelist_paths(
                 &text,
                 src,
@@ -1636,47 +1644,6 @@ fn clone_model_sidecars(src: &Path, dest: &Path, canonical_dest: &Path) -> Resul
     }
 
     Ok(())
-}
-
-/// Extension trait on `colm_namelist::Document` to rewrite scalar character namelist entries safely.
-trait CaseTextEdit {
-    fn replace_or_set_character(&mut self, key: &str, value: &str, original: &str) -> String;
-}
-
-impl CaseTextEdit for colm_namelist::Document {
-    fn replace_or_set_character(&mut self, key: &str, value: &str, original: &str) -> String {
-        let target_lower = key.to_ascii_lowercase();
-        let mut out_lines = Vec::new();
-        let mut replaced = false;
-        for line in original.lines() {
-            let trimmed = line.trim_start();
-            if !trimmed.starts_with('!') && !trimmed.starts_with('#') {
-                if let Some((lhs, _)) = trimmed.split_once('=') {
-                    if lhs.trim().to_ascii_lowercase() == target_lower {
-                        let indent_len = line.len() - trimmed.len();
-                        let indent = &line[..indent_len];
-                        out_lines.push(format!("{indent}{key} = '{value}'"));
-                        replaced = true;
-                        continue;
-                    }
-                }
-            }
-            out_lines.push(line.to_owned());
-        }
-        if !replaced {
-            let mut result = Vec::with_capacity(out_lines.len() + 1);
-            let mut inserted = false;
-            for line in out_lines {
-                if !inserted && line.trim() == "/" {
-                    result.push(format!("  {key} = '{value}'"));
-                    inserted = true;
-                }
-                result.push(line);
-            }
-            return result.join("\n") + "\n";
-        }
-        out_lines.join("\n") + "\n"
-    }
 }
 
 fn resolve_summary_out_dir(case: &Path, layout: &Layout) -> PathBuf {
@@ -3764,6 +3731,17 @@ mod tests {
 
     #[test]
     fn cdr_ui_config_rejects_simultaneous_preset_and_custom_fractions_and_roundtrips_schedule() {
+        for bad in [0.0, -1.0, f64::NAN] {
+            let invalid = CdrUiConfig {
+                preset: None,
+                mineral_fractions: BTreeMap::from([
+                    ("Albite".into(), 1.0),
+                    ("Calcite".into(), bad),
+                ]),
+                ..Default::default()
+            };
+            assert!(invalid.to_core_config().is_err());
+        }
         let mut stale = BTreeMap::new();
         stale.insert("NonexistentMineral".to_owned(), 1.0);
         let conflict = CdrUiConfig {

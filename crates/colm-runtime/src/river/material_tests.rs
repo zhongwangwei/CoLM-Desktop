@@ -736,3 +736,30 @@ fn material_restart_preserves_large_global_grid_ids() {
     assert!(read_river_materials(&path, &net, None, &mut new_materials(1), None).is_err());
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn disabling_levees_merges_dissolved_and_solid_restart_pools() {
+    use crate::river::restart::{read_river_materials, write_river_materials};
+    let net = network(&[-9]);
+    let path = std::env::temp_dir().join(format!("colm-disable-levee-{}.nc", std::process::id()));
+    let mut file = netcdf::create(&path).unwrap();
+    file.add_dimension("ucatch", 1).unwrap();
+    file.close().unwrap();
+    let mut set = new_materials(1).set;
+    set.materials[0].max_dissolved_conc = 5.0;
+    let mut old = RiverMaterials::new(set.clone(), 1);
+    old.mass[0][0] = 1.0;
+    old.levsto[0][0] = 2.0;
+    let (solid, protected) = old.solid.as_mut().unwrap();
+    solid[0][0] = 4.0;
+    protected[0][0] = 8.0;
+    write_river_materials(&path, &net, &mut old, 0).unwrap();
+    let mut restored = RiverMaterials::new(set, 1);
+    assert!(read_river_materials(&path, &net, None, &mut restored, None).unwrap());
+    assert_eq!(restored.mass[0][0], 3.0);
+    assert_eq!(restored.levsto[0][0], 0.0);
+    let (solid, protected) = restored.solid.unwrap();
+    assert_eq!(solid[0][0], 12.0);
+    assert_eq!(protected[0][0], 0.0);
+    std::fs::remove_file(path).unwrap();
+}

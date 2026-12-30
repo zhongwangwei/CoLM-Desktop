@@ -4,6 +4,108 @@ use super::*;
 const SCRIPT: &str = include_str!("remote_cases.py");
 const BATCH: &str = include_str!("remote_cases_batch.py");
 
+// Keep this list in sync with cmd_scan and its site, file matching and CF time dependencies.
+// Only a read-only scan may reuse another official CLI, including pre-capability builds.
+const SCAN_INPUTS: &[&str] = &[
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/colm-cli/Cargo.toml",
+    "crates/colm-cli/src/main.rs",
+    "crates/colm-srfdata/Cargo.toml",
+    "crates/colm-srfdata/src/site.rs",
+    "crates/colm-forcing/Cargo.toml",
+    "crates/colm-forcing/src/lib.rs",
+    "crates/colm-forcing/src/check.rs",
+    "crates/colm-forcing/src/met.rs",
+    "crates/colm-forcing/src/civil.rs",
+    "crates/colm-forcing/src/gapfill.rs",
+];
+
+fn same_reader(current: &Path, previous: &Path) -> bool {
+    SCAN_INPUTS.iter().all(|path| {
+        matches!(
+            (std::fs::read(current.join(path)), std::fs::read(previous.join(path))),
+            (Ok(a), Ok(b)) if a == b
+        )
+    })
+}
+
+fn cached_scanner(
+    opts: &Opts,
+    current: &colm_model::FrozenRevision,
+    installed: impl Fn(&str) -> Result<bool>,
+) -> Result<Option<String>> {
+    use crate::model_version::{cache_dir, cached_source_dir, registry, verify_code};
+    use colm_model::{CodeKind, VersionRef};
+
+    if current.code.kind != CodeKind::Official
+        || opts.get("--prebuilt").is_some()
+        || opts.get("--engine-mode").is_some_and(|mode| mode != "auto")
+    {
+        return Ok(None);
+    }
+    let snapshot_id = |code: &colm_model::CodeRef| -> Result<String> {
+        let path = cached_source_dir(opts, code)?;
+        let source = if path.is_file() {
+            Source::Tarball(path)
+        } else {
+            Source::Checkout(path)
+        };
+        Ok(engine::snapshot(&source)?.id)
+    };
+    let id = snapshot_id(&current.code)?;
+    if installed(&id)? {
+        return Ok(Some(id));
+    }
+    let store = registry(opts)?;
+    let source = cache_dir(opts, &current.code)?.join("source");
+    // Only enumerate official metadata. Registry::list also verifies unrelated model assets.
+    let Ok(entries) = std::fs::read_dir(store.root().join("versions/official")) else {
+        return Ok(None);
+    };
+    let mut revisions: Vec<u64> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect();
+    revisions.sort_unstable();
+    let mut seen = std::collections::BTreeSet::new();
+    for revision in revisions.into_iter().rev() {
+        // At most three distinct cached alternatives, regardless of gaps or the selected version.
+        if seen.len() == 3 {
+            break;
+        }
+        let Ok(old) = store.get(&VersionRef {
+            id: "official".into(),
+            revision,
+        }) else {
+            continue;
+        };
+        if old.code.kind != CodeKind::Official
+            || old.code.source_sha256 == current.code.source_sha256
+        {
+            continue;
+        }
+        let Ok(dir) = cache_dir(opts, &old.code) else {
+            continue;
+        };
+        if !dir.join("code.json").is_file()
+            || !dir.join("source").is_dir()
+            || !seen.insert(old.code.source_sha256.clone())
+            || !same_reader(&source, &dir.join("source"))
+            || verify_code(opts, &old.code).is_err()
+        {
+            continue;
+        }
+        let Ok(candidate) = snapshot_id(&old.code) else {
+            continue;
+        };
+        if candidate != id && installed(&candidate)? {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn cmd(opts: &Opts, action: &str) -> Result<()> {
     let ssh = Ssh::new(&opts.need_str("--host")?)?;
     let root = root_of(opts)?;
@@ -13,11 +115,15 @@ pub(crate) fn cmd(opts: &Opts, action: &str) -> Result<()> {
         flags: opts.flags.clone(),
         positional: opts.positional.clone(),
     };
+    let mut scan_revision = None;
     if let Some(selected) = crate::model_version::selected(opts)? {
         let frozen = crate::model_version::registry(opts)?.get(&selected)?;
         crate::model_version::cache_code(opts, &frozen.code)?;
         crate::model_version::verify_code(opts, &frozen.code)?;
         prepared = frozen_source_options(opts, &frozen.code)?;
+        if action == "scan" {
+            scan_revision = Some(frozen);
+        }
     }
     // `prepare` 只做 `create`/`scan` 前半段的引擎准备：界面选中服务器时就在后台跑，
     // 软件更新后那次几分钟的服务器端编译不再压在"读取站点"或"创建算例"上。
@@ -33,7 +139,16 @@ pub(crate) fn cmd(opts: &Opts, action: &str) -> Result<()> {
         // `prepare` 要把"这次是复用已有引擎还是为新源码快照编了一次"告诉界面：复用说清楚，
         // 用户就不会把软件更新后的一次性编译误当成每次运行都重复编译。
         let mut prepared_engine: Option<(String, bool)> = None;
-        let cli = if needs_engine {
+        // Hold the same cleanup lease through selection and scan, without taking the build lock.
+        let reader = match &scan_revision {
+            Some(frozen) => cached_scanner(opts, frozen, |id| {
+                colm_remote::probe::engine_installed(&ssh, &root, id)
+            })?,
+            None => None,
+        };
+        let cli = if let Some(id) = reader {
+            format!("{}/bin/colm-cli", engine::engine_dir(&root, &id))
+        } else if needs_engine {
             let version = remote_version(&prepared)?;
             let engine = choose_engine(&prepared, &ssh, &root, version.as_ref())?;
             let uploaded = engine.upload(&ssh, &root)?;
@@ -226,6 +341,141 @@ fn frozen_source_options(opts: &Opts, code: &colm_model::CodeRef) -> Result<Opts
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_prefers_current_else_verified_compatible_official_else_builds() -> Result<()> {
+        use crate::model_version::{cache_dir, registry};
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("colm-reader-cache-{}", std::process::id()));
+        let opts = Opts::parse(&["--model-root".into(), root.display().to_string()])?;
+        let store = registry(&opts)?;
+        let install = |release: &str, commit| -> Result<_> {
+            let repo = root.join(release);
+            for path in SCAN_INPUTS {
+                let file = repo.join(path);
+                fs::create_dir_all(file.parent().unwrap())?;
+                fs::write(file, "same reader")?;
+            }
+            fs::write(repo.join("crates/physics.rs"), release)?;
+            colm_workspace::git::run(&repo, &["init", "-q"])?;
+            let code = colm_model::CodeRef {
+                kind: colm_model::CodeKind::Official,
+                workspace: None,
+                commit,
+                source_sha256: source_content_sha256(&repo)?,
+            };
+            let cache = cache_dir(&opts, &code)?;
+            let bin = cache.join("bin");
+            fs::create_dir_all(&bin)?;
+            fs::rename(&repo, cache.join("source"))?;
+            let exe = |name: &str| bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            for (_, name) in engine::BINARIES {
+                fs::write(exe(name), name)?;
+            }
+            let hashes = crate::provenance::program_identities(&exe("colm-cli"))?;
+            fs::write(
+                bin.join("colm-build-source.json"),
+                json!({
+                    "schema":1,"source_sha256":code.source_sha256,"program_sha256":hashes
+                })
+                .to_string(),
+            )?;
+            fs::write(cache.join("code.json"), serde_json::to_vec(&code)?)?;
+            fs::write(cache.join("artifacts.json"), "{}")?;
+            Ok((
+                store.install_official(code)?,
+                engine::snapshot(&Source::Checkout(cache.join("source")))?.id,
+            ))
+        };
+        let (old, old_id) = install("old", None)?;
+        let (pruned, _) = install("pruned", None)?;
+        let (missing, _) = install("missing", None)?;
+        let (missing2, _) = install("missing2", None)?;
+        let (new, new_id) = install("new", None)?;
+        fs::remove_dir_all(
+            root.join("versions/official")
+                .join(pruned.version.revision.to_string()),
+        )?;
+        for revision in [missing, missing2] {
+            fs::remove_dir_all(cache_dir(&opts, &revision.code)?)?;
+        }
+        assert_ne!(old_id, new_id);
+        assert_eq!(
+            cached_scanner(&opts, &new, |_| Ok(true))?,
+            Some(new_id.clone())
+        );
+        // A rollback may use a newer official reader, even for a parameter-only derivative.
+        assert_eq!(
+            cached_scanner(&opts, &old, |id| Ok(id == new_id))?,
+            Some(new_id.clone())
+        );
+        let mut tuned = old.clone();
+        tuned.version.id = "tuned".into();
+        assert_eq!(
+            cached_scanner(&opts, &tuned, |id| Ok(id == new_id))?,
+            Some(new_id.clone())
+        );
+        assert_eq!(
+            cached_scanner(&opts, &new, |id| Ok(id == old_id))?,
+            Some(old_id.clone())
+        );
+        assert!(cached_scanner(&opts, &new, |_| Ok(false))?.is_none());
+        fs::write(
+            cache_dir(&opts, &old.code)?.join("source/crates/physics.rs"),
+            "damaged",
+        )?;
+        assert!(cached_scanner(&opts, &new, |id| Ok(id == old_id))?.is_none());
+        let (_, next_id) = install("next", None)?;
+        let (_, latest_id) = install("latest", None)?;
+        install("latest", Some("a".repeat(40)))?;
+        let (current, current_id) = install("current", None)?;
+        let (_, newest_id) = install("newest", None)?;
+        let probes = std::cell::RefCell::new(Vec::new());
+        assert!(cached_scanner(&opts, &current, |id| {
+            probes.borrow_mut().push(id.to_owned());
+            Ok(false)
+        })?
+        .is_none());
+        assert_eq!(
+            probes.into_inner(),
+            [current_id, newest_id, latest_id, next_id]
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn reader_requires_matching_site_and_forcing_code_not_a_matching_simulator() {
+        let root = std::env::temp_dir().join(format!("colm-scan-inputs-{}", std::process::id()));
+        let a = root.join("a");
+        let b = root.join("b");
+        for dir in [&a, &b] {
+            for path in SCAN_INPUTS {
+                let path = dir.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "same").unwrap();
+            }
+        }
+        std::fs::write(
+            b.join("crates/colm-cli/src/remote_cmd.rs"),
+            "new deployment",
+        )
+        .unwrap();
+        assert!(same_reader(&a, &b));
+        for path in [
+            "crates/colm-cli/src/main.rs",
+            "crates/colm-srfdata/src/site.rs",
+            "crates/colm-forcing/src/gapfill.rs",
+            "Cargo.lock",
+        ] {
+            std::fs::write(b.join(path), "changed").unwrap();
+            assert!(!same_reader(&a, &b), "{path}");
+            std::fs::write(b.join(path), "same").unwrap();
+        }
+        std::fs::remove_file(b.join("crates/colm-forcing/src/met.rs")).unwrap();
+        assert!(!same_reader(&a, &b));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn prepare_reply_names_the_engine_snapshot_and_whether_it_was_reused() {

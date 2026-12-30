@@ -20,6 +20,13 @@ fn paths_are_extracted_and_the_forbidden_ones_refused() {
     let created = "diff --git a/new.rs b/new.rs\nnew file mode 100644\n--- /dev/null\n+++ b/new.rs\n@@ -0,0 +1 @@\n+fn x() {}\n";
     assert_eq!(touched_paths(created).unwrap(), ["new.rs"]);
     assert!(touched_paths("just words\n").is_err());
+    assert!(touched_paths(&created.replace("100644", "120000")).is_err());
+    assert!(touched_paths(&created.replace("+++ b/", "+++ other/")).is_err());
+    assert!(touched_paths("--- other/demo.rs\n+++ b/demo.rs\n").is_err());
+    assert_eq!(
+        touched_paths("rename from a/notes\nrename to b/notes\n").unwrap(),
+        ["a/notes", "b/notes"]
+    );
     for bad in [
         "../outside",
         "/etc/passwd",

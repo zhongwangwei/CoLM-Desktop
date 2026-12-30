@@ -3695,3 +3695,23 @@ fn shard_land_only_can_be_empty_while_whole_domain_keeps_land() {
     assert_eq!(full.mesh.element_id(0).unwrap(), 2);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn nonuniform_pixel_bounds_accept_wrapped_source_longitudes() {
+    let pixel = PixelAxes {
+        edge_south: -1.,
+        edge_north: 5.,
+        edge_west: 175.,
+        edge_east: -150.,
+        lon_w: vec![175., -178., -165.],
+        lon_e: vec![-178., -165., -150.],
+        lat_s: vec![-1., 0., 3.],
+        lat_n: vec![0., 3., 5.],
+    };
+    assert_eq!(spatial_pixel_at(&pixel, 181., 4.), Some((0, 2)));
+    assert_eq!(spatial_pixel_at(&pixel, -161., 2.), Some((2, 1)));
+    assert_eq!(
+        coordinate_columns_in_extent(&[200., 300., 310.], -70., -45.),
+        [1, 2]
+    );
+}

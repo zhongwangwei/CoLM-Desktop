@@ -84,6 +84,27 @@ export function sendingSummary(
   };
 }
 
+// Validate before leaving a provider, while its fields are still visible.
+export function profileLimitsProblem(draft: Settings, language: string): string | null {
+  const bounded = (value: number, min: number, max: number) =>
+    Number.isSafeInteger(value) && value >= min && value <= max;
+  const service = sendingSummary(draft, language).service;
+  const en = language === 'en';
+  if (!bounded(draft.timeout_seconds, 1, 3_600))
+    return en
+      ? `${service} timeout must be an integer from 1 to 3600 seconds.`
+      : `${service} 的超时须为 1–3600 秒的整数。`;
+  if (!bounded(draft.max_output_tokens, 1, 1_000_000))
+    return en
+      ? `${service} output limit must be an integer from 1 to 1000000.`
+      : `${service} 的输出上限须为 1–1000000 的整数。`;
+  if (draft.context_window !== null && !bounded(draft.context_window, 1024, 10_000_000))
+    return en
+      ? `${service} context window must be an integer from 1024 to 10000000 or blank.`
+      : `${service} 的上下文窗口须为 1024–10000000 的整数或留空。`;
+  return null;
+}
+
 /** Merge saved updates against the last saved baseline, preserving fields the user edited. */
 export function mergeSettingsDraft(baseline: Settings, draft: Settings, saved: Settings): Settings {
   const merged = { ...saved };

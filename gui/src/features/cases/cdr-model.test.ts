@@ -182,17 +182,20 @@ test('a required CDR number may be cleared without sending a zero to the preview
     ),
     { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } },
   ).outputText;
-  let empty = false;
+  let text: string | null = null;
   const input = new Function('React', 'Input', 'useState', `${code}; return NumberInput;`)(
     { createElement: (_: unknown, props: unknown) => props },
     'Input',
-    () => [empty, (value: boolean) => (empty = value)],
+    () => [text, (value: string | null) => (text = value)],
   );
   let value = 8;
   const render = () =>
     input({
       value,
-      onChange: (event: { target: { value: string } }) => (value = Number(event.target.value)),
+      onChange: (event: { target: { value: string } }) => {
+        const n = Number(event.target.value);
+        if (n > 0) value = n;
+      },
     });
   render().onChange({ target: { value: '' } });
   assert.equal(render().value, '');
@@ -201,5 +204,13 @@ test('a required CDR number may be cleared without sending a zero to the preview
   assert.equal(render().value, 8);
   render().onChange({ target: { value: '' } });
   render().onChange({ target: { value: '12' } });
+  assert.equal(render().value, '12');
+  render().onBlur();
   assert.equal(render().value, 12);
+  for (const next of ['', '0', '0.', '0.25']) {
+    render().onChange({ target: { value: next } });
+    assert.equal(render().value, next);
+  }
+  render().onBlur();
+  assert.equal(render().value, 0.25);
 });

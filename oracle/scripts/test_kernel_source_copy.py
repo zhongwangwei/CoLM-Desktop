@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the real build script's source copy without compiling a kernel."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,7 +17,10 @@ def main():
         root = Path(temp)
         script = root / "oracle/scripts/build_kernel.sh"
         script.parent.mkdir(parents=True)
-        script.write_text(prefix)
+        script.write_text(prefix + """
+test "$nc_config" = "$EXPECTED_NC"
+test "$SOURCE_SHA" = "$(python3 "$REPO_ROOT/oracle/scripts/ensure_native_kernels.py" --fingerprint)"
+""")
         for helper in ['ensure_native_kernels.py', 'kernel-presets.config']:
             (script.parent / helper).write_bytes((ROOT / 'oracle/scripts' / helper).read_bytes())
         vendor = root / "vendor/CoLM202X"
@@ -30,7 +34,20 @@ def main():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
         (vendor / "include/Makeoptions").symlink_to("options")
-        subprocess.run(["bash", str(script), "default", "kernels"], check=True)
+        env = os.environ.copy()
+        env.pop("NF_CONFIG", None)
+        env.pop("NC_CONFIG", None)
+        # PATH has a foreign nc-config ahead of the one beside nf-config.
+        paired, foreign = root / "paired", root / "foreign"
+        for tool in (paired / "nf-config", paired / "nc-config", foreign / "nc-config"):
+            tool.parent.mkdir(exist_ok=True)
+            tool.write_text("#!/bin/sh\nexit 0\n")
+            tool.chmod(0o755)
+        env["PATH"] = os.pathsep.join([str(foreign), str(paired), env["PATH"]])
+        env["EXPECTED_NC"] = str(paired / "nc-config")
+        subprocess.run(["bash", str(script), "default", "kernels"], check=True, env=env)
+        env["NC_CONFIG"] = env["EXPECTED_NC"] = str(foreign / "nc-config")
+        subprocess.run(["bash", str(script), "default", "kernels"], check=True, env=env)
         build = root / "kernels/build-default"
         for name in kept:
             assert (build / name).read_text() == name, name

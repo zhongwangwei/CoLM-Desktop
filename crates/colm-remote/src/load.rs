@@ -72,8 +72,23 @@ pub fn script() -> String {
 {prelude}colm_t() {{ if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 "$@"; else "$@"; fi; }}
 echo "hostname=$(hostname)"
 echo "cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
-echo "loadavg=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)"
-echo "mem_kb=$(awk '/^MemTotal:/{{t=$2}} /^MemAvailable:/{{a=$2}} END{{print t " " a}}' /proc/meminfo 2>/dev/null)"
+if [ -r /proc/loadavg ]; then
+  echo "loadavg=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)"
+elif command -v sysctl >/dev/null 2>&1; then
+  echo "loadavg=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{{}}' | awk '{{print $1, $2, $3}}')"
+else
+  echo "loadavg="
+fi
+if [ -r /proc/meminfo ]; then
+  echo "mem_kb=$(awk '/^MemTotal:/{{t=$2}} /^MemAvailable:/{{a=$2}} END{{print t " " a}}' /proc/meminfo 2>/dev/null)"
+elif command -v sysctl >/dev/null 2>&1 && command -v vm_stat >/dev/null 2>&1; then
+  COLM_TOTAL_KB=$(sysctl -n hw.memsize 2>/dev/null | awk '{{printf "%.0f", $1/1024}}')
+  # Purgeable pages can already be in the inactive queue.
+  COLM_AVAIL_KB=$(vm_stat 2>/dev/null | awk '/page size of/{{for(i=1;i<=NF;i++) if($i~/^[0-9]+$/){{ps=$i; break}}}} /Pages (free|inactive|speculative):/{{v=$NF; gsub(/\./,"",v); p+=v}} END{{if(ps>0) printf "%.0f", (p*ps)/1024}}')
+  echo "mem_kb=$COLM_TOTAL_KB $COLM_AVAIL_KB"
+else
+  echo "mem_kb="
+fi
 U=${{USER:-$(id -un)}}
 if command -v sinfo >/dev/null 2>&1 && command -v squeue >/dev/null 2>&1; then
   echo "scheduler=slurm"
@@ -133,10 +148,13 @@ pub fn parse(text: &str) -> Load {
                 load.load = numbers.and_then(|n| n.try_into().ok());
             }
             "mem_kb" => {
-                let mut numbers = value.split_whitespace().map(|n| n.parse::<f64>().ok());
-                let gb = |kb: f64| (kb / 1024.0 / 1024.0 * 10.0).round() / 10.0;
-                load.memory_total_gb = numbers.next().flatten().map(gb);
-                load.memory_available_gb = numbers.next().flatten().map(gb);
+                let mut numbers = value.split_whitespace().map(|n| n.parse::<u64>().ok());
+                let gb = |kb: u64| (kb as f64 / 1024.0 / 1024.0 * 10.0).round() / 10.0;
+                let total = numbers.next().flatten();
+                load.memory_total_gb = total.map(gb);
+                load.memory_available_gb = total
+                    .zip(numbers.next().flatten())
+                    .map(|(total, available)| gb(available.min(total)));
             }
             "scheduler" => load.scheduler = Some(value.into()).filter(|s: &String| !s.is_empty()),
             "part" => {

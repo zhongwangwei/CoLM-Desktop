@@ -8,13 +8,19 @@ use serde::Serialize;
 use crate::ssh::{quote, Ssh};
 
 // Non-interactive SSH does not reliably load the user's toolchain PATH.
-pub(crate) const BUILD_PATH_PRELUDE: &str =
-    "export PATH=\"$HOME/.local/share/colm/toolchain/cmake/bin:$HOME/.local/share/colm/toolchain/rust/bin:$PATH:$HOME/.local/bin:${CARGO_HOME:-$HOME/.cargo}/bin\"\n";
+pub(crate) const BUILD_PATH_PRELUDE: &str = r#"export PATH="$HOME/.local/share/colm/toolchain/cmake/bin:$HOME/.local/share/colm/toolchain/rust/bin:$PATH:$HOME/.local/bin:${CARGO_HOME:-$HOME/.cargo}/bin"
+KERNEL=$(uname -s 2>/dev/null || true)
+if [ "$KERNEL" = Darwin ]; then
+  PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"; export PATH
+fi
+"#;
 
 /// 探测结果。
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Probe {
     pub hostname: String,
+    #[serde(default)]
+    pub kernel: String,
     pub os: String,
     pub arch: String,
     pub cpus: Option<u32>,
@@ -42,10 +48,23 @@ pub struct Probe {
     pub problems: Vec<String>,
     /// 在这台机器上从源码编引擎缺什么（cargo、cmake、C 编译器）。空表示能编；非空时要有预编包才能用。
     pub build_problems: Vec<String>,
+    /// Only a confirmed absence prevents publishing both source and prebuilt engines.
+    #[serde(skip)]
+    pub missing_flock: bool,
     /// Missing Rust/CMake can be installed for this user when a source build starts.
     pub toolchain_installable: bool,
     /// 这次要用的引擎：source（在服务器上编）、prebuilt（传预编包）；调用方判断后填，探测本身不填。
     pub engine: Option<String>,
+}
+
+impl Probe {
+    pub fn is_linux(&self) -> bool {
+        if !self.kernel.is_empty() {
+            return self.kernel.eq_ignore_ascii_case("linux");
+        }
+        let lower = self.os.to_ascii_lowercase();
+        !lower.contains("darwin") && !lower.contains("macos") && !lower.contains("windows")
+    }
 }
 
 /// 一个 Slurm 分区。land02（2026-10-19）有 first、second、largemem 三个分区，节点 48–80 核、
@@ -90,12 +109,27 @@ pub fn script(root: &str) -> String {
     format!(
         r#"set +e
 {prelude}{build_path}{toolchain_requirements}R={root}
+echo "kernel=$KERNEL"
+echo "flock=$(command -v flock)"
 echo "toolchain_installable=$(colm_toolchain_installable 2>/dev/null && echo 1)"
 echo "hostname=$(hostname)"
-echo "os=$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" || uname -s)"
+if [ "$KERNEL" = Darwin ]; then
+  echo "python3=$(python3 -I -c 'import os, subprocess, pathlib; print(1)' 2>/dev/null)"
+fi
+if [ "$KERNEL" = Darwin ] && command -v sw_vers >/dev/null 2>&1; then
+  echo "os=$(sw_vers -productName 2>/dev/null) $(sw_vers -productVersion 2>/dev/null)"
+else
+  echo "os=$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" || uname -s)"
+fi
 echo "arch=$(uname -m)"
 echo "cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
-echo "memory_kb=$(awk '/MemTotal/{{print $2}}' /proc/meminfo 2>/dev/null)"
+if [ -r /proc/meminfo ]; then
+  echo "memory_kb=$(awk '/MemTotal/{{print $2}}' /proc/meminfo 2>/dev/null)"
+elif [ "$KERNEL" = Darwin ] && command -v sysctl >/dev/null 2>&1; then
+  echo "memory_kb=$(sysctl -n hw.memsize 2>/dev/null | awk '{{printf "%.0f\n", $1/1024}}')"
+else
+  echo "memory_kb="
+fi
 echo "cargo=$(colm_rust_ok && cargo --version 2>/dev/null)"
 echo "gfortran=$(gfortran --version 2>/dev/null | head -1)"
 echo "mpi=$( (command -v mpif90 || command -v mpiifort || command -v mpiifx) 2>/dev/null | head -1)"
@@ -209,6 +243,7 @@ pub fn parse(root: &str, text: &str) -> Probe {
     let get = |k: &str| values.get(k).copied().filter(|v| !v.is_empty());
     let mut probe = Probe {
         hostname: get("hostname").unwrap_or_default().to_owned(),
+        kernel: get("kernel").unwrap_or_default().to_owned(),
         os: get("os").unwrap_or_default().to_owned(),
         arch: get("arch").unwrap_or_default().to_owned(),
         cpus: get("cpus").and_then(|v| v.parse().ok()),
@@ -238,20 +273,33 @@ pub fn parse(root: &str, text: &str) -> Probe {
             .map(|kb| kb / 1024 / 1024),
         problems: Vec::new(),
         build_problems: Vec::new(),
+        missing_flock: values.contains_key("flock") && get("flock").is_none(),
         toolchain_installable: get("toolchain_installable") == Some("1"),
         engine: None,
     };
-    if probe.os.is_empty()
-        || !probe.os.to_ascii_lowercase().contains("linux") && probe.arch.is_empty()
+    let supported_kernel = probe.kernel.is_empty()
+        || probe.kernel.eq_ignore_ascii_case("linux")
+        || probe.kernel.eq_ignore_ascii_case("darwin");
+    if probe.os.is_empty() || probe.arch.is_empty() || !supported_kernel {
+        probe
+            .problems
+            .push("the host did not answer like a supported Unix system".into());
+    }
+    if probe.kernel == "Darwin" && probe.schedulers.is_empty() && values.get("python3") == Some(&"")
     {
         probe
             .problems
-            .push("the host did not answer like a Linux system".into());
+            .push("Python 3 is required to supervise and cancel macOS background jobs".into());
+    }
+    if probe.missing_flock {
+        probe
+            .build_problems
+            .push("flock is required to publish and build the remote engine".into());
     }
     if probe.cargo.is_none() {
         probe
             .build_problems
-            .push("cargo (Rust) is not installed; source builds need Rust/Cargo".into());
+            .push("cargo (Rust) 1.85.1 or newer is not installed; source builds need Rust/Cargo >= 1.85.1".into());
     }
     if !probe.cmake || !probe.cc {
         probe.build_problems.push(
@@ -265,6 +313,24 @@ pub fn parse(root: &str, text: &str) -> Probe {
         ));
     }
     probe
+}
+
+/// A host without flock can still reuse a fully published engine without uploading or building.
+pub fn engine_installed(ssh: &Ssh, root: &str, id: &str) -> Result<bool> {
+    if root.is_empty() {
+        return Ok(false);
+    }
+    if id.starts_with("pre-") {
+        return crate::engine::prebuilt_present(ssh, root, id);
+    }
+    let dir = quote(&crate::engine::engine_dir(root, id));
+    let ready = crate::engine::programs_ready(&dir);
+    Ok(ssh
+        .run_ok(&format!(
+            "{ready} && test -f {dir}/src/.upload-complete && echo yes || echo no"
+        ))?
+        .trim()
+        == "yes")
 }
 
 /// 探测一台主机。

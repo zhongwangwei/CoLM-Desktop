@@ -531,15 +531,13 @@ pub fn lct_high_resolution_radiation(
         let mut beta0 =
             (1.0 + zmu * direct_extinction) / (scattering * zmu * direct_extinction) * asymmetry;
         if vegetation_snow {
+            let dry_scattering = (1.0 - wet_snow_fraction) * scattering;
             let snow_scattering = if wavelength < 29 { 0.8 } else { 0.4 };
-            scattering =
-                (1.0 - wet_snow_fraction) * scattering + wet_snow_fraction * snow_scattering;
-            upward = ((1.0 - wet_snow_fraction) * scattering * upward
-                + wet_snow_fraction * snow_scattering * 0.5)
-                / scattering;
-            beta0 = ((1.0 - wet_snow_fraction) * scattering * beta0
-                + wet_snow_fraction * snow_scattering * 0.5)
-                / scattering;
+            scattering = dry_scattering + wet_snow_fraction * snow_scattering;
+            upward =
+                (dry_scattering * upward + wet_snow_fraction * snow_scattering * 0.5) / scattering;
+            beta0 =
+                (dry_scattering * beta0 + wet_snow_fraction * snow_scattering * 0.5) / scattering;
         }
 
         let be = 1.0 - scattering + upward;
@@ -786,14 +784,12 @@ pub fn pft_high_resolution_radiation(
                         * (leaf_reflectance - leaf_transmittance))
                 / scattering;
             if vegetation_snow {
+                let dry_scattering = (1.0 - wet_snow_fraction) * scattering;
                 let snow_scattering = if wavelength < 29 { 0.8 } else { 0.4 };
-                scattering =
-                    (1.0 - wet_snow_fraction) * scattering + wet_snow_fraction * snow_scattering;
-                upward = ((1.0 - wet_snow_fraction) * scattering * upward
-                    + wet_snow_fraction * snow_scattering * 0.5)
+                scattering = dry_scattering + wet_snow_fraction * snow_scattering;
+                upward = (dry_scattering * upward + wet_snow_fraction * snow_scattering * 0.5)
                     / scattering;
-                beta0 = ((1.0 - wet_snow_fraction) * scattering * beta0
-                    + wet_snow_fraction * snow_scattering * 0.5)
+                beta0 = (dry_scattering * beta0 + wet_snow_fraction * snow_scattering * 0.5)
                     / scattering;
             }
             let be = 1.0 - scattering + upward;

@@ -862,19 +862,17 @@ fn solve_layer_cec_inner_with_is_hint(
         .ph;
         let ph_min = 1.0;
         let ph = ph_min + (ph_max - ph_min) / (1.0 + (ta_buf / -0.0266).exp());
-        let carb = solve_open(
-            CarbonateInput {
-                temp_k: tk,
-                ta_mol_l: ta,
-                ca_mol_l: ca,
-                ionic_strength: (2.0 * ca + 2.0 * mg + 0.5 * (nak + acid_conc)).clamp(0.0, 0.5),
-            },
-            pco2,
-        );
+        // Buffer charge accounts for the difference between total and carbonate alkalinity.
+        let ionic_strength = (2.0 * ca + 2.0 * mg + 0.5 * (nak + acid_conc)).clamp(0.0, 0.5);
+        let (k1p, k2p, _, _, g2) = mixed_carbonate_constants(tk, ionic_strength);
+        let h = 10.0_f64.powf(-ph);
+        let co2 = kh_co2(tk) * pco2;
+        let hco3 = co2 * k1p / h;
+        let co3 = hco3 * k2p / h;
         return ExchangeSolveOutput {
             ph,
-            dic_mol_l: carb.dic_mol_l,
-            omega_calcite: carb.omega_calcite,
+            dic_mol_l: co2 + hco3 + co3,
+            omega_calcite: g2 * g2 * ca * co3 / ksp_calcite(tk),
             aq_ca_mol_l: ca,
             aq_mg_mol_l: mg,
             aq_nak_mol_l: nak,
@@ -908,7 +906,11 @@ fn solve_layer_cec_inner_with_is_hint(
         }
     };
 
-    let mut ph_root = ph_hint.clamp(2.0, 12.0);
+    let mut ph_root = if ph_hint.is_finite() {
+        ph_hint.clamp(2.0, 12.0)
+    } else {
+        7.0
+    };
     let mut fh_guess = 0.5_f64;
     let mut last_g2 = davies_gamma(2, ionic_strength, tk);
     let mut last_k1p = 0.0_f64;
@@ -1694,7 +1696,7 @@ pub fn soil_step(
 
             // Equilibrate CEC + open carbonate.
             let is_hint = aq.ionic_strength(wliq, (aq.ca_mol_m2 + aq.mg_mol_m2) / wliq, 0.0);
-            let eq = solve_layer_cec_inner_with_is_hint(
+            let mut eq = solve_layer_cec_inner_with_is_hint(
                 config,
                 forcing.texture_class,
                 ls.cec_molc_m2,
@@ -1709,6 +1711,69 @@ pub fn soil_step(
                 ls.soil_ph_pw,
                 Some(is_hint),
             );
+            // Positive transfer precipitates SIC. A negative one re-dissolves it.
+            let avail = eq.aq_ca_mol_l.min(eq.dic_mol_l) * wliq;
+            let transfer = if eq.omega_calcite > 1.0 {
+                if config.soil.calcite_fast_eq {
+                    0.5 * avail * (1.0 - eq.omega_calcite.recip())
+                } else {
+                    (R_CACO3_PRECIP_MOL_M3_S
+                        * (wliq / WATER_DENSITY_KG_M3)
+                        * (eq.omega_calcite - 1.0)
+                        * dt_sub)
+                        .min(avail)
+                }
+            } else {
+                -(sat * ls.soil_sic_mol_m2 * (1.0 - eq.omega_calcite) * dt_sub / TAU_CACO3_DISS_S)
+                    .min(ls.soil_sic_mol_m2)
+            };
+            if transfer != 0.0 {
+                let trial = |amount: f64| {
+                    let ca = eq.aq_ca_mol_l * wliq - amount;
+                    let mg = eq.aq_mg_mol_l * wliq;
+                    let ions = AqueousLayerPools {
+                        ca_mol_m2: ca,
+                        mg_mol_m2: mg,
+                        nak_mol_m2: eq.aq_nak_mol_l * wliq,
+                        ..*aq
+                    };
+                    solve_layer_cec_inner_with_is_hint(
+                        config,
+                        forcing.texture_class,
+                        ls.cec_molc_m2,
+                        ca + 0.5 * eq.exch_ca_molc_m2,
+                        mg + 0.5 * eq.exch_mg_molc_m2,
+                        ions.nak_mol_m2 + eq.exch_nak_molc_m2,
+                        aq.acid_mol_m2,
+                        wliq,
+                        lf.temp_k,
+                        ls.pco2_atm,
+                        ls.beerling_ta_offset_mol_l,
+                        eq.ph,
+                        Some(ions.ionic_strength(wliq, (ca + mg) / wliq, 0.0)),
+                    )
+                };
+                // Only bracket the equilibrium boundary if the kinetic step crosses it.
+                let mut candidate = trial(transfer);
+                let mut amount = transfer;
+                if (candidate.omega_calcite - 1.0) * transfer < 0.0 {
+                    let mut high = transfer;
+                    amount = 0.0;
+                    candidate = eq;
+                    for _ in 0..24 {
+                        let mid = 0.5 * (amount + high);
+                        let probe = trial(mid);
+                        if (probe.omega_calcite - 1.0) * transfer >= 0.0 {
+                            amount = mid;
+                            candidate = probe;
+                        } else {
+                            high = mid;
+                        }
+                    }
+                }
+                ls.soil_sic_mol_m2 += amount;
+                eq = candidate;
+            }
             aq.ca_mol_m2 = eq.aq_ca_mol_l * wliq;
             aq.mg_mol_m2 = eq.aq_mg_mol_l * wliq;
             aq.nak_mol_m2 = eq.aq_nak_mol_l * wliq;
@@ -1719,63 +1784,6 @@ pub fn soil_step(
             ls.exch_al_molc_m2 = eq.exch_al_molc_m2;
             ls.exch_h_molc_m2 = eq.exch_h_molc_m2;
             ls.soil_ph_pw = eq.ph;
-
-            // Secondary calcite (soil_sic_mol_m2) precipitation / re-dissolution.
-            let mut sic_changed = false;
-            if eq.omega_calcite > 1.0 && aq.ca_mol_m2 > 0.0 && aq.dic_mol_m2 > 0.0 {
-                let avail = aq.ca_mol_m2.min(aq.dic_mol_m2);
-                let d_sic = if config.soil.calcite_fast_eq {
-                    0.5 * avail * ((eq.omega_calcite - 1.0) / eq.omega_calcite).min(1.0)
-                } else {
-                    (R_CACO3_PRECIP_MOL_M3_S * lf.dz_m * (eq.omega_calcite - 1.0) * dt_sub)
-                        .min(avail)
-                };
-                if d_sic > 0.0 {
-                    aq.ca_mol_m2 -= d_sic;
-                    aq.dic_mol_m2 -= d_sic;
-                    ls.soil_sic_mol_m2 += d_sic;
-                    sic_changed = true;
-                }
-            } else if eq.omega_calcite < 1.0 && ls.soil_sic_mol_m2 > 0.0 {
-                let d_diss = (sat * ls.soil_sic_mol_m2 * (1.0 - eq.omega_calcite) * dt_sub
-                    / TAU_CACO3_DISS_S)
-                    .min(ls.soil_sic_mol_m2);
-                if d_diss > 0.0 {
-                    ls.soil_sic_mol_m2 -= d_diss;
-                    aq.ca_mol_m2 += d_diss;
-                    aq.dic_mol_m2 += d_diss;
-                    sic_changed = true;
-                }
-            }
-
-            if sic_changed {
-                let is_hint2 = aq.ionic_strength(wliq, (aq.ca_mol_m2 + aq.mg_mol_m2) / wliq, 0.0);
-                let eq2 = solve_layer_cec_inner_with_is_hint(
-                    config,
-                    forcing.texture_class,
-                    ls.cec_molc_m2,
-                    aq.ca_mol_m2 + 0.5 * ls.exch_ca_molc_m2,
-                    aq.mg_mol_m2 + 0.5 * ls.exch_mg_molc_m2,
-                    aq.nak_mol_m2 + ls.exch_nak_molc_m2,
-                    aq.acid_mol_m2,
-                    wliq,
-                    lf.temp_k,
-                    ls.pco2_atm,
-                    ls.beerling_ta_offset_mol_l,
-                    ls.soil_ph_pw,
-                    Some(is_hint2),
-                );
-                aq.ca_mol_m2 = eq2.aq_ca_mol_l * wliq;
-                aq.mg_mol_m2 = eq2.aq_mg_mol_l * wliq;
-                aq.nak_mol_m2 = eq2.aq_nak_mol_l * wliq;
-                aq.dic_mol_m2 = eq2.dic_mol_l * wliq;
-                ls.exch_ca_molc_m2 = eq2.exch_ca_molc_m2;
-                ls.exch_mg_molc_m2 = eq2.exch_mg_molc_m2;
-                ls.exch_nak_molc_m2 = eq2.exch_nak_molc_m2;
-                ls.exch_al_molc_m2 = eq2.exch_al_molc_m2;
-                ls.exch_h_molc_m2 = eq2.exch_h_molc_m2;
-                ls.soil_ph_pw = eq2.ph;
-            }
 
             // Secondary amorphous silica sink (`soil_amsi_mol_m2`).
             if config.soil.enable_secondary_amsi {
@@ -2218,6 +2226,32 @@ mod tests {
     }
 
     #[test]
+    fn logistic_carbonate_uses_buffered_ph() {
+        let mut cfg = CdrConfig::default();
+        cfg.soil.buffer_mode = BufferMode::BeerlingLogistic;
+        let eq = solve_layer_cec_inner(
+            &cfg,
+            test_soil_column().texture_class,
+            0.,
+            0.001,
+            0.,
+            0.,
+            0.,
+            1.,
+            298.15,
+            0.004,
+            0.002,
+            f64::NAN,
+        );
+        let h = 10.0_f64.powf(-eq.ph);
+        let (k1, k2, _, _, g2) = mixed_carbonate_constants(298.15, 0.002);
+        let co2 = kh_co2(298.15) * 0.004;
+        let co3 = co2 * k1 * k2 / h.powi(2);
+        assert!((eq.dic_mol_l - co2 * (1. + k1 / h) - co3).abs() < 1e-12);
+        assert!((eq.omega_calcite - g2 * g2 * 0.001 * co3 / ksp_calcite(298.15)).abs() < 1e-12);
+    }
+
+    #[test]
     fn secondary_calcite_and_amsi_conserve_stoichiometry() {
         let mut cfg = CdrConfig {
             enabled: true,
@@ -2243,6 +2277,24 @@ mod tests {
         aq[0].dic_mol_m2 += 0.04;
         aq[0].si_mol_m2 += 0.25;
         let si_before = aq[0].si_mol_m2;
+        let mut kinetic = cfg.clone();
+        kinetic.soil.calcite_fast_eq = false;
+        let mut dry = col.clone();
+        dry.layers[0].wliq_kg_m2 = 0.25;
+        let mut dry_state = state.clone();
+        let mut dissolved = aq;
+        let check = soil_step(
+            &mut dry_state,
+            &mut dissolved,
+            &kinetic,
+            &minerals,
+            &psd,
+            &dry,
+        )
+        .unwrap();
+        assert!(check.cation_balance_err_molc_m2.abs() < 1e-10);
+        assert!(dry_state.layers[0].soil_sic_mol_m2 > 0.0);
+        assert!(dissolved[0].ca_mol_m2 > 1e-9);
 
         let fluxes = soil_step(&mut state, &mut aq, &cfg, &minerals, &psd, &col).unwrap();
         assert!(fluxes.cation_balance_err_molc_m2 < 1.0e-10);

@@ -496,7 +496,7 @@ fn station_stop_between_children_keeps_old_outputs_and_allows_the_next_publicati
     std::fs::write(&staged, b"new").unwrap();
     std::fs::write(&target, b"old").unwrap();
     let task = PreparationToken::new();
-    crate::sidecar::cancel_preparation().unwrap();
+    tauri::async_runtime::block_on(crate::sidecar::cancel_preparation()).unwrap();
     assert!(task.check().is_err());
     let error = install_staged([&staged], [&target], true, task).unwrap_err();
     assert!(error.contains("已停止"), "{error}");

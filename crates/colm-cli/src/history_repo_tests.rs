@@ -1264,6 +1264,15 @@ fn limit_offset_and_truncated_are_accurate() {
             ("--offset", "2".to_owned()),
         ],
     );
+    let beyond = track(
+        &root,
+        &[
+            ("--repository", "desktop".to_owned()),
+            ("--symbol", "limit_var".to_owned()),
+            ("--offset", usize::MAX.to_string()),
+        ],
+    );
+    assert_eq!(beyond["repos"]["desktop"]["commits"], json!([]));
     let page_2 = second_page["repos"]["desktop"]["commits"]
         .as_array()
         .unwrap();

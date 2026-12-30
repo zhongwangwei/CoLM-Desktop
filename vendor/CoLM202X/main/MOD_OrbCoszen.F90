@@ -78,6 +78,8 @@ CONTAINS
       orb_coszen = sin(dlat)*sin(declin) &
                  - cos(dlat)*cos(declin)*cos(calday*2.0*pi+dlon)
 
+      orb_coszen = min(1._r8, max(-1._r8, orb_coszen))
+
    END FUNCTION orb_coszen
 
 END MODULE MOD_OrbCoszen

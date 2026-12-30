@@ -1483,7 +1483,7 @@ pub(crate) fn windows_shell_path(path: &Path) -> Result<PathBuf, String> {
 /// `canonicalize` on Windows yields verbatim paths (`\\?\C:\…`, `\\?\UNC\server\…`);
 /// return the ordinary spelling that shell programs accept.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn plain_windows_path(path: &str) -> String {
+pub(crate) fn plain_windows_path(path: &str) -> String {
     if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
     } else if let Some(rest) = path.strip_prefix(r"\\?\") {

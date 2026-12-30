@@ -300,6 +300,13 @@ impl GriddedForcingConfig {
         // 上游行为可对齐，拒绝。
         for (i, variable) in variables.iter().enumerate() {
             ensure!(
+                variable.is_null() || variable.dtime > 0,
+                "forcing variable {} ({}) requires DEF_forcing%dtime > 0",
+                i + 1,
+                variable.name
+            );
+
+            ensure!(
                 variable.name.trim() == "NULL" || variable.interpolation != Interpolation::Null,
                 "forcing variable {} ({}) has a name but DEF_forcing%tintalgo = 'NULL'; upstream \
                  reads it but never interpolates it and uses uninitialized memory. Set its \
@@ -406,12 +413,14 @@ impl GriddedForcingConfig {
                  read it"
             ),
         };
+        let dtime = i32::try_from(integer_or_default(forcing, "DEF_forcing%CBL_dtime")?)?;
+        ensure!(dtime > 0, "DEF_forcing%CBL_dtime must be positive");
         self.variables.push(Variable {
             prefix: string(forcing, "DEF_forcing%CBL_fprefix")?,
             name: string(forcing, "DEF_forcing%CBL_vname")?,
             forward: false,
             interpolation,
-            dtime: i32::try_from(integer_or_default(forcing, "DEF_forcing%CBL_dtime")?)?,
+            dtime,
             offset: i32::try_from(integer_or_default(forcing, "DEF_forcing%CBL_offset")?)?,
         });
         Ok(())
@@ -916,6 +925,15 @@ impl GriddedForcing {
         mut cells: Vec<(usize, usize)>,
         time_step_seconds: i32,
     ) -> Result<Self> {
+        ensure!(time_step_seconds > 0, "deltim must be positive");
+        for variable in &config.variables {
+            ensure!(
+                variable.is_null() || time_step_seconds <= variable.dtime,
+                "forcing variable {} requires deltim ({time_step_seconds}) <= dtime ({})",
+                variable.name,
+                variable.dtime
+            );
+        }
         cells.sort_by_key(|&(ilon, ilat)| (ilat, ilon));
         cells.dedup();
         ensure!(
@@ -1267,6 +1285,10 @@ impl GriddedForcing {
             steps += 1;
             stamp = stamp.add_seconds(self.time_step_seconds);
         }
+        ensure!(
+            steps > 0,
+            "the shortwave forcing interval ends at or before the model time"
+        );
         let mut average = vec![0.0; self.cells.len()];
         let mut stamp = now;
         while stamp.less_than(upper) {

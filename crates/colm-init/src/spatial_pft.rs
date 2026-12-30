@@ -37,14 +37,13 @@ use crate::spatial_static::{
 };
 use crate::{
     append_time_hyperspectral_fields, bgc_time_restart_input, derive_cold_start_bgc_state,
-    merge_bgc_cold_start_states, write_bgc_time_restart, write_cold_start_bgc_constant_restart,
-    write_pft_constant_restart, write_pft_time_restart, BgcColdStartInput, BgcConstantRestartFiles,
-    BgcPftColdStartInput, BgcTimeRestartFile, ColdStartRadiation, ConstantRestartFiles,
-    HydraulicModel, LandCoverScheme, PcPftInput, PftBgcFields, PftCanopyStructure,
-    PftConstantRestartInput, PftHyperspectralFields, PftOzoneFields, PftPlantHydraulicFields,
-    PftTimeFields, PftTimeRestartInput, RestartDate, RestartTuning, RuntimeCnState,
-    RuntimeCnVegetationCarbon, SpatialLctTimeConfig, SpatialObservedInitializationPaths,
-    TimeHyperspectralFields, TimeRestartFile, MISSING,
+    merge_bgc_cold_start_states, write_bgc_time_restart, write_pft_constant_restart,
+    write_pft_time_restart, BgcColdStartInput, BgcConstantRestartFiles, BgcPftColdStartInput,
+    BgcTimeRestartFile, ColdStartRadiation, ConstantRestartFiles, HydraulicModel, LandCoverScheme,
+    PcPftInput, PftBgcFields, PftCanopyStructure, PftConstantRestartInput, PftHyperspectralFields,
+    PftOzoneFields, PftPlantHydraulicFields, PftTimeFields, PftTimeRestartInput, RestartDate,
+    RestartTuning, RuntimeCnState, RuntimeCnVegetationCarbon, SpatialLctTimeConfig,
+    SpatialObservedInitializationPaths, TimeHyperspectralFields, TimeRestartFile, MISSING,
 };
 
 /// Arguments for one already-addressed spatial `landpft` block.
@@ -380,13 +379,17 @@ pub fn write_spatial_pft_constant_restarts(
         .then(|| {
             let patches =
                 read_patches(config.landdata, config.land_cover_year, config.block_label)?;
-            write_cold_start_bgc_constant_restart(
+            crate::bgc_restart::write_bgc_block(
                 config.restart_dir,
                 config.case_name,
                 config.land_cover_year,
                 config.block_label,
                 patches.class.len(),
-                optional_bool_or(&document, "DEF_USE_NITRIF", true)?,
+                config.write_shared_constants.then_some(optional_bool_or(
+                    &document,
+                    "DEF_USE_NITRIF",
+                    true,
+                )?),
                 compression_level,
             )
         })
@@ -1188,6 +1191,9 @@ pub fn write_spatial_pft_cold_time_restarts(
             })
             .collect::<Vec<_>>();
         set_common_patch_values(&common.block, "lai", &lai)?;
+        if config.ozone_stress {
+            set_common_patch_values(&common.block, "lai_old", &lai)?;
+        }
     }
     if crop.is_some() {
         let crop_patch = pft_to_patch
@@ -2342,7 +2348,10 @@ fn set_common_patch_values(path: &Path, name: &str, values: &[f64]) -> Result<()
 fn zero_common_crop_vegetation(path: &Path, crop_patch: &[bool]) -> Result<()> {
     let mut file = netcdf::append(path)
         .with_context(|| format!("cannot update CROP vegetation in {}", path.display()))?;
-    for name in ["lai", "tlai", "sai", "tsai"] {
+    for name in ["lai", "tlai", "sai", "tsai", "lai_old"] {
+        if name == "lai_old" && file.variable(name).is_none() {
+            continue;
+        }
         let mut values = file
             .variable(name)
             .with_context(|| format!("common restart has no {name}"))?

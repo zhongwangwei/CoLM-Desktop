@@ -1955,3 +1955,30 @@ test('the native station picker holds the edit lock and releases it before apply
   await cancelled;
   assert.deepEqual(changes, ['dst', '/chosen']);
 });
+
+test('both station preparation paths open the prepared files in single-site mode', async () => {
+  type Seed = { multiSiteEnabled: boolean; form: { site: string; met: string } };
+  const seeds: Seed[] = [];
+  const ctx = {
+    update: (patch: { newCaseSeed: Seed }) => seeds.push(patch.newCaseSeed),
+    navigate: () => true,
+    ready: () => true,
+    setup: { crop: false },
+    f: { site_mode: 'igbp', dst: '/out', rawdata: '/raw' },
+    canUse: true,
+    imported: [],
+    produced: { site: '/site.nc', met: '/met.nc' },
+  };
+  await callback(
+    './StationPreparationPage.tsx',
+    'openStationCase',
+    ctx,
+  )({ site: { path: '/site.nc' }, met: '/met.nc' });
+  await callback(prep, 'useForNewCase', ctx)();
+  assert.equal(seeds.length, 2);
+  for (const seed of seeds) {
+    assert.equal(seed.multiSiteEnabled, false);
+    assert.equal(seed.form.site, '/site.nc');
+    assert.equal(seed.form.met, '/met.nc');
+  }
+});

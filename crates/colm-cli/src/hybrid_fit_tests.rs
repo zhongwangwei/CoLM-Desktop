@@ -775,3 +775,24 @@ fn a_frozen_program_without_a_readable_hash_is_not_reported() {
     assert!(warnings.is_empty(), "{warnings:?}");
     std::fs::remove_dir_all(&fixture.project).unwrap();
 }
+
+#[test]
+fn fit_flags_require_integers_and_valid_rates() {
+    let network = network("pft", "DEF_PFT_VMAX25");
+    let parse = |name: &str, text: &str| {
+        options(&Opts::parse(&[name.into(), text.into()]).unwrap(), &network)
+    };
+    for (name, value) in [
+        ("--epochs", "0"),
+        ("--epochs", "inf"),
+        ("--seed", "-1"),
+        ("--ridge", "-1"),
+        ("--learning-rate", "NaN"),
+    ] {
+        assert!(parse(name, value).is_err());
+    }
+    assert_eq!(
+        parse("--seed", "18446744073709551615").unwrap().seed,
+        u64::MAX
+    );
+}

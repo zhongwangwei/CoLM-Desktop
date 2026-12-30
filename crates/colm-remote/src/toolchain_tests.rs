@@ -23,7 +23,15 @@ cc() { return 0; }
 gcc() { return 0; }
 flock() { echo lock >> "$HOME/events"; }
 cargo() { [ -f "$HOME/libstd-test.rlib" ] || [ -f "$HOME/broken" ]; }
-rustc() { cargo || return 1; echo "$HOME"; }
+rustc() {
+  if [ "$1" = --version ]; then
+    cargo || return 1
+    if [ -f "$HOME/.rust-upgraded" ]; then echo "rustc 1.97.1 (test)"; else echo "rustc ${TEST_RUSTC:-1.97.1} (test)"; fi
+    return 0
+  fi
+  cargo || return 1
+  echo "$HOME"
+}
 cmake() {
   if [ -x "$HOME/.local/share/colm/toolchain/cmake/bin/cmake" ]; then colm_mock_version=4.4.4
   elif [ -f "$HOME/cmake-ready" ]; then colm_mock_version=${TEST_CMAKE:-4.4.4}
@@ -38,7 +46,7 @@ curl() {
   cat > "$1" <<'SCRIPT'
 #!/bin/bash
 echo rust-executed >> "$HOME/events"
-touch "$HOME/libstd-test.rlib"
+touch "$HOME/libstd-test.rlib" "$HOME/.rust-upgraded"
 SCRIPT
 }
 sha256sum() {
@@ -84,7 +92,14 @@ getconf() { echo "$TEST_LIBC"; }
 cc() { return "$TEST_CC"; }
 gcc() { return "$TEST_CC"; }
 cargo() { return "$TEST_RUST"; }
-rustc() { echo "$HOME"; return "$TEST_RUST"; }
+rustc() {
+  if [ "$1" = --version ]; then
+    echo "rustc ${TEST_RUSTC:-1.97.1} (test)"
+    return "$TEST_RUST"
+  fi
+  echo "$HOME"
+  return "$TEST_RUST"
+}
 curl() { return 0; }
 tar() { return 0; }
 gzip() { return 0; }
@@ -189,7 +204,7 @@ sha256sum() { return 0; }
     fn working_compiler_without_std_waits_for_the_install_lock() {
         let (output, root) = run(
             r#"touch "$HOME/broken" "$HOME/cmake-ready"
-flock() { echo lock >> "$HOME/events"; touch "$HOME/libstd-test.rlib"; }"#,
+flock() { echo lock >> "$HOME/events"; touch "$HOME/libstd-test.rlib" "$HOME/.rust-upgraded"; }"#,
             false,
         );
         assert!(output.status.success(), "{output:?}");
@@ -218,6 +233,35 @@ flock() { echo lock >> "$HOME/events"; touch "$HOME/libstd-test.rlib"; }"#,
             "installing Rust/Cargo\ninstalling CMake\n"
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_system_rustc_older_than_1_85_1_is_replaced_by_our_own() {
+        for (version, installs) in [
+            ("1.69.0", true),
+            ("1.85.0", true),
+            ("1.85.1", false),
+            ("1.97.1", false),
+        ] {
+            let (output, root) = run(
+                &format!(
+                    "touch \"$HOME/libstd-test.rlib\" \"$HOME/cmake-ready\"; export TEST_RUSTC={version}"
+                ),
+                false,
+            );
+            assert!(
+                output.status.success(),
+                "{version}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let events = fs::read_to_string(root.join("events")).unwrap_or_default();
+            assert_eq!(
+                events.matches("rust-executed").count(),
+                usize::from(installs),
+                "{version}"
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

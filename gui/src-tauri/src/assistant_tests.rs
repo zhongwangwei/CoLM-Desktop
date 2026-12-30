@@ -67,6 +67,23 @@ fn an_old_approval_or_response_cannot_reach_the_restarted_child() {
 }
 
 #[test]
+fn an_approval_is_claimed_once_only_after_the_audit_starts() {
+    let mut pending = PendingUiRequests::default();
+    let mut request = json!({"id":"call-1"});
+    register_approval_request(&mut pending, 0, &mut request).unwrap();
+    let claim = |pending: &mut PendingUiRequests| {
+        begin_approval(pending, "0:call-1".into(), |_| {
+            Ok(colm_history::Event::start("assistant_approval"))
+        })
+    };
+    assert!(begin_approval(&mut pending, "0:call-1".into(), |_| Err("disk full".into())).is_err());
+    let (generation, original, _) = claim(&mut pending).unwrap();
+    assert_eq!(generation, 0);
+    assert_eq!(original, "call-1");
+    assert!(begin_approval(&mut pending, "0:call-1".into(), |_| panic!("duplicate")).is_err());
+}
+
+#[test]
 fn settings_default_to_deepseek_and_only_accept_https_or_loopback() {
     let settings = AssistantSettings::default();
     assert_eq!(settings.base_url, "https://api.deepseek.com");
@@ -734,6 +751,56 @@ fn retrieval_validation_rejects_unsafe_xerj_targets_even_when_disabled() {
 }
 
 #[test]
+fn optional_xerj_start_times_out_without_queuing_more_launches() {
+    let node = ManagedXerj::default();
+    let (release, wait) = std::sync::mpsc::channel();
+    let (started, running) = std::sync::mpsc::channel();
+    let error = node
+        .start_for_chat(Duration::from_millis(60), move |_| {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            Ok("ready".into())
+        })
+        .unwrap_err();
+    assert!(error.contains("超时"), "{error}");
+    running.recv_timeout(Duration::from_secs(1)).unwrap();
+    let busy = node
+        .start_for_chat(Duration::from_secs(1), |_| panic!("must not queue"))
+        .unwrap_err();
+    assert!(busy.contains("正在"), "{busy}");
+    release.send(()).unwrap();
+    drop(node.lifecycle.lock().unwrap());
+    let failed = node.start_for_chat(Duration::from_secs(1), |_| Err("broken binary".into()));
+    assert_eq!(failed.unwrap_err(), "broken binary");
+}
+
+#[test]
+fn managed_retrieval_never_contacts_the_saved_external_node_after_a_failed_start() {
+    let mut settings = AssistantSettings::default();
+    settings.retrieval.enabled = true;
+    settings.retrieval.endpoint = "http://localhost:9456".into();
+    let mut failed = configure_message(&settings, "/p", None, None, None);
+    failed["startup_id"] = json!("start-1");
+    let status = apply_managed_start(&mut failed, Err("node unavailable".into())).unwrap();
+    assert_eq!(status["state"], "not_connected");
+    assert_eq!(status["startup_id"], "start-1");
+    assert!(!failed.to_string().contains("9456"));
+    let parsed: colm_agent_protocol::Inbound = serde_json::from_value(failed).unwrap();
+    assert!(matches!(
+        parsed,
+        colm_agent_protocol::Inbound::Configure {
+            retrieval: None,
+            ..
+        }
+    ));
+
+    let mut ready = configure_message(&settings, "/p", None, None, None);
+    assert!(apply_managed_start(&mut ready, Ok("http://127.0.0.1:9210".into())).is_none());
+    assert_eq!(ready["retrieval"]["endpoint"], "http://127.0.0.1:9210");
+    assert_eq!(settings.retrieval.endpoint, "http://localhost:9456");
+}
+
+#[test]
 fn configure_messages_always_carry_retrieval_and_the_agent_can_read_it() {
     let settings = AssistantSettings {
         retrieval: RetrievalSettings {
@@ -758,6 +825,7 @@ fn configure_messages_always_carry_retrieval_and_the_agent_can_read_it() {
     let parsed: colm_agent_protocol::Inbound = serde_json::from_value(message).unwrap();
     match parsed {
         colm_agent_protocol::Inbound::Configure { retrieval, .. } => {
+            let retrieval = retrieval.unwrap();
             assert!(retrieval.enabled);
             assert_eq!(retrieval.endpoint, "http://127.0.0.1:9200");
             assert_eq!(retrieval.index, "colm-docs-v1");
@@ -765,7 +833,7 @@ fn configure_messages_always_carry_retrieval_and_the_agent_can_read_it() {
         }
         _ => panic!("configure message must parse as Inbound::Configure"),
     }
-    // 旧 GUI 下发的 configure 没有 retrieval：镜像协议按默认关闭读入，不拒绝整条消息。
+    // 旧 GUI 下发的 configure 没有 retrieval，agent 不创建检索句柄。
     let legacy: colm_agent_protocol::Inbound = serde_json::from_value(json!({
         "type":"configure",
         "provider":{"base_url":"https://api.deepseek.com","model":"deepseek-flash"},
@@ -774,10 +842,21 @@ fn configure_messages_always_carry_retrieval_and_the_agent_can_read_it() {
     .unwrap();
     match legacy {
         colm_agent_protocol::Inbound::Configure { retrieval, .. } => {
-            assert!(!retrieval.enabled);
-            assert_eq!(retrieval.endpoint, "http://127.0.0.1:9200");
+            assert!(retrieval.is_none());
         }
         _ => panic!("legacy configure message must still parse"),
+    }
+}
+
+#[test]
+fn index_queries_cannot_replace_a_managed_start_failure_with_disabled() {
+    let process = AssistantProcess::default();
+    *process.managed_failure.lock().unwrap() = Some("node unavailable".into());
+    for action in ["status", "refresh"] {
+        assert_eq!(
+            request_docs_index(&process, action).unwrap_err(),
+            "node unavailable"
+        );
     }
 }
 
@@ -916,7 +995,7 @@ mod colm_agent_protocol {
             #[serde(default)]
             external: Choice,
             #[serde(default)]
-            retrieval: Retrieval,
+            retrieval: Option<Retrieval>,
         },
         UserMessage {
             text: String,
@@ -942,17 +1021,6 @@ mod colm_agent_protocol {
         pub endpoint: String,
         pub index: String,
         pub timeout_ms: u64,
-    }
-
-    impl Default for Retrieval {
-        fn default() -> Self {
-            Self {
-                enabled: false,
-                endpoint: "http://127.0.0.1:9200".into(),
-                index: "colm-docs-v1".into(),
-                timeout_ms: 1500,
-            }
-        }
     }
 
     #[derive(Deserialize, PartialEq, Debug)]
@@ -1620,7 +1688,7 @@ fn history_cancel_terminates_a_registered_sync_and_reports_stopped() {
     // 等子进程登记进 sidecar（登记发生在 spawn 之后），再走命令的取消入口。
     let mut cancelled = 0;
     for _ in 0..100 {
-        if let Ok(count) = assistant_history_cancel() {
+        if let Ok(count) = tauri::async_runtime::block_on(assistant_history_cancel()) {
             if count > 0 {
                 cancelled = count;
                 break;

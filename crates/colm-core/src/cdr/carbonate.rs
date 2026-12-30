@@ -193,10 +193,10 @@ pub fn al_hydrolysis_speciation_fast(
     let r3 = r2 * (K3 * inv_h);
     let r4 = r3 * (K4 * inv_h);
 
-    let al_oh = (al3 * r1).min(al_cap_mol_l);
-    let al_oh2 = (al3 * r2).min(al_cap_mol_l);
-    let al_oh3 = (al3 * r3).min(al_cap_mol_l);
-    let al_oh4 = (al3 * r4).min(al_cap_mol_l);
+    let al_oh = (al3 * r1).min(al_cap);
+    let al_oh2 = (al3 * r2).min(al_cap);
+    let al_oh3 = (al3 * r3).min(al_cap);
+    let al_oh4 = (al3 * r4).min(al_cap);
 
     let al_total = al3 + al_oh + al_oh2 + al_oh3 + al_oh4;
     let al_charge_eq_l = 3.0 * al3 + 2.0 * al_oh + al_oh2 - al_oh4;

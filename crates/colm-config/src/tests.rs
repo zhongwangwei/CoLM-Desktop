@@ -65,7 +65,7 @@ fn selected_history_switches_render_in_their_own_group_and_round_trip() {
     assert!(!nml.contains("DEF_hist_vars%"));
     let path = case.dir.join("history.nml");
     assert!(case.files.contains(&path));
-    let text = std::fs::read_to_string(path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.starts_with("&nl_colm_history\n"));
     let history = colm_namelist::parse(&text).unwrap();
     for key in ["DEF_hist_vars%rnet", "DEF_hist_vars%fsena"] {
@@ -74,6 +74,11 @@ fn selected_history_switches_render_in_their_own_group_and_round_trip() {
             Some(colm_namelist::Value::Bool(true))
         ));
     }
+    std::fs::write(
+        &path,
+        text.replace("\n/", "\n DEF_hist_vars%RNET = .true.\n/"),
+    )
+    .unwrap();
     let re = parse_config_str(&export_case(&case.dir).unwrap()).unwrap();
     assert_eq!(re.config.case.output.hist_vars, ["rnet", "FSENA"]);
     assert!(validate_config(&re, false).ok);
@@ -771,7 +776,9 @@ execution:
   target: slurm
 "#;
     let loaded = parse_config_str(yaml).unwrap();
-    let res = render_project(&loaded, Some(&root)).unwrap();
+    assert!(render_project(&loaded, Some(&root)).is_err());
+    let local = parse_config_str(&yaml.replace("target: slurm", "target: local")).unwrap();
+    let res = render_project(&local, Some(&root)).unwrap();
     let case_dir = &res.cases[0].dir;
     let case_nml = std::fs::read_to_string(case_dir.join("case.nml")).unwrap();
     let forcing_nml = std::fs::read_to_string(case_dir.join("forcing.nml")).unwrap();
@@ -779,7 +786,9 @@ execution:
         &std::fs::read_to_string(case_dir.join(".colm-desktop.json")).unwrap(),
     )
     .unwrap();
-    let prep = std::fs::read_to_string(root.join("scripts/prep.sbatch")).unwrap();
+    let rust = parse_config_str(&yaml.replace("engine: fortran", "engine: rust")).unwrap();
+    render_project(&rust, Some(&root.join("scheduled"))).unwrap();
+    let prep = std::fs::read_to_string(root.join("scheduled/scripts/prep.sbatch")).unwrap();
 
     assert!(case_nml.contains("DEF_forcing_namelist"), "{case_nml}");
     assert!(forcing_nml.contains("DEF_forcing%dataset          = 'POINT'"));
@@ -1091,4 +1100,19 @@ fn segmented_midnight_rollover_and_calendar_boundaries() {
         assert!(!validate_config(&loaded, false).ok);
         assert!(render_project(&loaded, Some(&root)).is_err());
     }
+}
+
+#[test]
+fn latlon_export_preserves_custom_history_resolution() {
+    let root = temp_dir("hist-resolution");
+    let mut loaded = parse_config_str(&init_template(CaseKind::LatLon)).unwrap();
+    loaded
+        .config
+        .case
+        .namelist_overrides
+        .insert("DEF_HIST_lon_res".into(), 0.123.into());
+    let result = render_project(&loaded, Some(&root)).unwrap();
+    let re = parse_config_str(&export_case(&result.cases[0].dir).unwrap()).unwrap();
+    assert_eq!(re.config.case.namelist_overrides["DEF_HIST_lon_res"], 0.123);
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -102,6 +102,17 @@ pub fn material_evapo(
         if !material.uses_land_water_transport() {
             continue;
         }
+        if material.is_nonvolatile_solute() {
+            for j in lb..=SOIL_LAYERS as i32 {
+                let slot = soisno_slot(j);
+                state.pools[itrc].equilibrate_layer(
+                    material,
+                    slot,
+                    input.wliq_soisno[slot],
+                    input.wice_soisno[slot],
+                );
+            }
+        }
         let r_atm = vapor_ratio[itrc];
         let frac = Frac {
             material,

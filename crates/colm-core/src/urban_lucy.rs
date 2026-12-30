@@ -11,7 +11,7 @@ pub struct UrbanLucyFluxInput<'a> {
     pub time: CalendarTime,
     pub greenwich: bool,
     pub longitude_radians: f64,
-    /// `0` marks a public holiday; the array is one value per calendar day.
+    /// `1` marks a public holiday; the array is one value per calendar day.
     pub fixed_holiday: &'a [f64],
     /// `0` marks a weekday; Monday is element zero in CoLM's `timeweek` order.
     pub week_holiday: &'a [f64],
@@ -39,7 +39,7 @@ pub fn urban_lucy_flux(input: UrbanLucyFluxInput<'_>) -> Result<UrbanLucyFluxes>
     let (week_day, day_of_year) = fortran_timeweek(local.year, month, day_of_month);
     let holiday_index = usize::from(day_of_year.min(365) - 1);
     let hour_index = hour_index(local.seconds);
-    let weekend = input.fixed_holiday[holiday_index] != 0.0 && input.week_holiday[week_day] != 0.0;
+    let weekend = input.fixed_holiday[holiday_index] != 0.0 || input.week_holiday[week_day] != 0.0;
     let traffic = if weekend {
         input.weekend_traffic_profile[hour_index]
     } else {
@@ -107,8 +107,8 @@ fn validate(input: UrbanLucyFluxInput<'_>) -> Result<()> {
         input
             .vehicles_per_thousand
             .iter()
-            .all(|value| *value >= 0.0),
-        "LUCY vehicle counts must be nonnegative"
+            .all(|value| *value >= 0.0 || *value == -999.0),
+        "LUCY vehicle counts must be nonnegative or the NUMS_VEHC fill value (-999)"
     );
     Ok(())
 }

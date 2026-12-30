@@ -92,8 +92,8 @@ def xlsx_styles(book):
         if number in (9, 10) or "%" in fmt:
             result.append("percent")
             continue
-        date = number in (14, 15, 16, 17, 22) or 27 <= number <= 36 or 50 <= number <= 58 or re.search("[yd]", fmt)
-        clock = number in (18, 19, 20, 21, 22, 45, 46, 47) or re.search("[hs]", fmt)
+        date = number in (14, 15, 16, 17, 22) or 27 <= number <= 31 or number == 36 or 50 <= number <= 54 or number in (57, 58) or re.search("[yd]", fmt)
+        clock = number in (18, 19, 20, 21, 22, 32, 33, 34, 35, 45, 46, 47, 55, 56) or re.search("[hs]", fmt)
         result.append("datetime" if date and clock else "date" if date else "clock" if clock else fmt)
     return result
 
@@ -113,7 +113,8 @@ class ExcelPercent(str):
 def cell_value(cell, strings, styles, mac):
     kind = cell.get("t", "n")
     value = cell.findtext("{*}v", "")
-    if kind == "e" or (cell.find("{*}f") is not None and not value):
+    cached_empty_string = kind == "str" and cell.find("{*}v") is not None
+    if kind == "e" or (cell.find("{*}f") is not None and not value and not cached_empty_string):
         raise ValueError(f"{cell.get('r')} 单元格错误或公式没有缓存结果，请重新计算并粘贴为值")
     if kind == "inlineStr":
         inline = cell.find("{*}is")

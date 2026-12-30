@@ -81,7 +81,7 @@ pub const SLOTS: [Slot; 8] = [
     Slot {
         index: 5,
         meaning: "eastward wind",
-        candidates: &["Wind_E"],
+        candidates: &["Wind_E", "eastward_wind"],
         tintalgo: "linear",
         optional: true,
     },
@@ -156,6 +156,19 @@ impl Resolved {
     }
 }
 
+/// Converted scalar files also call the wind speed Wind_N, but never retain Wind_E.
+pub(crate) fn check_scalar_wind(file: &netcdf::File, name: &str) -> anyhow::Result<()> {
+    if crate::tabular::northward_wind_name(name)
+        && SLOTS[4]
+            .candidates
+            .iter()
+            .any(|east| file.variable(east).is_some())
+    {
+        anyhow::bail!("{name} has an eastward component in this file; map both wind components or select a scalar speed");
+    }
+    Ok(())
+}
+
 /// 按文件里实际有的变量填槽位。
 ///
 /// **总是返回一个 `Resolved`**，同时把缺失的必填槽列出来。不返回 `Result`
@@ -211,6 +224,14 @@ pub fn resolve_with(
         && !vname[5].is_some_and(crate::tabular::northward_wind_name)
     {
         vname[4] = None;
+    }
+    if let Err(err) = crate::tabular::validate_wind_slots(
+        [(5, vname[4]), (6, vname[5])]
+            .into_iter()
+            .filter_map(|(i, name)| name.map(|n| (i, n))),
+    ) {
+        missing.push(err.to_string());
+        vname[5] = None;
     }
     (Resolved { vname }, missing)
 }

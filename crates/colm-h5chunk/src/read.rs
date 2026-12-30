@@ -497,8 +497,8 @@ mod ffi {
                     }
                     let mut shuffle = None;
                     let mut deflate = None;
-                    let filters = H5Pget_nfilters(plist);
-                    for index in 0..filters.max(0) as u32 {
+                    let filters = u32::try_from(H5Pget_nfilters(plist)).ok()?;
+                    for index in 0..filters {
                         let mut flags = 0;
                         let mut nelmts = 0;
                         let mut config = 0;
@@ -525,18 +525,32 @@ mod ffi {
                     let class = H5Tget_class(datatype);
                     let size = H5Tget_size(datatype);
                     let order = H5Tget_order(datatype);
-                    let signed = class == H5T_class_t::H5T_INTEGER
-                        && H5Tget_sign(datatype) == H5T_sign_t::H5T_SGN_2;
-                    let ieee_f64 = class == H5T_class_t::H5T_FLOAT
-                        && size == 8
-                        && hdf5_sys::h5t::H5Tequal(datatype, *hdf5_sys::h5t::H5T_IEEE_F64LE) > 0;
+                    let sign = (class == H5T_class_t::H5T_INTEGER).then(|| H5Tget_sign(datatype));
+                    let ieee = class == H5T_class_t::H5T_FLOAT
+                        && match size {
+                            4 => {
+                                hdf5_sys::h5t::H5Tequal(datatype, *hdf5_sys::h5t::H5T_IEEE_F32LE)
+                                    > 0
+                            }
+                            8 => {
+                                hdf5_sys::h5t::H5Tequal(datatype, *hdf5_sys::h5t::H5T_IEEE_F64LE)
+                                    > 0
+                            }
+                            _ => false,
+                        };
                     H5Tclose(datatype);
                     if order != H5T_order_t::H5T_ORDER_LE {
                         return None;
                     }
+                    let signed = match sign {
+                        Some(H5T_sign_t::H5T_SGN_2) => true,
+                        Some(H5T_sign_t::H5T_SGN_NONE) => false,
+                        None if ieee => false,
+                        _ => return None,
+                    };
                     let file_type = match (class, size, signed) {
                         (H5T_class_t::H5T_FLOAT, 4, _) => FileType::F32,
-                        (H5T_class_t::H5T_FLOAT, 8, _) if ieee_f64 => FileType::F64,
+                        (H5T_class_t::H5T_FLOAT, 8, _) => FileType::F64,
                         (H5T_class_t::H5T_INTEGER, 1, true) => FileType::I8,
                         (H5T_class_t::H5T_INTEGER, 1, false) => FileType::U8,
                         (H5T_class_t::H5T_INTEGER, 2, true) => FileType::I16,

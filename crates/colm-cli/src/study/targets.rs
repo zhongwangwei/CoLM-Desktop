@@ -77,14 +77,25 @@ pub(super) struct PeriodIdentity {
 struct PeriodAggregate {
     sum: f64,
     count: usize,
+    // 均值和支持摘要按像元计数，时间覆盖率按不同的有效时刻计数。
+    time_count: usize,
+    last_offset: i64,
     digest: u64,
     weight: f64,
 }
 
 impl PeriodAggregate {
+    fn record_time(&mut self, offset_seconds: i64) {
+        if self.count == 0 || self.last_offset != offset_seconds {
+            self.time_count += 1;
+            self.last_offset = offset_seconds;
+        }
+        self.count += 1;
+    }
+
     fn add(&mut self, value: f64, offset_seconds: i64) {
         self.sum += value;
-        self.count += 1;
+        self.record_time(offset_seconds);
         self.digest = mix_sample_time(self.digest, offset_seconds);
     }
 
@@ -93,7 +104,7 @@ impl PeriodAggregate {
     fn add_weighted(&mut self, value: f64, offset_seconds: i64, weight: f64) {
         self.sum += value * weight;
         self.weight += weight;
-        self.count += 1;
+        self.record_time(offset_seconds);
         self.digest = mix_weighted_sample(self.digest, offset_seconds, weight);
     }
 
@@ -187,7 +198,7 @@ fn expected_samples(length: i64, step: i64) -> f64 {
 fn series_coverage(aggregate: &PeriodAggregate, length: i64, step: Option<i64>) -> f64 {
     match step {
         Some(step) if step > 0 => {
-            (aggregate.count as f64 / expected_samples(length, step)).min(1.0)
+            (aggregate.time_count as f64 / expected_samples(length, step)).min(1.0)
         }
         _ if aggregate.count > 0 => 1.0,
         _ => 0.0,
@@ -1425,10 +1436,18 @@ pub(super) fn cf_unix_seconds(values: &[f64], units: &str) -> Result<Vec<i64>> {
     let epoch_minutes = colm_hist::time::minutes_from_1900(1970) as f64;
     let origin_unix =
         (parsed.civil_minutes - epoch_minutes) * 60.0 - f64::from(parsed.utc_offset_seconds);
-    Ok(values
+    values
         .iter()
-        .map(|value| (origin_unix + value * parsed.unit_seconds).round() as i64)
-        .collect())
+        .enumerate()
+        .map(|(index, value)| {
+            let seconds = (origin_unix + value * parsed.unit_seconds).round();
+            ensure!(
+                (i64::MIN as f64..-(i64::MIN as f64)).contains(&seconds),
+                "invalid CF time at index {index}: {value} {units}"
+            );
+            Ok(seconds as i64)
+        })
+        .collect()
 }
 
 /// 公历日期 → 1970-01-01 起的天数（Howard Hinnant 的 `days_from_civil`）。
@@ -1459,3 +1478,34 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 #[path = "targets_tests.rs"]
 mod targets_tests;
+
+#[test]
+fn temporal_coverage_counts_each_grid_time_once() {
+    for weighted in [true, false] {
+        let mut period = PeriodAggregate::default();
+        for offset in [0, 86400] {
+            for _ in 0..16 {
+                if weighted {
+                    period.add_weighted(3.0, offset, 0.5);
+                } else {
+                    period.add(3.0, offset);
+                }
+            }
+        }
+        assert_eq!(period.mean(), 3.0);
+        assert_eq!(period.count, 32);
+        assert_eq!(
+            series_coverage(&period, 30 * 86400, Some(86400)),
+            2.0 / 30.0
+        );
+    }
+}
+
+#[test]
+fn cf_time_rejects_nonfinite_and_overflowing_offsets() {
+    let units = "seconds since 1970-01-01 00:00:00";
+    assert_eq!(cf_unix_seconds(&[0.0], units).unwrap(), [0]);
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+        assert!(cf_unix_seconds(&[value], units).is_err());
+    }
+}

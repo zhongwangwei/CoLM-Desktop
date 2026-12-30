@@ -1528,3 +1528,25 @@ fn masked_overrides_sanitize_dirty_emis_only_when_out_of_bounds() {
     assert!((merged_emis.values[0] - 0.97).abs() < 1.0e-6);
     assert_eq!(merged_emis.values[1], 1.0);
 }
+
+#[test]
+fn restart_rss_uses_the_selected_patch_column() -> Result<()> {
+    let root = temp_dir("rss-selected");
+    let fixture = SyntheticRestart::write(root.join("restart"))?;
+    let mut file = netcdf::append(&fixture.time.block)?;
+    if file.variable("rss").is_none() {
+        file.add_variable::<f64>("rss", &["patch"])?;
+    }
+    file.variable_mut("rss").unwrap().put_value(123.0, 1)?;
+    file.close()?;
+    let template = assemble_standard_lct_template(
+        &RestartStateFiles {
+            constant: fixture.constant.block,
+            time: fixture.time.block,
+        },
+        1,
+        physics(1800.0),
+    )?;
+    assert_eq!(template.soil_surface_resistance_s_m, 123.0);
+    Ok(())
+}

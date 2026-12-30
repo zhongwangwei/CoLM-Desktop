@@ -472,6 +472,7 @@ dependencies = [
  "anyhow",
  "colm-h5chunk",
  "colm-namelist",
+ "colm-ncchar",
  "colm-numeric",
  "colm-spmd",
  "netcdf",

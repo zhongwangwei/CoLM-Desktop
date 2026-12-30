@@ -804,6 +804,12 @@ fn the_checkout_is_found_and_the_build_script_is_locked_and_complete() {
 
     let script = ensure_script("/data/colm", "abc", 32);
     assert!(script.starts_with(crate::probe::BUILD_PATH_PRELUDE));
+    let publish = publish_source_script("/stage", "/dest");
+    assert!(publish
+        .split_once("flock 9")
+        .unwrap()
+        .0
+        .contains(crate::probe::BUILD_PATH_PRELUDE));
     assert!(script.contains("flock 9"));
     assert!(script.contains("CARGO_TARGET_DIR='/data/colm/target'"));
     assert!(script.contains("--release --locked -j 32"));
@@ -1135,7 +1141,7 @@ fn mock_build(root: &Path, vendor: bool, setup: &str) -> std::process::Output {
         .unwrap();
     }
     let mocks = format!(
-        "flock() {{ :; }}\ntouch \"$HOME/libstd-test.rlib\"\nrustc() {{ echo \"$HOME\"; }}\ncmake() {{ echo 'cmake version 4.4.4'; }}\n\
+        "flock() {{ :; }}\ntouch \"$HOME/libstd-test.rlib\"\nrustc() {{ if [ \"$1\" = --version ]; then echo 'rustc 1.97.1 (test)'; else echo \"$HOME\"; fi; }}\ncmake() {{ echo 'cmake version 4.4.4'; }}\n\
          cargo() {{ [ \"$1\" = --version ] || printf '%s\\n' \"$@\" > {}; }}\ncd {}\n",
         crate::ssh::quote(&format!("{root_s}/arguments")),
         crate::ssh::quote(root_s)

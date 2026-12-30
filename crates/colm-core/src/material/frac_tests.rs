@@ -269,3 +269,12 @@ fn nss_memory_scales_the_whole_delta_difference_by_previous_leaf_water() {
         out.new_delta_b
     );
 }
+
+#[test]
+fn soil_vapor_requires_resolved_air_after_ice_expansion() {
+    let diffusivity =
+        |ice| soil_vapor_equivalent_diffusivity(10.0, ice, 0.1, 0.45, 270.0, 90_000.0, 1.0, 1.0);
+    assert!(diffusivity(30.0) > 0.0);
+    assert_eq!(diffusivity(917.0 * 0.1 * (0.35 - 1.0e-9)), 0.0);
+    assert_eq!(diffusivity(917.0 * 0.1 * 0.35), 0.0);
+}

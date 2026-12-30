@@ -819,3 +819,61 @@ fn the_sidecar_writer_creates_a_missing_restart_date_directory() {
         .unwrap();
     assert_eq!(complete, [1.0]);
 }
+
+#[test]
+fn urban_rank_with_a_rural_block_needs_no_urban_fields() -> Result<()> {
+    let dir = scratch_directory("rural-block");
+    let primary = dir.join("primary.nc");
+    netcdf::create(&primary)?.add_dimension("patch", 2)?;
+    let path = dir.join("history.nc");
+    let mixed = SidecarConfig {
+        urban_run: true,
+        urban_patches: 1,
+        ..config()
+    };
+    let rural = SidecarConfig {
+        urban_patches: 0,
+        ..mixed
+    };
+    let windows = [window(), window()];
+    for (writer, reader) in [(mixed, rural), (rural, mixed)] {
+        write_sidecar_with_river(&path, 2, &writer, &windows, false, &[false, false])?;
+        let file = netcdf::open(&path)?;
+        assert!(file.dimension("urban").is_none());
+        assert!(file.variable("a_t_room").is_none());
+        file.close()?;
+        let read = read_sidecar(
+            &primary,
+            &path,
+            &reader,
+            &[false, false],
+            mid_month(),
+            1800.0,
+        )?
+        .unwrap();
+        assert_eq!(read.windows, windows);
+    }
+    Ok(())
+}
+
+#[test]
+fn catchment_patch_sums_survive_partial_windows() -> Result<()> {
+    let dir = scratch_directory("catchment");
+    let primary = dir.join("primary.nc");
+    netcdf::create(&primary)?.add_dimension("patch", 1)?;
+    let path = dir.join("history.nc");
+    let config = SidecarConfig {
+        catchment: true,
+        ..config()
+    };
+    let mut expected = window();
+    for (name, value) in [("xwsur", 1.25), ("xwsub", -2.5), ("fldarea", 0.75)] {
+        expected
+            .sums
+            .insert(name.to_owned(), WindowValue::Scalar(value));
+    }
+    write_sidecar(&path, 1, &config, std::slice::from_ref(&expected))?;
+    let read = read_sidecar(&primary, &path, &config, &[false], mid_month(), 1800.0)?.unwrap();
+    assert_eq!(read.windows, [expected]);
+    Ok(())
+}

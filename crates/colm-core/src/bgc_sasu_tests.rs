@@ -22,6 +22,8 @@ fn inverse_matches_a_hand_computed_inverse() {
 #[test]
 fn inverse_rejects_a_zero_pivot() {
     assert!(inverse(&[0.0, 1.0, 1.0, 1.0], 2).is_err());
+    assert!(inverse(&[1.0, 2.0, 2.0, 4.0], 2).is_err());
+    assert!(inverse(&[f64::NAN], 1).is_err());
 }
 
 /// 纯流出的对角矩阵：容量 = 输入/速率。

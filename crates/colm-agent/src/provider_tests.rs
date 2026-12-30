@@ -841,6 +841,16 @@ fn invalid_tool_call_diagnostics_identify_the_protocol_field_without_arguments()
 
 #[test]
 fn stream_errors_preserve_bounded_redacted_service_reasons() {
+    let mut local = native_config(ApiFormat::ChatCompletions);
+    local.api_key.clear();
+    let wire = stream(&[json!({"type":"error","error":{"message":"invalid format"}})]);
+    let error = adapters::parse_stream(&local, wire.as_bytes(), &mut |_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("invalid format") && !error.contains("[redacted]"),
+        "{error}"
+    );
     for format in [
         ApiFormat::ChatCompletions,
         ApiFormat::Anthropic,

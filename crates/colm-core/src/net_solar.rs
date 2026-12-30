@@ -285,7 +285,7 @@ pub(crate) fn local_noon_shortwave(
         let radians_per_second = source_pi / 12.0 / 3600.0;
         let offset_steps =
             fortran_nint((longitude_radians / radians_per_second) / f64::from(time_step_seconds));
-        (i64::from(seconds_of_day) + offset_steps * i64::from(time_step_seconds)) % 86_400
+        (i64::from(seconds_of_day) + offset_steps * i64::from(time_step_seconds)).rem_euclid(86_400)
     } else {
         i64::from(seconds_of_day)
     };

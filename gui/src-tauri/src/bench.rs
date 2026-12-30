@@ -496,11 +496,13 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// 停掉正在跑的安装或评估。除了终止已登记的子进程，还推进取消代次让阶段切换不再启动新进程。
 #[tauri::command]
-pub fn bench_cancel() -> Result<usize, String> {
+pub async fn bench_cancel() -> Result<usize, String> {
     // 顺序不能反：先推进代次，卡在 prepare/check/run 之间的运行才会在下一个阶段边界停下；
     // 再终止已登记的子进程，正在跑的那一段立即结束。
     advance_cancel_epoch();
-    crate::sidecar::cancel_bench_children()
+    tauri::async_runtime::spawn_blocking(crate::sidecar::cancel_bench_children)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// 删掉环境：`env` 只删虚拟环境（OpenBench 与依赖），`all` 连 uv、专用 Python 和下载缓存一起删。

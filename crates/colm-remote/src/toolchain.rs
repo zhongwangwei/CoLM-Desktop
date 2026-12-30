@@ -5,6 +5,19 @@ pub fn requirements_script() -> &'static str {
     r#"# A partial Rust installation can run both version commands but cannot build.
 colm_rust_ok() (
   cargo --version >/dev/null 2>&1 || exit 1
+  colm_rustc_line=$(rustc --version 2>/dev/null | { read -r colm_first; echo "$colm_first"; })
+  colm_rustc_ver=${colm_rustc_line#rustc }
+  colm_rustc_ver=${colm_rustc_ver%% *}
+  colm_rustc_ver=${colm_rustc_ver%%-*}
+  colm_rustc_major=${colm_rustc_ver%%.*}
+  colm_rustc_rest=${colm_rustc_ver#*.}
+  colm_rustc_minor=${colm_rustc_rest%%.*}
+  colm_rustc_patch=${colm_rustc_rest#*.}
+  colm_rustc_patch=${colm_rustc_patch%%[!0-9]*}
+  case "$colm_rustc_major" in ''|*[!0-9]*) exit 1;; esac
+  case "$colm_rustc_minor" in ''|*[!0-9]*) exit 1;; esac
+  case "$colm_rustc_patch" in ''|*[!0-9]*) exit 1;; esac
+  { [ "$colm_rustc_major" -gt 1 ] || { [ "$colm_rustc_major" -eq 1 ] && { [ "$colm_rustc_minor" -gt 85 ] || { [ "$colm_rustc_minor" -eq 85 ] && [ "$colm_rustc_patch" -ge 1 ]; }; }; }; } || exit 1
   dir=$(rustc --print target-libdir 2>/dev/null) && [ -n "$dir" ] || exit 1
   for lib in "$dir"/libstd-*.rlib; do [ -f "$lib" ] && exit 0; done
   exit 1

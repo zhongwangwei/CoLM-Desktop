@@ -122,6 +122,184 @@ pub(crate) fn validate_experiment_ids(cfg: &ColmConfig, errors: &mut Vec<String>
     }
 }
 
+// Match render_case_nml: tuning overrides typed settings, then explicit
+// namelist entries win. Fortran keys are case insensitive.
+fn effective_value(
+    cfg: &ColmConfig,
+    key: &str,
+    fallback: impl Into<serde_json::Value>,
+) -> serde_json::Value {
+    cfg.modules
+        .tuning
+        .iter()
+        .chain(&cfg.case.namelist_overrides)
+        .rev()
+        .find(|(name, _)| name.eq_ignore_ascii_case(key))
+        .map_or_else(|| fallback.into(), |(_, value)| value.clone())
+}
+
+/// Effective output directory and restart prefix after namelist overrides.
+pub fn effective_case_name(cfg: &ColmConfig) -> Result<String> {
+    let value = effective_value(cfg, "DEF_CASE_NAME", cfg.name.as_str());
+    let name = value
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("DEF_CASE_NAME must be a string"))?;
+    colm_case::validate_case_name(name)?;
+    Ok(name.to_owned())
+}
+
+pub(crate) fn grid_river_enabled(cfg: &ColmConfig) -> Result<bool> {
+    if !matches!(cfg.case.kind, CaseKind::LatLon | CaseKind::Unstructured) {
+        return Ok(false);
+    }
+    // GRID defaults to river routing even if the namelist omits the switch.
+    let enabled = cfg
+        .case
+        .physics
+        .riverlake
+        .as_ref()
+        .is_none_or(|r| r.enabled);
+    effective_value(cfg, "DEF_USE_GridRiverLakeFlow", enabled)
+        .as_bool()
+        .ok_or_else(|| anyhow::anyhow!("DEF_USE_GridRiverLakeFlow must be logical"))
+}
+
+// A branch reuses the prefix's land data and restart instead of preparing its own.
+pub(crate) fn validate_shared_topology(base: &ColmConfig, branch: &ColmConfig) -> Result<()> {
+    if base.execution.target != branch.execution.target
+        || base.execution.host != branch.execution.host
+    {
+        bail!("all experiments in a project must use the same execution.target and execution.host");
+    }
+    if base.execution.target.is_scheduler()
+        && (base.execution.bin_dir != branch.execution.bin_dir
+            || serde_json::to_value(&base.execution.resources)?
+                != serde_json::to_value(&branch.execution.resources)?)
+    {
+        bail!("scheduled experiments must share execution.bin_dir and execution.resources");
+    }
+    if base.time.spinup.as_ref().map(|s| s.mode) != Some(SpinupMode::SharedPrefix) {
+        return Ok(());
+    }
+    if effective_case_name(base)? != effective_case_name(branch)? {
+        bail!("shared_prefix requires identical DEF_CASE_NAME across experiments because restart filenames include it");
+    }
+    // These settings also choose the preparation flags and desktop model mode.
+    let case = &base.case;
+    let other = &branch.case;
+    for (field, same) in [
+        ("kind", case.kind == other.kind),
+        ("land_cover", case.land_cover == other.land_cover),
+        ("subgrid", case.subgrid == other.subgrid),
+        ("physics.crop", case.physics.crop == other.physics.crop),
+        ("physics.urban", case.physics.urban == other.physics.urban),
+        (
+            "physics.lateral_flow",
+            case.physics.lateral_flow == other.physics.lateral_flow,
+        ),
+    ] {
+        if !same {
+            bail!("shared_prefix requires identical case.{field} across experiments");
+        }
+    }
+    // Use the renderer's actual precedence, paths and geometric defaults, including
+    // case-insensitive overrides from modules.tuning and case.namelist_overrides.
+    let rendered = |cfg: &ColmConfig| {
+        let run = &cfg.time.run;
+        colm_namelist::parse(&crate::render_case_nml(
+            cfg,
+            Path::new("."),
+            &run.start,
+            &run.end,
+            false,
+            false,
+        )?)
+    };
+    let prefix = rendered(base)?;
+    let target = rendered(branch)?;
+    use crate::schema::SubgridKind;
+    use colm_namelist::Value;
+    for doc in [&prefix, &target] {
+        for (key, expected) in [
+            ("DEF_USE_CROP", case.physics.crop),
+            ("DEF_URBAN_RUN", case.physics.urban),
+            ("DEF_USE_CatchLateralFlow", case.physics.lateral_flow),
+            ("DEF_USE_LCT", case.subgrid == SubgridKind::Lct),
+            ("DEF_USE_PFT", case.subgrid == SubgridKind::Pft),
+            ("DEF_USE_PC", case.subgrid == SubgridKind::Pc),
+        ] {
+            if doc
+                .get(key)
+                .is_some_and(|value| value != &Value::Bool(expected))
+            {
+                bail!("shared_prefix: {key} conflicts with the case preparation settings");
+            }
+        }
+        if !matches!(doc.get("DEF_SUBGRID_SCHEME"), Some(Value::Str(s)) if s.eq_ignore_ascii_case(case.subgrid.fortran_label()))
+        {
+            bail!("shared_prefix: DEF_SUBGRID_SCHEME conflicts with case.subgrid");
+        }
+    }
+    for (key, default) in [
+        ("DEF_LC_YEAR", Some(Value::Int(2005))),
+        ("DEF_USE_LULCC", Some(Value::Bool(false))),
+        ("DEF_USE_USGS", Some(Value::Bool(false))),
+        ("DEF_USE_IGBP", Some(Value::Bool(false))),
+        ("DEF_USE_BGC", Some(Value::Bool(false))),
+        ("DEF_domain", None),
+        ("DEF_domain%edges", Some(Value::Int(-90))),
+        ("DEF_domain%edgen", Some(Value::Int(90))),
+        ("DEF_domain%edgew", Some(Value::Int(-180))),
+        ("DEF_domain%edgee", Some(Value::Int(180))),
+        ("DEF_nx_blocks", None),
+        ("DEF_ny_blocks", None),
+        ("DEF_BlockInfoFile", None),
+        ("DEF_AverageElementSize", None),
+        ("DEF_GRIDBASED_lon_res", None),
+        ("DEF_GRIDBASED_lat_res", None),
+        ("DEF_file_mesh", None),
+        ("DEF_file_mesh_filter", None),
+        ("DEF_CatchmentMesh_data", None),
+        ("DEF_ElementNeighbour_file", None),
+        ("SITE_fsitedata", None),
+        ("SITE_landtype", None),
+        ("USE_SITE_landtype", Some(Value::Bool(false))),
+        ("SITE_lon_location", None),
+        ("SITE_lat_location", None),
+    ] {
+        let a = prefix.get(key).or(default.as_ref());
+        let b = target.get(key).or(default.as_ref());
+        let same_number = a
+            .and_then(Value::as_f64)
+            .is_some_and(|x| Some(x) == b.and_then(Value::as_f64));
+        if a != b && !same_number {
+            bail!("shared_prefix requires identical {key} across experiments");
+        }
+    }
+    let river_inputs = |cfg: &ColmConfig| {
+        let river = cfg.case.physics.riverlake.as_ref();
+        (
+            effective_value(
+                cfg,
+                "DEF_UnitCatchment_regional",
+                river.and_then(|r| r.regional).unwrap_or(false),
+            ),
+            effective_value(
+                cfg,
+                "DEF_UnitCatchment_file",
+                river.and_then(|r| r.file.as_deref()).unwrap_or("null"),
+            ),
+        )
+    };
+    let enabled = grid_river_enabled(base)?;
+    if enabled != grid_river_enabled(branch)?
+        || (enabled && river_inputs(base) != river_inputs(branch))
+    {
+        bail!("shared_prefix requires identical case.physics.riverlake across experiments");
+    }
+    Ok(())
+}
+
 /// Validate a loaded YAML configuration. When `check_paths` is true and `execution.host` is unset,
 /// referenced input files and directories are verified to exist locally.
 pub fn validate_config(loaded: &LoadedConfig, check_paths: bool) -> ValidationReport {
@@ -149,6 +327,12 @@ pub fn validate_config(loaded: &LoadedConfig, check_paths: bool) -> ValidationRe
                 let mut exp_errors = Vec::new();
                 let mut exp_warnings = Vec::new();
                 validate_single(&exp_cfg, &mut exp_errors, &mut exp_warnings);
+                if check_paths && exp_cfg.execution.host.is_none() {
+                    validate_paths(&exp_cfg, &mut exp_errors, &mut exp_warnings);
+                }
+                if let Err(err) = validate_shared_topology(cfg, &exp_cfg) {
+                    exp_errors.push(err.to_string());
+                }
                 for w in exp_warnings {
                     warnings.push(format!("experiment {:?}: {w}", exp.id));
                 }
@@ -293,6 +477,11 @@ pub(crate) fn validate_scheduler_fields(cfg: &ColmConfig, root: &str) -> Result<
     if !cfg.execution.target.is_scheduler() {
         return Ok(());
     }
+    if cfg.execution.engine == crate::EngineKind::Fortran
+        || cfg.execution.preprocessors == crate::EngineKind::Fortran
+    {
+        bail!("scheduler targets support only execution.engine: rust and execution.preprocessors: rust");
+    }
     if root.chars().any(char::is_control) {
         bail!("scheduler output path must not contain control characters");
     }
@@ -374,6 +563,12 @@ fn validate_single(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Ve
     }
     if let Err(err) = colm_case::validate_case_name(&cfg.name) {
         errors.push(format!("invalid case name {:?}: {err}", cfg.name));
+    }
+    if let Err(err) = effective_case_name(cfg) {
+        errors.push(format!("invalid DEF_CASE_NAME: {err}"));
+    }
+    if let Err(err) = crate::render::case_hybrid(cfg) {
+        errors.push(format!("modules.hybrid: {err:#}"));
     }
     if cfg.paths.root.trim().is_empty() {
         errors.push("paths.root must not be empty".to_owned());
@@ -751,6 +946,39 @@ fn validate_paths(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Vec
             errors.push(format!("{label} does not exist: {p}"));
         }
     };
+    let physics = &cfg.case.physics;
+    for (name, path) in [
+        ("case.physics.soil_init", physics.soil_init.as_deref()),
+        (
+            "case.physics.bgc.cn_init",
+            physics.bgc.as_ref().and_then(|bgc| bgc.cn_init.as_deref()),
+        ),
+        (
+            "case.physics.riverlake.file",
+            physics
+                .riverlake
+                .as_ref()
+                .and_then(|river| river.file.as_deref()),
+        ),
+    ] {
+        if let Some(path) = path {
+            check_file(name, path, errors);
+        }
+    }
+    if let Some(slots) = cfg
+        .modules
+        .hybrid
+        .as_ref()
+        .and_then(|h| h["slot"].as_array())
+    {
+        for slot in slots {
+            for field in ["model", "normalize"] {
+                if let Some(path) = slot[field].as_str() {
+                    check_file(&format!("modules.hybrid.slot.{field}"), path, errors);
+                }
+            }
+        }
+    }
     if let Some(raw) = &cfg.paths.rawdata {
         check_file("paths.rawdata", raw, errors);
     }
@@ -800,5 +1028,72 @@ fn validate_paths(cfg: &ColmConfig, errors: &mut Vec<String>, warnings: &mut Vec
         if !Path::new(&eval.obs).exists() {
             warnings.push(format!("evaluation.obs does not exist yet: {}", eval.obs));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{parse_config_str, validate_config};
+
+    const SHARED: &str = r#"
+api_version: colm/v1
+name: shared
+paths: {root: runs}
+case:
+  kind: unstructured
+  unstructured: {mesh_file: mesh.nc}
+forcing: {preset: CMFDv2, dir: met}
+time:
+  spinup: {mode: shared_prefix, start: 2014-01-01, end: 2014-12-31}
+  run: {start: 2015-01-01, end: 2016-12-31}
+"#;
+
+    #[test]
+    fn shared_prefix_checks_the_final_namelist_before_reusing_land_data() {
+        for change in [
+            "case.namelist_overrides.DEF_file_mesh: other.nc",
+            "case.namelist_overrides.def_use_crop: true",
+            "case.namelist_overrides.DEF_USE_CatchLateralFlow: true",
+            "modules.tuning.DEF_URBAN_RUN: true",
+            "modules.tuning.DEF_LC_YEAR: 2020",
+            "modules.tuning.DEF_USE_PC: true",
+            "modules.tuning.DEF_SUBGRID_SCHEME: PFT",
+            "modules.tuning.DEF_nx_blocks: 12",
+            "case.namelist_overrides.DEF_domain%edgen: 51",
+            "case.namelist_overrides.DEF_USE_USGS: true",
+        ] {
+            let yaml = format!("{SHARED}\nexperiments: [{{id: branch, overrides: {{{change}}}}}]");
+            let loaded = parse_config_str(&yaml).unwrap();
+            let report = validate_config(&loaded, false);
+            assert!(
+                report
+                    .errors
+                    .iter()
+                    .any(|e| e.contains("shared_prefix") && e.contains("branch")),
+                "{change}: {:?}",
+                report.errors
+            );
+        }
+    }
+
+    #[test]
+    fn shared_prefix_accepts_equivalent_overrides_and_independent_history_options() {
+        let loaded = parse_config_str(&format!(
+            "{SHARED}
+experiments:
+  - id: branch
+    overrides:
+      modules.tuning.DEF_FILE_MESH: other.nc
+      case.namelist_overrides.def_file_mesh: mesh.nc
+      modules.tuning.def_nx_blocks: 36
+      modules.tuning.DEF_LC_YEAR: 2005
+      modules.tuning.DEF_domain%edgee: 180.0
+      case.namelist_overrides.DEF_USE_CROP: false
+      case.namelist_overrides.DEF_HIST_lon_res: 1.0
+"
+        ))
+        .unwrap();
+        let report = validate_config(&loaded, false);
+        assert!(report.ok, "{:?}", report.errors);
     }
 }

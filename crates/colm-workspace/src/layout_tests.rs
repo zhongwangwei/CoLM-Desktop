@@ -580,3 +580,24 @@ fn selected_revision_and_dirty_source_keep_selected_link_traversal_directories()
         assert!(!ws.src().join("crates/missing").exists());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn relative_snapshot_preserves_internal_links() {
+    let root = temp("relative-snapshot");
+    let relative = PathBuf::from(format!(".snapshot-relative-{}", std::process::id()));
+    std::fs::create_dir(&relative).unwrap();
+    std::fs::create_dir(relative.join(".git")).unwrap();
+    std::fs::write(relative.join(".git/config"), "old").unwrap();
+    std::fs::write(relative.join("target"), "ok").unwrap();
+    std::os::unix::fs::symlink("target", relative.join("alias")).unwrap();
+    let result = copy_plain_tree(&relative, &root.join("copy"));
+    std::fs::remove_dir_all(&relative).unwrap();
+    result.unwrap();
+    assert!(!root.join("copy/.git").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("copy/alias")).unwrap(),
+        "ok"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

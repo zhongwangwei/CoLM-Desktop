@@ -1,12 +1,8 @@
 # AU-Preston second UrbanVegFlux call: 1993-01-01 00:00 -> 00:30.
-# Raw inputs/outputs from GNU Fortran15.2 Linux x86_64, original full cold case.
-# Job codex-5145dfcebdb545e6a18f72b70129a89e: unchanged full namelist/spinup,
-# solver-object SHA unchanged by caller probes; first/97-step Fortran140 and
-# Rust137 numeric instrumentation-invariance gates passed bitwise.
-# Independent public-call replay codex-d08d42dbf47640b2a269f131c64a9686
-# reproduced all51 actual exits for both baseline and minimal internal probes.
-# These are actual Fortran caller inputs (inactive WUE lambda remains raw0).
-# All51 expected fields are untouched Fortran exits, not candidate outputs.
+# Original full cold-run inputs from codex-5145dfcebdb545e6a18f72b70129a89e.
+# expected_* replayed with vendor UrbanVegFlux, GNU Fortran 15.2 Linux x86_64, non-FMA.
+# oracle/scripts/test_urban_vegetated_flux_reference.py --preston-output DIR
+# Cheng & Brutsaert (2005) replay job codex-e6531846d9b142e899874316739fbddc.
 key,bits
 thm,4072a4f3e1cac083
 th,40729c51cd0cfc77
@@ -168,53 +164,53 @@ wue_lambda_override,bff0000000000000
 ball_berry_slope_override,bff0000000000000
 ball_berry_intercept_override,bff0000000000000
 nurb,4008000000000000
-expected_taux,bfb74a1eff59f244
-expected_tauy,3fb0de6e408830b8
-expected_fsenroof,404f705be699f4d4
-expected_fsenwsun,c06398c03539d3bf
-expected_fsenwsha,c0668ee85dd17182
-expected_fsengimp,c0240363696a7488
-expected_fsengper,c04198b81d0e1790
+expected_taux,bfb7499768b3db52
+expected_tauy,3fb0de0c0b390116
+expected_fsenroof,404f7042401b2530
+expected_fsenwsun,c06398a090599031
+expected_fsenwsha,c0668ec724fcbf9f
+expected_fsengimp,c02402333dcb2edf
+expected_fsengper,c04197dd95187f4b
 expected_fevproof,0000000000000000
 expected_fevpgimp,0000000000000000
-expected_fevpgper,bee24d8c7c538305
-expected_croofs,40322d91ef0eefaf
-expected_cwsuns,402d420e4ab6664c
-expected_cwshas,402d336e4ec6fd80
-expected_cgrnds,400b1a9cb2357d19
+expected_fevpgper,bee24d15b55ade95
+expected_croofs,40322d7419898362
+expected_cwsuns,402d41fb0d9d0d97
+expected_cwshas,402d335ae6184cf7
+expected_cgrnds,400b196edf5d9c53
 expected_croofl,0000000000000000
 expected_cgimpl,0000000000000000
-expected_cgperl,3ec59bb85f9bebb3
-expected_croof,40322d91ef0eefaf
-expected_cgimp,400b1a9cb2357d19
-expected_cgper,4023b58809bed8dc
-expected_tref,40727dc1fcb36ad7
-expected_qref,3f8b206b3c50d9b9
+expected_cgperl,3ec59ac7436fe5ff
+expected_croof,40322d7419898362
+expected_cgimp,400b196edf5d9c53
+expected_cgper,4023b4ac45834b74
+expected_tref,40727dc1b021f216
+expected_qref,3f8b2075e79a67b6
 expected_z0m,3fb5ce4cf162a19d
-expected_zol,bfef93ac1f2ec263
-expected_rib,bfc5d875fd8dc490
-expected_ustar,3fd482d98ea312c7
-expected_qstar,bf22deec11119837
-expected_tstar,bfc927d119a490e0
-expected_fm,4013a02039e3ea97
-expected_fh,4010a75aa84147b2
-expected_fq,4010a75aa84147b2
-expected_tafu,4072c5ae8cd189e7
-expected_fsenl,4080a5d8b68f6325
-expected_fevpl,3f1e8bdd3a1745f6
-expected_etr,3f1e2ecea9048b05
-expected_rst,405b6696ce39a70d
-expected_assim,3ef90c7ce6425183
-expected_respc,3ec5b8c60279ddc3
-expected_lwsun,c007f8a4f5d4a450
-expected_lwsha,4027ed2541762806
-expected_lgimp,c05a9908c2ff2d41
-expected_lgper,c03f4a58b32f0371
-expected_lveg,c03dc8447a6a029c
-expected_lout,4079f331773cc0b3
-expected_etr_deficit,3e27d1f772608000
-expected_dheatl,bf5e015fa6f22caf
-expected_state_tl,4072f16cb84a7360
+expected_zol,bfef93764b69d0ec
+expected_rib,bfc5d834321860c6
+expected_ustar,3fd48296aefa1772
+expected_qstar,bf22df33b0838664
+expected_tstar,bfc926da479a3d9d
+expected_fm,4013a052805850de
+expected_fh,4010a7a2e8b8935f
+expected_fq,4010a7a2e8b8935f
+expected_tafu,4072c5add9a924ff
+expected_fsenl,4080a5cf0fc7f346
+expected_fevpl,3f1e8c289ca2d09f
+expected_etr,3f1e2f1a0b9015ae
+expected_rst,405b65af35dbf9cb
+expected_assim,3ef90cdeadc6fb6b
+expected_respc,3ec5b83bd8226e1a
+expected_lwsun,c007f9cf7ddc4d94
+expected_lwsha,4027ecda9f743b66
+expected_lgimp,c05a991fa581a888
+expected_lgper,c03f4ab43d38f00a
+expected_lveg,c03dc630f4944f44
+expected_lout,4079f32b4986a6f7
+expected_etr_deficit,3e27d16e17e68000
+expected_dheatl,bef91a05ba37e648
+expected_state_tl,4072f16aa1097f91
 expected_state_ldew,0000000000000000
 expected_state_ldew_rain,0000000000000000
 expected_state_ldew_snow,0000000000000000

@@ -244,6 +244,10 @@ pub fn directives(
     resources: &Resources,
 ) -> Result<Vec<String>> {
     resources.validate()?;
+    if scheduler != Scheduler::Bare {
+        word("job name", name)?;
+        word("scheduler log path", log)?;
+    }
     let nodes = resources.planned_nodes()?;
     let seconds = resources
         .walltime
@@ -365,11 +369,12 @@ macro_rules! slurm_submit {
       COLM_LINE=$(scontrol -o show partition "$COLM_PART" 2>/dev/null | head -n 1)
     else
       COLM_LINE=$(scontrol -o show partition 2>/dev/null | grep Default=YES | head -n 1)
+      COLM_PART=$(printf '%s\n' "$COLM_LINE" | tr ' ' '\n' | sed -n 's/^PartitionName=//p' | head -n 1)
     fi
     case "$COLM_LINE" in
     *OverSubscribe=EXCLUSIVE*|*Shared=EXCLUSIVE*) ;;
     *DefMemPerNode=UNLIMITED*)
-      COLM_MB=$(sinfo -h ${COLM_PART:+-p "$COLM_PART"} -o '%m %c' 2>/dev/null | tr -d '+' | awk '$2 > 0 { v = int($1 / $2); if (min == "" || v < min) min = v } END { if (min > 0) print min }')
+      COLM_MB=$(sinfo -h -p "$COLM_PART" -o '%m %c' 2>/dev/null | tr -d '+' | awk '$2 > 0 { v = int($1 / $2); if (min == "" || v < min) min = v } END { if (min > 0) print min }')
       [ -n "$COLM_MB" ] && COLM_MEM="--mem-per-cpu=${COLM_MB}M" ;;
     esac
   fi
@@ -416,7 +421,58 @@ const SLURM_LAUNCH: &str = concat!(
 pub fn launch(scheduler: Scheduler) -> &'static str {
     match scheduler {
         Scheduler::Bare => {
-            "setsid nohup ./script.sh > log 2>&1 < /dev/null &\necho $! > pid\ncat pid\n"
+            r#"if [ "$(uname -s)" = Darwin ]; then
+  # macOS has no /proc. Only the live parent may signal its own unreaped child group.
+  nohup python3 -I -c '
+import os, signal, subprocess, time
+from pathlib import Path
+os.setsid()
+supervisor = str(os.getpid())
+Path("supervisor").write_text(supervisor)
+job = subprocess.Popen(["./script.sh"], start_new_session=True)
+Path("pid.tmp").write_text(supervisor + "\n")
+Path("pid.tmp").replace("pid")
+def active():
+    rows = subprocess.check_output(["ps", "-axo", "pgid=,stat="]).splitlines()
+    return any(g == str(job.pid).encode() and not s.startswith(b"Z") for g, s in map(bytes.split, rows))
+while job.poll() is None:
+    if Path("stop-" + supervisor).is_dir():
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(job.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                # Darwin may report EPERM when the only member is a zombie.
+                if active():
+                    raise
+                break
+            if sig == signal.SIGTERM:
+                Path("cancel_requested").touch()
+                time.sleep(2)
+        job.wait()
+        # A signal request alone does not prove all descendants have stopped.
+        while active():
+            time.sleep(0.2)
+        if not Path("exit_code").is_file() or not Path("exit_code").stat().st_size:
+            Path("cancelled").touch()
+            Path(".exit_code.cancel").write_text("143\n")
+            Path(".exit_code.cancel").replace("exit_code")
+        break
+    time.sleep(0.2)
+' > log 2>&1 < /dev/null &
+  monitor=$!
+  while [ ! -s pid ]; do
+    kill -0 "$monitor" 2>/dev/null || { echo "macOS job supervisor failed (Python 3 required)" >&2; tail -5 log >&2; exit 1; }
+    sleep 0.1
+  done
+elif command -v setsid >/dev/null 2>&1; then
+  setsid nohup ./script.sh > log 2>&1 < /dev/null &
+  echo $! > pid
+else
+  nohup python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' ./script.sh > log 2>&1 < /dev/null &
+  echo $! > pid
+fi
+cat pid
+"#
         }
         Scheduler::Slurm => SLURM_LAUNCH,
         Scheduler::Pbs => {
@@ -496,7 +552,12 @@ bare)
   P=${ID:-$(cat pid 2>/dev/null)}
   case "$P" in
   ''|*[!0-9]*|0|1) echo "state=unknown" ;;
-  *) if kill -0 "$P" 2>/dev/null || kill -0 -- -"$P" 2>/dev/null; then echo "state=running"; else lost_confirmed "the job process group is gone"; fi ;;
+  *) if kill -0 "$P" 2>/dev/null || kill -0 -- -"$P" 2>/dev/null; then echo "state=running"
+     # The Darwin supervisor launches the job in a separate process group.
+     elif [ -f supervisor ]; then
+       echo "state=unknown"
+       echo "detail=作业监督进程已退出，仍需核实作业状态。 / Job supervisor is gone; the job may still be running."
+     else lost_confirmed "the job process group is gone"; fi ;;
   esac ;;
 slurm)
   # squeue 管“还在不在队列”，sacct 管“怎么结束的”。两条都正常回答才算查无记录；需要的那条命令
@@ -530,7 +591,9 @@ slurm)
       query_failed "squeue: ${SQERR:-no answer}; sacct: $HERR"
     elif [ -n "$H" ]; then
       H=$(printf '%s\n' "$H" | head -n 1)
-      case "$H" in
+      case "${H%%|*}" in
+      PENDING|CONFIGURING|REQUEUED|REQUEUE_HOLD|RESV_DEL_HOLD|SPECIAL_EXIT) echo "state=queued"; echo "detail=$H" ;;
+      RUNNING|COMPLETING|SUSPENDED|STOPPED|RESIZING|SIGNALING|STAGE_OUT) echo "state=running"; echo "detail=$H" ;;
       *CANCELLED*|*FAILED*|*COMPLETED*|*TIMEOUT*|*OUT_OF_MEMORY*|*NODE_FAIL*|*PREEMPTED*|*BOOT_FAIL*|*DEADLINE*) lost_confirmed "$H" ;;
       *) lost_unconfirmed "$H" ;;
       esac
@@ -575,6 +638,8 @@ pbs)
       fi
     elif [ -n "$HSTATE" ]; then
       case "$HSTATE" in
+      Q|H|W|T|S) echo "state=queued"; echo "detail=$HSTATE" ;;
+      R|E|B) echo "state=running"; echo "detail=$HSTATE" ;;
       C|F|X)
         case "$HEXIT" in
         "") if [ -f cancel_requested ]; then lost_confirmed "CANCELLED by request (PBS $HSTATE)"; else lost_confirmed "$HSTATE"; fi ;;
@@ -636,7 +701,7 @@ lsf)
         [ "$(cat "$c/sched_id" 2>/dev/null)" = "$C" ] || continue
         MATCH="$c"; MATCHES=$((MATCHES + 1))
       done
-      if [ "$MATCHES" -eq 1 ]; then
+      if [ "$MATCHES" -eq 1 ] && [ ! -e "$MATCH/term/$J" ]; then
         CODE=$(cat "$MATCH/done/$J" 2>/dev/null)
         case "$CODE" in
         ''|*[!0-9]*) ;;
@@ -686,7 +751,7 @@ colm_query "$S" "$ID"
 /// 只有后面的状态查询看到调度器确认 CANCELLED/FAILED/COMPLETED 或退出码，才算作业结束。没有调度
 /// 系统时 `bare` 是亲手确认进程组不在了才写 `exit_code`+`cancelled`，那是确认过的终态。
 pub const CANCEL: &str = r#"S=$(cat scheduler 2>/dev/null || echo bare)
-[ -f exit_code ] && { echo finished; exit 0; }
+[ -s exit_code ] && { echo finished; exit 0; }
 ID=$(cat sched_id 2>/dev/null || true)
 case "$S" in
 slurm) scancel "$ID" || exit $?; : > cancel_requested ;;
@@ -703,6 +768,17 @@ lsf) bkill "$ID" || exit $?; : > cancel_requested ;;
 bare)
   P=$(cat pid) || exit 1
   case "$P" in ''|*[!0-9]*|0|1) echo "invalid job pid" >&2; exit 1;; esac
+  if [ -f supervisor ]; then
+    [ "$(cat supervisor)" = "$P" ] && kill -0 "$P" 2>/dev/null || { echo "job supervisor changed or exited" >&2; exit 1; }
+    mkdir "stop-$P" 2>/dev/null || [ -d "stop-$P" ] || exit 1
+    for i in {1..50}; do
+      [ ! -s exit_code ] || { echo finished; exit 0; }
+      [ ! -f cancel_requested ] || { echo cancellation_requested; exit 0; }
+      sleep 0.1
+    done
+    echo "job supervisor did not acknowledge cancellation" >&2
+    exit 1
+  fi
   START=$(sed 's/.*) //' "/proc/$P/stat" | awk '{print $20}')
   [ -n "$START" ] || { echo "job process start identity missing" >&2; exit 1; }
   [ "$(ps -o uid= -p "$P" | tr -d ' ')" = "$(id -u)" ] || { echo "job process owner changed" >&2; exit 1; }
@@ -734,7 +810,7 @@ bare)
     if [ -n "$REMAINING" ]; then echo "job group still exists" >&2; exit 1; fi
   fi
   # 是我们停下的：退出码 143 之外再记一笔，状态说"已停止"而不是"失败"。
-  [ -f exit_code ] || { echo 143 > exit_code; : > cancelled; } ;;
+  [ -s exit_code ] || { echo 143 > .exit_code.cancel && : > cancelled && mv -f .exit_code.cancel exit_code || exit 1; } ;;
 *) echo "unknown scheduler: $S" >&2; exit 1 ;;
 
 esac

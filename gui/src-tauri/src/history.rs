@@ -1066,6 +1066,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
+    fn remote_kernel_build_is_recorded_as_a_remote_action() {
+        let event = command_event(
+            &["remote-kernel".into(), "--host".into(), "server".into()],
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(event.detail["action"], "remote-kernel");
+        assert_eq!(event.host.as_deref(), Some("server"));
+        assert_eq!(event.location.as_deref(), Some("remote"));
+    }
+
+    #[test]
     fn command_run_identity_survives_started_and_terminal_records() {
         for (action, status) in [("run", "cancelled"), ("remote-run", "succeeded")] {
             let args = vec![action.to_string(), "/case/station".to_string()];
@@ -1503,7 +1516,7 @@ fn command_event(args: &[String], run_id: Option<&str>) -> Result<Option<Event>,
             | "remote-study-status"
             | "remote-study-cancel"
             | "remote-study-fetch"
-            | "remote-build-kernel"
+            | "remote-kernel"
     ) || args.iter().any(|a| a == "--dry-run")
     {
         return Ok(None);

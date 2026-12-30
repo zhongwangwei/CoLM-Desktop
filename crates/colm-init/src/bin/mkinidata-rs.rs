@@ -611,6 +611,8 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
     );
     if catch_lateral {
         run.use_soil_texture = true;
+        run.variably_saturated_flow = true;
+        run.dynamic_lake = true;
     }
     // 块清单与分片只算一次：三种 subgrid 都按同一套“连续块区间”分工，保证 1 vs N
     // rank 写出的块文件逐字节相同（块内内容与谁写无关）。
@@ -674,7 +676,7 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
                 }
             }
             SpatialSubgrid::Pft | SpatialSubgrid::Pc => {
-                for block in &blocks {
+                for (index, block) in blocks.iter().enumerate() {
                     write_spatial_pft_namelist_block(
                         namelist,
                         target_run,
@@ -682,6 +684,7 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
                         high_resolution,
                         data_assimilation_ensembles,
                         crop,
+                        is_root && index == 0,
                     )?;
                 }
             }
@@ -700,7 +703,11 @@ fn run_spatial_namelist(invocation: SpatialNamelistInvocation<'_>) -> Result<()>
                 }
             }
         }
-        if is_root {
+        // PFT/PC writes both common and BGC shared constants on the first root block.
+        if is_root
+            && (blocks.is_empty()
+                || !matches!(target_run.subgrid, SpatialSubgrid::Pft | SpatialSubgrid::Pc))
+        {
             let path = colm_init::write_shared_constant_restart(
                 &target_run.restart,
                 &target_run.case_name,
@@ -1089,6 +1096,7 @@ fn write_spatial_pft_namelist_block(
     high_resolution: &HighResolutionOptions,
     data_assimilation_ensembles: Option<usize>,
     crop: bool,
+    write_shared_constants: bool,
 ) -> Result<()> {
     let mut static_config = SpatialPftStaticConfig::new(
         namelist,
@@ -1098,7 +1106,7 @@ fn write_spatial_pft_namelist_block(
         run.land_cover_year,
         block,
     );
-    static_config.write_shared_constants = false;
+    static_config.write_shared_constants = write_shared_constants;
     static_config.crop = crop;
     static_config.subgrid_fallback = Some(match run.subgrid {
         SpatialSubgrid::Pft => SpatialPftSubgrid::Pft,
@@ -1134,12 +1142,17 @@ fn write_spatial_pft_namelist_block(
             write_data_assimilation_restart(&time.common.block, members, run.compression_level)
         })
         .transpose()?;
+    if write_shared_constants {
+        wrote(&files.common.constants);
+    }
     wrote(&files.common.block);
     if let Some(path) = files.pft {
         wrote(&path);
     }
     if let Some(files) = files.bgc {
-        wrote(&files.constants);
+        if write_shared_constants {
+            wrote(&files.constants);
+        }
         wrote(&files.block);
     }
     if let Some(mixing) = run.material_mixing_water_mm {
@@ -1269,9 +1282,11 @@ fn spatial_namelist_run_with_subgrid(
         HydraulicModel::VanGenuchten
     };
     let requested_dynamic_lake = namelist_bool(&document, "DEF_USE_Dynamic_Lake", false)?;
-    let variably_saturated_flow = namelist_bool(&document, "DEF_USE_VariablySaturatedFlow", true)?;
     let runoff_scheme = namelist_i32(&document, "DEF_Runoff_SCHEME", 3)?;
     let configured_catch_lateral = namelist_path_is_set(&document, "DEF_CatchmentMesh_data")?;
+    let variably_saturated_flow = namelist_bool(&document, "DEF_USE_VariablySaturatedFlow", true)?
+        || hydraulic_model == HydraulicModel::VanGenuchten
+        || configured_catch_lateral;
     let dynamic_lake = if configured_catch_lateral {
         true
     } else {
@@ -2428,7 +2443,7 @@ mod tests {
         std::fs::write(
             &namelist,
             format!(
-                "&nl_colm\n DEF_CASE_NAME='catch'\n DEF_dir_output='{}'\n DEF_CatchmentMesh_data='catchment.nc'\n DEF_USE_LCT=.true.\n DEF_USE_PFT=.false.\n DEF_USE_PC=.false.\n DEF_USE_Dynamic_Lake=.false.\n DEF_USE_VariablySaturatedFlow=.false.\n/\n",
+                "&nl_colm\n DEF_CASE_NAME='catch'\n DEF_dir_output='{}'\n DEF_CatchmentMesh_data='catchment.nc'\n DEF_USE_LCT=.true.\n DEF_USE_PFT=.false.\n DEF_USE_PC=.false.\n DEF_USE_Dynamic_Lake=.false.\n DEF_USE_Campbell_SOIL_MODEL=.true.\n DEF_USE_VariablySaturatedFlow=.false.\n/\n",
                 root.display()
             ),
         )
@@ -2437,7 +2452,7 @@ mod tests {
         let run = spatial_namelist_run(&namelist).unwrap();
 
         assert!(run.dynamic_lake);
-        assert!(!run.variably_saturated_flow);
+        assert!(run.variably_saturated_flow);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2484,7 +2499,7 @@ mod tests {
         std::fs::write(
             &namelist,
             format!(
-                "&nl_colm\n DEF_CASE_NAME='mesh'\n DEF_dir_output='{}'\n DEF_file_mesh='mesh.nc'\n DEF_USE_LCT=.true.\n DEF_USE_PFT=.false.\n DEF_USE_PC=.false.\n DEF_USE_Dynamic_Lake=.true.\n DEF_USE_VariablySaturatedFlow=.false.\n/\n",
+                "&nl_colm\n DEF_CASE_NAME='mesh'\n DEF_dir_output='{}'\n DEF_file_mesh='mesh.nc'\n DEF_USE_LCT=.true.\n DEF_USE_PFT=.false.\n DEF_USE_PC=.false.\n DEF_USE_Dynamic_Lake=.true.\n DEF_USE_Campbell_SOIL_MODEL=.true.\n DEF_USE_VariablySaturatedFlow=.false.\n/\n",
                 root.display()
             ),
         )
@@ -2494,6 +2509,13 @@ mod tests {
 
         assert!(!run.dynamic_lake);
         assert!(!run.variably_saturated_flow);
+        let vg = std::fs::read_to_string(&namelist).unwrap().replace(
+            "DEF_USE_Campbell_SOIL_MODEL=.true.",
+            "DEF_USE_Campbell_SOIL_MODEL=.false.",
+        );
+        std::fs::write(&namelist, vg).unwrap();
+        let run = spatial_namelist_run(&namelist).unwrap();
+        assert!(run.variably_saturated_flow && run.dynamic_lake);
         std::fs::remove_dir_all(root).unwrap();
     }
 

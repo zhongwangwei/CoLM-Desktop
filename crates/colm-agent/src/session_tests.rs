@@ -330,8 +330,18 @@ fn torn_journal_tails_do_not_swallow_the_next_message_or_checkpoint() {
             .append(true)
             .open(dir.join(file))
             .unwrap();
-        handle.write_all(b"{partial").unwrap();
+        handle.write_all(b"{\"partial\":\"\xe7\x94").unwrap();
     }
+    assert_eq!(list(&root).unwrap()[0].title, "first");
+    let recovered = Session::open(&root, &session.id, "rules").unwrap();
+    assert_eq!(recovered.history[1..], session.history[1..]);
+    assert_eq!(
+        recovered.task_snapshot(true).unwrap().unwrap().goal,
+        "first"
+    );
+    assert!(
+        matches!(&transcript(&root, &session.id).unwrap()[0], TranscriptItem::User { text } if text == "first")
+    );
     session
         .push(Message::User {
             content: "second".into(),
@@ -345,6 +355,59 @@ fn torn_journal_tails_do_not_swallow_the_next_message_or_checkpoint() {
         reopened.task_snapshot(true).unwrap().unwrap().goal,
         "second"
     );
+    let audit = dir.join("audit.jsonl");
+    std::fs::write(&audit, b"{\"event\":\"\xff\"}\n").unwrap();
+    assert!(Session::open(&root, &session.id, "rules").is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn attachment_text_is_only_kept_in_model_history() {
+    let root = temp_dir("session-attachments");
+    let mut session = Session::new(Some(&root), "rules").unwrap();
+    let content = format!(
+        "<document name=\"one\" pages=\"2\" truncated=\"true\">\nprivate{VIEW_MARKER}\n</document>\n\n<document name=\"two\">\n{}\n</document>\n\n只保留问题{VIEW_MARKER}\ncontext",
+        "x".repeat(33_000)
+    );
+    session
+        .push(Message::User {
+            content: content.clone(),
+        })
+        .unwrap();
+    assert_eq!(list(&root).unwrap()[0].title, "只保留问题");
+    assert_eq!(input_history(&root).unwrap(), ["只保留问题"]);
+    let opened = Session::open(&root, &session.id, "rules").unwrap();
+    assert_eq!(opened.history[1], Message::User { content });
+    assert_eq!(
+        opened.task_snapshot(true).unwrap().unwrap().goal,
+        "只保留问题"
+    );
+    let audit = root.join("sessions").join(&session.id).join("audit.jsonl");
+    for (goal, expected) in [
+        (
+            "<document name=\"short\">\nprivate\n</document>\n\nask".to_owned(),
+            "ask",
+        ),
+        (
+            format!("<document name=\"long\">\n{}", "x".repeat(2000))
+                .chars()
+                .take(2000)
+                .collect(),
+            "",
+        ),
+    ] {
+        std::fs::write(&audit, json!({"task_start": {"goal": goal}}).to_string()).unwrap();
+        assert_eq!(opened.task_snapshot(true).unwrap().unwrap().goal, expected);
+    }
+    assert!(
+        matches!(&transcript(&root, &session.id).unwrap()[0], TranscriptItem::User { text } if text == "只保留问题")
+    );
+    for prompt in [
+        "<document name=\"literal\">inline</document>\n\nquestion",
+        "描述 <document name=\"a\">\ntext\n</document>\n\n问题",
+    ] {
+        assert_eq!(user_text(prompt), prompt);
+    }
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -513,4 +576,46 @@ fn a_resumed_session_keeps_counting_from_its_earlier_usage() {
         }
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn interrupted_tool_groups_are_repaired_only_for_replay() {
+    let root = temp_dir("interrupted-replay");
+    let mut session = Session::new(Some(&root), "system").unwrap();
+    session
+        .push(assistant("", &[("a", "one"), ("b", "two")]))
+        .unwrap();
+    for id in ["b", "b", "orphan"] {
+        session
+            .push(Message::Tool {
+                tool_call_id: id.into(),
+                content: "recorded".into(),
+            })
+            .unwrap();
+    }
+    session
+        .push(Message::User {
+            content: "next".into(),
+        })
+        .unwrap();
+    session.push(assistant("", &[("c", "three")])).unwrap();
+    let original = std::fs::read(session.dir.as_ref().unwrap().join("messages.jsonl")).unwrap();
+    let resumed = Session::open(&root, &session.id, "system").unwrap();
+    let results: Vec<_> = resumed
+        .history
+        .iter()
+        .filter_map(|m| match m {
+            Message::Tool {
+                tool_call_id,
+                content,
+            } => Some((tool_call_id.as_str(), content.contains("unknown"))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, [("b", false), ("a", true), ("c", true)]);
+    assert_eq!(
+        original,
+        std::fs::read(session.dir.as_ref().unwrap().join("messages.jsonl")).unwrap()
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -524,3 +524,32 @@ fn encode_decode_roundtrip_clean_and_populated() {
     let decoded = BalanceTracker::decode(&bytes).unwrap();
     assert_eq!(decoded, dirty);
 }
+
+#[test]
+fn mixed_phase_release_uses_the_entire_old_canopy_without_vegetation_snow() {
+    let set = set_of(vec![descriptor(MaterialFamily::Solute, 1.0, 0.5)]);
+    let mut state = PatchMaterialState::allocated(&set);
+    state.pools[0].ldew_rain = 1.0;
+    state.pools[0].canopy_solid = 1.0;
+    crate::material::material_precip(
+        &set,
+        &mut state,
+        &[0.0],
+        &[0.0],
+        &crate::material::PrecipInput {
+            deltim: 1.0,
+            ldew_rain_old: 2.0,
+            xsc_rain: 0.5,
+            xsc_snow: 1.5,
+            pg_rain: 0.5,
+            pg_snow: 1.5,
+            ..Default::default()
+        },
+    );
+    assert_eq!(state.step[0].pg_rain_ground, 0.5);
+    assert_eq!(state.step[0].pg_snow_ground, 1.5);
+    assert_eq!(
+        state.pools[0].ldew_rain + state.pools[0].ldew_snow + state.pools[0].canopy_solid,
+        0.0
+    );
+}

@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 
@@ -190,7 +191,8 @@ end program
 '''
     fc = shlex.split(os.environ.get('FC', 'gfortran'))
     nf = os.environ.get('NF_CONFIG', 'nf-config')
-    nc = os.environ.get('NC_CONFIG', 'nc-config')
+    bindir = Path(shutil.which(nf) or nf).parent
+    nc = os.environ.get('NC_CONFIG') or shutil.which('nc-config', path=str(bindir)) or 'nc-config'
     flags = shlex.split(subprocess.check_output([nf, '--fflags'], text=True))
     libs = shlex.split(subprocess.check_output([nf, '--flibs'], text=True))
     libs += shlex.split(subprocess.check_output([nc, '--libs'], text=True))

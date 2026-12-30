@@ -86,11 +86,15 @@ pub fn urban_ground_flux(input: UrbanGroundFluxInput) -> Result<UrbanGroundFluxS
     }
     let wet_fraction = pervious_fraction + impervious_wet_fraction * impervious_fraction;
     // `:160` `.FMA (qgimp*fgimp, fwet, qgper*fgper) / fwetfac`
-    let ground_specific_humidity =
+    let ground_specific_humidity = if wet_fraction == 0.0 {
+        // A dry sealed road has no surface moisture exchange.
+        input.reference_specific_humidity
+    } else {
         (input.impervious_specific_humidity * impervious_fraction).contract(
             impervious_wet_fraction,
             input.pervious_specific_humidity * pervious_fraction,
-        ) / wet_fraction;
+        ) / wet_fraction
+    };
     let temperature_difference_k = input.reference_temperature_k - ground_temperature_k;
     let humidity_difference_kg_kg = input.reference_specific_humidity - ground_specific_humidity;
     // `:172` `.FMA (dth, .FMA (qm, 0.61, 1), dqh*(th*0.61))`

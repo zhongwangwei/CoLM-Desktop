@@ -373,3 +373,23 @@ fn tiers_require_matching_attributes_except_create_time() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_fixed_time_axis_cannot_replace_an_extendible_one() {
+    let dir = workdir("unlimited");
+    let golden = dir.join("golden.nc");
+    let produced = dir.join("produced.nc");
+    for (path, len) in [(&golden, 0), (&produced, 3)] {
+        let mut file = netcdf::create(path).unwrap();
+        file.add_dimension("time", len).unwrap();
+        file.add_variable::<i32>("sample", &["time"])
+            .unwrap()
+            .put_values(&[1, 2, 3], 0..3)
+            .unwrap();
+    }
+    let exact = oracle::judge::compare(&golden, &produced).unwrap();
+    let tiered = compare_within(&golden, &produced, &Tolerances::parse(TABLE).unwrap()).unwrap();
+    assert!(!exact.is_identical());
+    assert!(!tiered.passed());
+    let _ = std::fs::remove_dir_all(dir);
+}

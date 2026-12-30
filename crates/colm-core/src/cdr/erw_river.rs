@@ -435,7 +435,22 @@ pub fn river_cell_step(
         let vol_l = vol_m3 * LITERS_PER_M3;
         let area_surf = forcing.surface_area_m2.max(1.0);
         let atm_pco2 = forcing.atm_pco2_atm.max(1.0e-6);
-        let co2_eq = thermo.kh * atm_pco2;
+        // The transported inventory in perturbation mode excludes natural background flux.
+        let co2_eq = match config.background_mode {
+            RiverBackgroundMode::FullSolute => thermo.kh * atm_pco2,
+            RiverBackgroundMode::PerturbationPlusBackground => {
+                evaluate_river_carbonate_fast(
+                    config,
+                    forcing,
+                    &thermo,
+                    vol_m3,
+                    &RiverAqueousPools::default(),
+                    7.0,
+                )
+                .0
+                .co2_aq_mol_l
+            }
+        };
         let k_co2 = gas_transfer_velocity_co2_m_s(forcing.velocity_m_s, forcing.slope, tk);
 
         let (carb0, ta0, ca0) =
@@ -878,6 +893,16 @@ mod tests {
         assert_eq!(ctrl_res.degas_mol_c, 0.0);
         assert_eq!(ctrl_res.precip_mol_c, 0.0);
         assert_eq!(ctrl, RiverAqueousPools::default());
+
+        let mut natural = forcing;
+        natural.bg_dic_mol_l = 0.005;
+        let mut excess = RiverAqueousPools {
+            dic_mol: 1.,
+            ..Default::default()
+        };
+        let flux = river_cell_step(&cfg, &natural, 3600., &mut excess, None);
+        assert!(flux.degas_mol_c > 0.0 && flux.degas_mol_c < 1.0, "{flux:?}");
+        assert!((excess.dic_mol + flux.degas_mol_c - 1.0).abs() < 1e-10);
 
         // 2. EW_into_river.R mixing check: add +0.5, +1.0, +2.0 mmol/L Ca2+ & 2*HCO3- (TA = DIC = 2*Ca_add)
         let vol_l = forcing.visible_vol_m3 * 1000.0;

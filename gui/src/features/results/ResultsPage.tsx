@@ -6,6 +6,8 @@ import { modelClockIso, timeTicks } from './time-ticks';
 import { utcSeconds } from '../../lib/dates';
 import 'uplot/dist/uPlot.min.css';
 import { invoke, invokeJson } from '../../lib/ipc';
+import ResultFetchNotice, { chooseResultDestination, fetchSummary } from './ResultFetchNotice';
+import type { ResultFetch } from '../../lib/types';
 import { useApp } from '../../lib/app-state';
 import { usePageContract, type UiField } from '../../lib/guide';
 import { Card, Field, Input, Select, Notice, Advanced, Dialog } from '../../components/ui';
@@ -565,7 +567,7 @@ export default function ResultsPage({
   casePath?: string;
   onBack?: () => void;
 }) {
-  const { state, navigate, openCase, update } = useApp();
+  const { state, navigate, openCase, update, notify } = useApp();
   // "模型改进"进"新建修改版"的 6 种方式（研究不再单独占侧栏一项）。
   const improveModel = () => {
     update({ versionsView: 'create' });
@@ -626,7 +628,7 @@ export default function ResultsPage({
   // 服务器项目的观测在服务器上，评估也在那里算：选文件要浏览服务器的目录，不是本机文件框。
   const [observationBrowser, setObservationBrowser] = useState(false);
   // 只有真在取回时按钮才写"正在取回…"：原来看的是整页 busy，服务器上算评估时也显示成正在取回 0.5 GB。
-  const [fetching, setFetching] = useState(false);
+  const [fetching, setFetching] = useState<false | 'selected' | 'all'>(false);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [spinup, setSpinup] = useState('0');
@@ -978,9 +980,14 @@ export default function ResultsPage({
     void fn().catch(() => {});
   };
   // 结果还在服务器上的运行，变量表和曲线由后端改在服务器上读（`remote-read`），只传回算好的数据；
-  // 要 NetCDF 文件或评估指标时才按需取回这一个站点、这一次运行（一个站点约 0.5 GB）。
+  // 只有需要本机文件时才取回本站这一次运行。
   // 部分取回（local_results.status=partial）也走这里：本机那部分不能当完整结果用。
   const selectedStatus = statusOf(selectedRun);
+  const receipt =
+    state.lastResultFetch?.run_case === source &&
+    (!state.lastResultFetch.server || state.lastResultFetch.server === selectedRun?.server)
+      ? state.lastResultFetch
+      : undefined;
   const awaitingFetch = !!selectedRun?.server && selectedStatus !== 'complete';
   /**
    * 取回本机结果。`all=false` 只取这一次运行、按服务器设置里的变量/月份（默认行为）；
@@ -990,34 +997,41 @@ export default function ResultsPage({
   async function fetchRemoteResults(all: boolean) {
     const target = source,
       dir = caseDir;
-    setFetching(true);
-    try {
-      await task(async (current) => {
-        await invokeJson('remote_fetch', {
-          case: target,
-          host: null,
-          all,
-          overwriteNewer: all,
-        });
-        if (!current() || stationTarget.current !== dir) return;
-        const generation = ++runsGeneration.current;
-        setRunsLoading(true);
-        setRunsError('');
-        try {
-          const data = await invokeJson<Run[]>('model_case_runs', { dir });
-          if (current() && stationTarget.current === dir && generation === runsGeneration.current)
-            setRuns(data);
-        } catch (failure) {
-          if (current() && stationTarget.current === dir && generation === runsGeneration.current)
-            throw failure;
-        } finally {
-          if (current() && stationTarget.current === dir && generation === runsGeneration.current)
-            setRunsLoading(false);
-        }
-      });
-    } finally {
-      setFetching(false);
-    }
+    await task(async (current) => {
+      const saveCopy = await chooseResultDestination(en, all);
+      if (saveCopy === null || !current() || stationTarget.current !== dir) return;
+      setFetching(all ? 'all' : 'selected');
+      const result = await invokeJson<ResultFetch | null>('remote_fetch', {
+        case: target,
+        host: null,
+        all,
+        overwriteNewer: all,
+        saveCopy,
+      }).finally(() => setFetching(false));
+      if (!result) return;
+      update({ lastResultFetch: result });
+      notify(fetchSummary(result, en), !!result.save_error);
+      if (!current() || stationTarget.current !== dir) return;
+      const generation = ++runsGeneration.current;
+      setRunsLoading(true);
+      setRunsError('');
+      try {
+        const data = await invokeJson<Run[]>('model_case_runs', { dir });
+        if (current() && stationTarget.current === dir && generation === runsGeneration.current)
+          setRuns(data);
+      } catch (failure) {
+        if (current() && stationTarget.current === dir && generation === runsGeneration.current)
+          setRunsError(
+            tr(
+              '文件已取回，但刷新运行记录失败。',
+              'Files saved, but refreshing the run list failed. ',
+            ) + String(failure),
+          );
+      } finally {
+        if (current() && stationTarget.current === dir && generation === runsGeneration.current)
+          setRunsLoading(false);
+      }
+    });
   }
   const windowArgs = useCallback(
     (fromValue: string = from, toValue: string = to) => {
@@ -2104,6 +2118,16 @@ export default function ResultsPage({
           )}
         </div>
       </div>
+      {selectedRun?.server &&
+        !fetching &&
+        (receipt || selectedStatus === 'partial' || selectedStatus === 'complete') && (
+          <ResultFetchNotice
+            key={source}
+            en={en}
+            receipt={receipt}
+            localRun={{ path: source, files: localResults?.files }}
+          />
+        )}
       {awaitingFetch && (
         <Notice>
           {selectedStatus === 'partial'
@@ -2117,29 +2141,54 @@ export default function ResultsPage({
                   'The local result folder is invalid: no readable history files. Fetch the results again, or check that out/ under the run folder was not deleted.',
                 )
               : tr(
-                  `数据在服务器 ${selectedRun?.server ?? ''} 上：变量、曲线和评估指标都在服务器上计算，只传回要显示的数据，每次几秒。要 NetCDF 文件时，再取回这一个站点、这一次运行的结果（约 0.5 GB）。`,
-                  `Data stays on ${selectedRun?.server ?? ''}: variables, curves and evaluation metrics are computed there and only the displayed values come back, a few seconds each. Fetch this station's run (about 0.5 GB) when you need the NetCDF files.`,
+                  `查看图表时只读取服务器 ${selectedRun?.server ?? ''} 上需要显示的数据。`,
+                  `Charts read only the data needed for display from ${selectedRun?.server ?? ''}.`,
                 )}
-          <ActionButton
-            action="result-fetch"
-            label={tr('取回结果', 'Fetch results')}
-            kind="commit"
-            disabled={busy}
-            run={() => fetchRemoteResults(false)}
-          >
-            {fetching ? tr('正在取回…', 'Fetching…') : tr('取回结果', 'Fetch results')}
-          </ActionButton>
-          {(selectedStatus === 'partial' || selectedStatus === 'missing') && (
+          <p>
+            {fetching
+              ? tr(
+                  `正在从 ${selectedRun?.server} 取回${fetching === 'all' ? '完整历史' : '历史文件'}和日志，保存后会显示本机路径。`,
+                  `Fetching ${fetching === 'all' ? 'full history' : 'history files'} and logs from ${selectedRun?.server}. The local path will appear here.`,
+                )
+              : tr(
+                  '“取回结果”按服务器的变量设置下载本站本次运行的 NetCDF 历史文件和已有日志。未指定变量时下载完整历史。',
+                  'Fetch results downloads this run’s NetCDF history and available logs for this station. Server variable settings apply. An empty selection means full history.',
+                )}
+          </p>
+          {(selectedStatus === 'partial' || selectedStatus === 'missing') && !fetching && (
+            <p>
+              {tr(
+                '“取回全部历史”忽略变量筛选，会替换本机这次运行的历史目录。',
+                'Fetch full history ignores variable filters and replaces the local history folder for this run.',
+              )}
+            </p>
+          )}
+          <div className="actions">
             <ActionButton
-              action="result-fetch-all"
-              label={tr('取回全部历史', 'Fetch full history')}
+              action="result-fetch"
+              label={tr('取回结果', 'Fetch results')}
               kind="commit"
               disabled={busy}
-              run={() => fetchRemoteResults(true)}
+              run={() => fetchRemoteResults(false)}
             >
-              {fetching ? tr('正在取回…', 'Fetching…') : tr('取回全部历史', 'Fetch full history')}
+              {fetching === 'selected'
+                ? tr('正在取回…', 'Fetching…')
+                : tr('取回结果', 'Fetch results')}
             </ActionButton>
-          )}
+            {(selectedStatus === 'partial' || selectedStatus === 'missing') && (
+              <ActionButton
+                action="result-fetch-all"
+                label={tr('取回全部历史', 'Fetch full history')}
+                kind="commit"
+                disabled={busy}
+                run={() => fetchRemoteResults(true)}
+              >
+                {fetching === 'all'
+                  ? tr('正在取回…', 'Fetching…')
+                  : tr('取回全部历史', 'Fetch full history')}
+              </ActionButton>
+            )}
+          </div>
         </Notice>
       )}
       {source && !selectedRun?.version && (

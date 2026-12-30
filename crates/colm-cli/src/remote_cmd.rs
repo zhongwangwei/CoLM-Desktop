@@ -84,8 +84,10 @@ pub(crate) fn parse_mapping(text: &str) -> Result<Mapping> {
     );
     // 内部统一成 POSIX 分隔符：Windows 上 `--map C:\data=...` 与设定里的路径比较时
     // 反斜杠会让「按路径分量比前缀」永远不命中（CI windows 实测）。
+    let local = local.replace('\\', "/");
+    let local = local.trim_end_matches('/');
     Ok(Mapping {
-        local: trim_slash(&local.replace('\\', "/")).to_owned(),
+        local: if local.is_empty() { "/" } else { local }.to_owned(),
         remote: trim_slash(&remote.replace('\\', "/")).to_owned(),
     })
 }
@@ -104,6 +106,10 @@ pub(crate) enum Placed {
 /// `path` 在 `prefix` 之下时返回剩下的部分（按路径分量比，`/a/bc` 不算在 `/a/b` 之下）。
 fn under<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     let rest = path.strip_prefix(prefix)?;
+    // The root separator also separates the destination from the first child.
+    if prefix == "/" && !rest.is_empty() {
+        return Some(path);
+    }
     (rest.is_empty() || rest.starts_with(['/', '\\'])).then_some(rest)
 }
 
@@ -134,7 +140,12 @@ pub(crate) fn place(raw: &str, case: &Path, remote_case: &str, maps: &[Mapping])
     maps.sort_by_key(|m| std::cmp::Reverse(m.local.len()));
     for map in maps {
         if let Some(rest) = under(&local, &map.local) {
-            return finish(format!("{}{rest}", map.remote));
+            let destination = if rest.is_empty() {
+                map.remote.as_str()
+            } else {
+                map.remote.trim_end_matches('/')
+            };
+            return finish(format!("{destination}{rest}"));
         }
     }
     if absolute.exists() {
@@ -1079,11 +1090,13 @@ fn choose_engine(
         "--engine-mode must be auto, source or prebuilt"
     );
     let source = source_for(version).and_then(|s| engine::snapshot(&s));
-    if mode == "source" {
+    if mode == "source" && opts.get("--dry-run").as_deref() == Some("1") {
         return Ok(Engine::Source(source?));
     }
     let probe = colm_remote::probe::probe(ssh, root)?;
-    engine_for_probe(opts, &mode, &ssh.host, &probe, version, source)
+    engine_for_probe(opts, &mode, &ssh.host, &probe, version, source, |id| {
+        colm_remote::probe::engine_installed(ssh, root, id)
+    })
 }
 
 fn engine_for_probe(
@@ -1093,8 +1106,32 @@ fn engine_for_probe(
     probe: &colm_remote::probe::Probe,
     version: Option<&RemoteVersion>,
     source: Result<engine::Snapshot>,
+    installed: impl Fn(&str) -> Result<bool>,
 ) -> Result<Engine> {
-    let can_build = probe.cargo.is_some() && probe.cmake && probe.cc;
+    let snapshot = source?;
+    let needs_flock = format!("flock is required to publish or build a new engine on {host}");
+    if probe.missing_flock && mode != "prebuilt" {
+        if installed(&snapshot.id)? {
+            return Ok(Engine::Source(snapshot));
+        }
+        ensure!(
+            mode == "auto"
+                && probe.is_linux()
+                && !version.is_some_and(|v| v.kind == colm_model::CodeKind::Workspace),
+            "{needs_flock}"
+        );
+    }
+    if mode == "source" {
+        return Ok(Engine::Source(snapshot));
+    }
+    let can_build =
+        probe.build_problems.is_empty() && probe.cargo.is_some() && probe.cmake && probe.cc;
+    if mode == "auto" && !probe.is_linux() && !probe.build_problems.is_empty() {
+        bail!(
+            "cannot build the engine on {host}: {}",
+            probe.build_problems.join("; ")
+        );
+    }
     // 预编包是官方构建：修改版只能在服务器上从它自己的源码编。
     if let Some(version) = version.filter(|v| v.kind == colm_model::CodeKind::Workspace) {
         ensure!(
@@ -1104,33 +1141,50 @@ fn engine_for_probe(
             version.name,
             host
         );
-        return Ok(Engine::Source(source?));
+        return Ok(Engine::Source(snapshot));
     }
     if mode == "auto" && can_build {
-        return Ok(Engine::Source(source?));
+        return Ok(Engine::Source(snapshot));
     }
-    // A failed snapshot must not turn an explicit source into an unpinned official engine.
-    let snapshot = source?;
-    let prebuilt = match opts.get("--prebuilt") {
-        Some(path) => {
-            let prebuilt = Prebuilt::open(Path::new(&path))?;
-            ensure!(
-                prebuilt.matches_source(&probe.arch, &snapshot.id)?,
-                "prebuilt engine does not match architecture {} and source snapshot {}",
-                probe.arch,
-                snapshot.id
-            );
-            Some(prebuilt)
+    let prebuilt = if !probe.is_linux() {
+        ensure!(
+            opts.get("--prebuilt").is_none(),
+            "Linux prebuilt engines cannot run on {} ({})",
+            probe.os,
+            probe.arch
+        );
+        None
+    } else {
+        match opts.get("--prebuilt") {
+            Some(path) => {
+                let prebuilt = Prebuilt::open(Path::new(&path))?;
+                ensure!(
+                    prebuilt.matches_source(&probe.arch, &snapshot.id)?,
+                    "prebuilt engine does not match architecture {} and source snapshot {}",
+                    probe.arch,
+                    snapshot.id
+                );
+                Some(prebuilt)
+            }
+            None => engine::find_prebuilt(
+                &probe.arch,
+                Some(&snapshot.id),
+                &engine::resource_dirs(&exe_dir()?),
+            ),
         }
-        None => engine::find_prebuilt(
-            &probe.arch,
-            Some(&snapshot.id),
-            &engine::resource_dirs(&exe_dir()?),
-        ),
     };
     match prebuilt {
-        Some(prebuilt) => Ok(Engine::Prebuilt(prebuilt)),
+        Some(prebuilt) => {
+            ensure!(!probe.missing_flock || installed(&prebuilt.id)?, "{needs_flock}");
+            Ok(Engine::Prebuilt(prebuilt))
+        }
+        None if probe.missing_flock => bail!("{needs_flock}"),
         None if mode == "auto" && probe.toolchain_installable => Ok(Engine::Source(snapshot)),
+        None if !probe.is_linux() => bail!(
+            "no prebuilt engine is available for {} ({}); install Rust >= 1.85.1, CMake >= 3.26 and a C compiler on the server to build from source",
+            probe.os,
+            probe.arch
+        ),
         None => bail!(
             "{} cannot build the engine (cargo, cmake or a C compiler is missing) and no prebuilt engine for {} was found; \
              build one with `colm-cli remote-dist --host <a machine with internet> --root <dir>` or pass --prebuilt <colm-engine-linux-{}.tar.gz>",
@@ -1369,9 +1423,11 @@ pub(super) fn resources_from(
 /// 等一个作业结束，进度打到 stderr；失败时带上日志末尾。
 fn wait_job(ssh: &Ssh, root: &str, id: &str, what: &str, timeout_min: u64) -> Result<()> {
     let started = std::time::Instant::now();
+    let mut unconfirmed = 0;
     loop {
         std::thread::sleep(std::time::Duration::from_secs(20));
-        let status = job::status(ssh, root, id, 3)?;
+        let report = job::report(ssh, root, id, 3)?;
+        let status = report.status;
         let last = status.log_tail.lines().last().unwrap_or("").trim();
         eprintln!("  {:?} {}", status.state, last);
         match status.state {
@@ -1383,14 +1439,29 @@ fn wait_job(ssh: &Ssh, root: &str, id: &str, what: &str, timeout_min: u64) -> Re
                     ssh.host
                 )
             }
-            job::State::Lost | job::State::Unknown => {
-                bail!("the {what} job {id} disappeared on {}", ssh.host)
+            job::State::Lost if report.terminal => {
+                bail!(
+                    "{what} job {id} on {} ended without an exit code: {}",
+                    ssh.host,
+                    status.detail.as_deref().unwrap_or("job process is gone")
+                )
             }
-            _ => {}
+            // The supervisor and the build can outlive each other. Keep checking for exit_code.
+            job::State::Lost | job::State::Unknown => {
+                unconfirmed += 1;
+                let detail = status.detail.as_deref().unwrap_or("status unconfirmed");
+                ensure!(
+                    unconfirmed < 3,
+                    "{what} job {id} on {}: {detail}. Check the job before resubmitting",
+                    ssh.host
+                );
+                eprintln!("{what} job {id}: {detail}, checking again");
+            }
+            job::State::Queued | job::State::Running => unconfirmed = 0,
         }
         ensure!(
             started.elapsed().as_secs() < timeout_min * 60,
-            "{what} is still running after {timeout_min} minutes; job {id} on {} keeps going — check it with ssh",
+            "could not confirm completion of {what} after {timeout_min} minutes; check job {id} on {} before resubmitting",
             ssh.host
         );
     }
@@ -2041,8 +2112,24 @@ pub(super) fn cmd_probe(opts: &Opts) -> Result<()> {
     };
     let (mut probe, present) = colm_remote::probe::probe_paths(&ssh, &root, &paths)?;
     // 服务器编不了引擎时，有预编包也能用；两样都没有才算问题。
-    if probe.build_problems.is_empty() {
+    if probe.missing_flock {
+        let source = engine_source().and_then(|s| engine::snapshot(&s));
+        match engine_for_probe(opts, "auto", &ssh.host, &probe, None, source, |id| {
+            colm_remote::probe::engine_installed(&ssh, &root, id)
+        }) {
+            Ok(engine) => probe.engine = Some(engine.kind().into()),
+            Err(error) => probe.problems.push(error.to_string()),
+        }
+    } else if probe.build_problems.is_empty() {
         probe.engine = Some("source".into());
+    } else if !probe.is_linux() {
+        let hint = format!(
+            "no prebuilt engine is available for {} ({}); install Rust >= 1.85.1, CMake >= 3.26 and a C compiler on the server to build from source",
+            probe.os, probe.arch
+        );
+        let reasons = probe.build_problems.clone();
+        probe.problems.extend(reasons);
+        probe.problems.push(hint);
     } else {
         let source = engine_source().and_then(|s| engine::snapshot(&s)).ok();
         let prebuilt = engine::find_prebuilt(
@@ -2161,11 +2248,32 @@ fn cleanup_result(
     }
 }
 
+fn mark_remote_inventory(result: &mut serde_json::Value) -> Result<()> {
+    for item in result["engines"]
+        .as_array_mut()
+        .context("invalid engine inventory")?
+    {
+        item.as_object_mut()
+            .context("invalid engine entry")?
+            .remove("can_clean");
+    }
+    result["local_versions_checked"] = json!(false);
+    Ok(())
+}
+
 pub(super) fn cmd_engines(opts: &Opts) -> Result<()> {
     let ssh = Ssh::new(&opts.need_str("--host")?)?;
     let root = root_of(opts)?;
-    let (versions, blockers) = inventory_versions(opts);
+    let inventory_only = opts
+        .get("--inventory-only")
+        .is_some_and(|v| v == "1" || v == "true");
     let mut result = colm_remote::engine_inventory::list(&ssh, &root)?;
+    if inventory_only {
+        mark_remote_inventory(&mut result)?;
+        println!("{result}");
+        return Ok(());
+    }
+    let (versions, blockers) = inventory_versions(opts);
     for item in result["engines"]
         .as_array_mut()
         .context("invalid engine inventory")?
@@ -3076,18 +3184,25 @@ fn recorded_history_hashes(provenance: &serde_json::Value) -> Result<OutputHashe
 }
 
 fn history_inventory(root: &Path) -> Result<std::collections::BTreeMap<PathBuf, String>> {
-    fn visit(
-        root: &Path,
-        path: &Path,
-        out: &mut std::collections::BTreeMap<PathBuf, String>,
-    ) -> Result<()> {
+    Ok(history_snapshot(root)?.inventory)
+}
+
+#[derive(Default)]
+struct HistorySnapshot {
+    inventory: std::collections::BTreeMap<PathBuf, String>,
+    files: usize,
+    bytes: u64,
+}
+
+fn history_snapshot(root: &Path) -> Result<HistorySnapshot> {
+    fn visit(root: &Path, path: &Path, out: &mut HistorySnapshot) -> Result<()> {
         let metadata = std::fs::symlink_metadata(path)?;
         ensure!(
             !metadata.file_type().is_symlink() && (metadata.is_dir() || metadata.is_file()),
             "history contains a symlink or special file: {}",
             path.display()
         );
-        out.insert(
+        out.inventory.insert(
             path.strip_prefix(root)?.to_path_buf(),
             crate::fingerprint::stable_file_identity(&metadata),
         );
@@ -3095,12 +3210,15 @@ fn history_inventory(root: &Path) -> Result<std::collections::BTreeMap<PathBuf, 
             for entry in std::fs::read_dir(path)? {
                 visit(root, &entry?.path(), out)?;
             }
+        } else if path.extension().is_some_and(|ext| ext == "nc") {
+            out.files += 1;
+            out.bytes += metadata.len();
         }
         Ok(())
     }
-    let mut inventory = std::collections::BTreeMap::new();
-    visit(root, root, &mut inventory)?;
-    Ok(inventory)
+    let mut snapshot = HistorySnapshot::default();
+    visit(root, root, &mut snapshot)?;
+    Ok(snapshot)
 }
 
 fn verify_history_hashes(root: &Path, expected: &OutputHashes) -> Result<()> {
@@ -3397,6 +3515,15 @@ fn fetch_certification(
     }
 }
 
+fn fetch_listing(remote_case: &str, history: &str) -> String {
+    // A missing optional log must not determine the exit status of the loop.
+    format!(
+        r#"cd {} && for e in {} mksrfdata.log mkinidata.log colm.log; do if [ -e "$e" ]; then echo "$e"; fi; done"#,
+        quote(remote_case),
+        quote(history)
+    )
+}
+
 pub(super) fn cmd_fetch(opts: &Opts) -> Result<()> {
     let case = colm_kernel::manifest::absolute(&opts.positional_case()?)?;
     let record = read_record(&case)?;
@@ -3414,11 +3541,7 @@ pub(super) fn cmd_fetch(opts: &Opts) -> Result<()> {
     let from = opts.get("--from");
     let to = opts.get("--to");
     let partial = vars.is_some() || from.is_some() || to.is_some();
-    let listing = ssh.run_ok(&format!(
-        "cd {} && for e in {} mksrfdata.log mkinidata.log colm.log; do [ -e \"$e\" ] && echo \"$e\"; done",
-        quote(&record.remote_case),
-        quote(&history)
-    ))?;
+    let listing = ssh.run_ok(&fetch_listing(&record.remote_case, &history))?;
     let mut entries: Vec<String> = listing
         .lines()
         .map(str::to_owned)
@@ -3434,7 +3557,8 @@ pub(super) fn cmd_fetch(opts: &Opts) -> Result<()> {
     let stage = FetchStage::new(&case)?;
     let staged_history = stage.0.join(&history);
     let mut subset = serde_json::Value::Null;
-    let mut subset_files = 0;
+    let mut subset_download = None;
+    let mut partial_files = None;
     if partial {
         // 先在服务器上裁剪，之后 history 目录不整个取，只取裁出来的文件。
         let tmp = format!(
@@ -3489,18 +3613,28 @@ pub(super) fn cmd_fetch(opts: &Opts) -> Result<()> {
                 && Path::new(name).extension().is_some_and(|v| v == "nc")),
             "invalid subset filename"
         );
-        subset_files = files.len();
         entries.retain(|e| e != &history);
         ssh.download(&record.remote_case, &entries, &stage.0)?;
         ssh.download(&tmp, &files, &staged_history)?;
         let _ = ssh.run_ok(&format!("rm -rf {}", quote(&tmp)));
-        history_inventory(&staged_history)?;
+        // A partial publication can retain files from earlier downloads.
+        let staged = history_snapshot(&staged_history)?;
+        ensure!(
+            staged.files == files.len()
+                && files
+                    .iter()
+                    .all(|name| staged.inventory.contains_key(Path::new(name))),
+            "downloaded subset does not match the server file list"
+        );
+        subset_download = Some((staged.files, staged.bytes));
+        partial_files = Some(files);
     } else {
         ssh.download(&record.remote_case, &entries, &stage.0)?;
         if let Some(proof) = &proof {
             verify_fetched_history(&staged_history, proof)?;
         } else {
-            history_inventory(&staged_history)?;
+            // Even an older server must supply actual history before replacing local files.
+            unhashed_history_files(&staged_history)?;
         }
     }
     if let Some(proof) = &proof {
@@ -3556,7 +3690,7 @@ pub(super) fn cmd_fetch(opts: &Opts) -> Result<()> {
                 "vars": vars,
                 "from": from,
                 "to": to,
-                "files": subset_files,
+                "files": subset_download.map(|(files, _)| files),
                 "fetched_at": now(),
                 "scientific_verified": false,
                 "original_history_sha256": proof.as_ref().map(|p| &p["history_sha256"]),
@@ -3582,22 +3716,25 @@ pub(super) fn cmd_fetch(opts: &Opts) -> Result<()> {
         }
         let _ = std::fs::remove_file(case.join(FETCH_MARK));
     }
+    let mut logs = Vec::new();
     for name in ["mksrfdata.log", "mkinidata.log", "colm.log"] {
         let path = stage.0.join(name);
         if path.is_file() {
             std::fs::rename(path, case.join(name))?;
+            logs.push(name);
         }
     }
-    let publication_inventory = history_inventory(&case.join(&history))?;
+    let history_dir = case.join(&history);
+    let published = history_snapshot(&history_dir)?;
     if !partial {
         if let Some(proof) = &proof {
-            verify_fetched_history(&case.join(&history), proof)?;
+            verify_fetched_history(&history_dir, proof)?;
         }
     }
     super::provenance::write_value(&case, &fetched);
     let publication = (|| -> Result<()> {
         ensure!(
-            publication_inventory == history_inventory(&case.join(&history))?,
+            published.inventory == history_inventory(&history_dir)?,
             "history changed during fetch publication"
         );
         let written =
@@ -3633,10 +3770,25 @@ pub(super) fn cmd_fetch(opts: &Opts) -> Result<()> {
     let status = job::status(&ssh, &record.root, &record.job, 0)?;
     let outcome = json!({"job":record.job,"outcome":"observed","terminal":matches!(status.state, job::State::Finished {..}),"status":status});
     crate::history_cmd::reconcile_remote(opts, &serde_json::to_value(&record)?, &outcome)?;
-    let files = std::fs::read_dir(case.join(&history))?.count();
+    let files = std::fs::read_dir(&history_dir)?.count();
+    let (downloaded_files, downloaded_bytes) =
+        subset_download.unwrap_or((published.files, published.bytes));
+    let variables: std::collections::BTreeSet<_> = vars
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .filter(|name| !name.is_empty())
+        .collect();
     println!(
         "{}",
-        json!({ "fetched": entries, "history_files": files, "partial": partial, "subset": subset, "run_case": case, "output_verification":fetched["output_verification"] })
+        json!({
+            "fetched": entries, "history_files": files, "partial": partial, "subset": subset,
+            "run_case": case, "output_verification": fetched["output_verification"],
+            "partial_files": partial_files,
+            "history_dir": history_dir, "downloaded_files": downloaded_files,
+            "downloaded_bytes": downloaded_bytes, "variables": variables, "logs": logs,
+            "server": record.host, "job": record.job,
+        })
     );
     Ok(())
 }

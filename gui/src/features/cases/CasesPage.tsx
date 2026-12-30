@@ -170,7 +170,10 @@ export default function CasesPage() {
     let current = true;
     invoke<{ servers: Server[] }>('remote_config', {})
       .then((config) => {
-        if (current) setServers(config.servers);
+        if (current) {
+          setServers(config.servers);
+          setResourceError('');
+        }
       })
       .catch((e) => {
         if (current) {
@@ -206,9 +209,8 @@ export default function CasesPage() {
     });
   }
   function openResources() {
-    if (editingDisabled || dirty) return;
+    if (editingDisabled || dirty || !navigate('resources')) return;
     update({ simulationReturn: { route: 'case', step: 1, resourceHost: runHost } });
-    navigate('resources');
   }
   function backToSimulation() {
     if (state.projectView?.root === state.root && state.projectView?.page === 'batch') {
@@ -1560,19 +1562,21 @@ export default function CasesPage() {
                             kind="commit"
                             label={t('更改输出目录', 'Change output directory')}
                             disabled={editingDisabled || busy || dirty || !dir || !redirectable}
-                            run={async () => {
-                              const target = await invoke<string | null>('pick_folder', {
-                                key: 'case-output-dir',
-                              });
-                              if (!target || !dir) return;
-                              const redirected = await invoke<{ out: string; target: string }>(
-                                'redirect_output_dir',
-                                { caseDir: dir, targetDir: target },
-                              );
-                              setOutputRedirect(redirected);
-                              notify(t('输出目录已改到：', 'Output directory now: ') + target);
-                              setReloadCount((count) => count + 1);
-                            }}
+                            run={() =>
+                              work(async () => {
+                                const target = await invoke<string | null>('pick_folder', {
+                                  key: 'case-output-dir',
+                                });
+                                if (!target || !dir) return;
+                                const redirected = await invoke<{ out: string; target: string }>(
+                                  'redirect_output_dir',
+                                  { caseDir: dir, targetDir: target },
+                                );
+                                setOutputRedirect(redirected);
+                                notify(t('输出目录已改到：', 'Output directory now: ') + target);
+                                setReloadCount((count) => count + 1);
+                              })
+                            }
                           >
                             {t('更改…', 'Change…')}
                           </ActionButton>
@@ -1664,25 +1668,27 @@ export default function CasesPage() {
                     kind="commit"
                     label={t('接入边界层高度文件', 'Attach boundary-layer height file')}
                     disabled={editingDisabled || busy || dirty}
-                    run={async () => {
-                      const file = await invoke<string | null>('pick_file', {
-                        key: 'case-cbl-file',
-                      });
-                      if (!file) return;
-                      await invoke('configure_cbl_batch', {
-                        dirs: [dir],
-                        file,
-                        kernelDir:
-                          compatibleKernel(state.kernels, effectiveProfile ?? {})?.dir ?? null,
-                      });
-                      notify(
-                        t(
-                          '已把边界层高度文件接入该站点的强迫配置（forcing.nml）。',
-                          'Boundary-layer height file attached to this site’s forcing configuration.',
-                        ),
-                      );
-                      setReloadCount((count) => count + 1);
-                    }}
+                    run={() =>
+                      work(async () => {
+                        const file = await invoke<string | null>('pick_file', {
+                          key: 'case-cbl-file',
+                        });
+                        if (!file) return;
+                        await invoke('configure_cbl_batch', {
+                          dirs: [dir],
+                          file,
+                          kernelDir:
+                            compatibleKernel(state.kernels, effectiveProfile ?? {})?.dir ?? null,
+                        });
+                        notify(
+                          t(
+                            '已把边界层高度文件接入该站点的强迫配置（forcing.nml）。',
+                            'Boundary-layer height file attached to this site’s forcing configuration.',
+                          ),
+                        );
+                        setReloadCount((count) => count + 1);
+                      })
+                    }
                   >
                     {t('选择 CBL 文件…', 'Choose CBL file…')}
                   </ActionButton>
@@ -1691,25 +1697,27 @@ export default function CasesPage() {
                     kind="commit"
                     label={t('接入臭氧文件', 'Attach ozone file')}
                     disabled={editingDisabled || busy || dirty}
-                    run={async () => {
-                      const file = await invoke<string | null>('pick_file', {
-                        key: 'case-ozone-file',
-                      });
-                      if (!file) return;
-                      await invoke('configure_ozone_batch', {
-                        dirs: [dir],
-                        file,
-                        kernelDir:
-                          compatibleKernel(state.kernels, effectiveProfile ?? {})?.dir ?? null,
-                      });
-                      notify(
-                        t(
-                          '已把臭氧文件接入该站点的算例配置（case.nml）。',
-                          'Ozone file attached to this site’s case settings (case.nml).',
-                        ),
-                      );
-                      setReloadCount((count) => count + 1);
-                    }}
+                    run={() =>
+                      work(async () => {
+                        const file = await invoke<string | null>('pick_file', {
+                          key: 'case-ozone-file',
+                        });
+                        if (!file) return;
+                        await invoke('configure_ozone_batch', {
+                          dirs: [dir],
+                          file,
+                          kernelDir:
+                            compatibleKernel(state.kernels, effectiveProfile ?? {})?.dir ?? null,
+                        });
+                        notify(
+                          t(
+                            '已把臭氧文件接入该站点的算例配置（case.nml）。',
+                            'Ozone file attached to this site’s case settings (case.nml).',
+                          ),
+                        );
+                        setReloadCount((count) => count + 1);
+                      })
+                    }
                   >
                     {t('选择臭氧文件…', 'Choose ozone file…')}
                   </ActionButton>

@@ -1534,7 +1534,8 @@ fn landtype_rawdata_fallback_and_explicit_case_override() {
     let rawdata = directory.join("rawdata");
     std::fs::create_dir_all(rawdata.join("landtypes")).unwrap();
     let surface = directory.join("surface.nc");
-    super::skeleton(&surface, -180.0, 90.0, Some(10)).unwrap();
+    super::skeleton(&surface, 180.0, 90.0, None).unwrap();
+    assert_eq!(super::location(&surface).unwrap().lon, -180.0);
     {
         let _netcdf_guard = netcdf_write_lock().lock().unwrap();
         let mut file = netcdf::create(
@@ -1585,6 +1586,7 @@ fn landtype_rawdata_fallback_and_explicit_case_override() {
         Some(12)
     );
     let file = netcdf::open(&surface).unwrap();
+    assert_eq!(super::scalar_i32(&file, "IGBP_classification").unwrap(), 12);
     assert_eq!(
         file.variable("IGBP_classification")
             .unwrap()
@@ -2803,6 +2805,16 @@ fn pft_rawdata_fallback_materializes_native_composition_height_and_vegetation() 
         }
         file.close().unwrap();
     }
+    {
+        let mut old = netcdf::append(&surface).unwrap();
+        old.add_dimension("pft", 5).unwrap();
+        old.add_dimension("LAI_year", 2).unwrap();
+        old.add_variable::<i32>("LAI_year", &["LAI_year"])
+            .unwrap()
+            .put_values(&[1999, 2000], ..)
+            .unwrap();
+        old.close().unwrap();
+    }
     super::materialize_single_point_pft_fields(
         &surface,
         &directory.join("rawdata"),
@@ -3559,4 +3571,28 @@ fn filling_an_already_filled_site_keeps_its_values() {
         .get_values(netcdf::Extents::All)
         .expect("values");
     assert_eq!(x[0], 7.5, "the site value must survive the second fill");
+}
+
+#[test]
+fn vegetation_axis_rebuild_preserves_independent_char_arrays() {
+    use colm_ncchar::NcChar;
+    let path = std::env::temp_dir().join(format!("colm-site-ncchar-{}.nc", test_suffix()));
+    let label = [NcChar(65), NcChar(-1), NcChar(0)];
+    {
+        let mut file = netcdf::create(&path).unwrap();
+        file.add_dimension("pft", 1).unwrap();
+        file.add_dimension("nchar", label.len()).unwrap();
+        file.add_variable::<NcChar>("label", &["nchar"])
+            .unwrap()
+            .put_values(&label, ..)
+            .unwrap();
+    }
+    reset_vegetation_axes(&path, None, true).unwrap();
+    let file = netcdf::open(&path).unwrap();
+    assert!(file.dimension("pft").is_none());
+    let var = file.variable("label").unwrap();
+    assert_eq!(var.vartype(), NcVariableType::Char);
+    assert_eq!(var.get_values::<NcChar, _>(..).unwrap(), label);
+    file.close().unwrap();
+    std::fs::remove_file(path).unwrap();
 }

@@ -435,6 +435,7 @@ CONTAINS
       DO ilev = 8, 9
          vol_ice = max(min(porsl(ilev), wice_soisno(ilev)/(dz_soisno(ilev)*denice)), 0.)
          eff_porosity = porsl(ilev) - vol_ice
+         IF (eff_porosity <= theta_r(ilev)) CYCLE
 
          Wwb = Wwb + dz_soisno(ilev) * denh2o * &
             soil_vliq_from_psi (smpmax, eff_porosity, theta_r(ilev), psi0(ilev), nprms, prms(:,ilev))
@@ -451,6 +452,10 @@ CONTAINS
          Dsmax = max(Dsmax, hk)
       ENDDO
 
+      IF (Wmb <= Wwb) THEN
+         rsubst = 0.
+         RETURN
+      ENDIF
       Wab = (Wlb-Wwb) / (Wmb-Wwb)
       Wab = min(max(Wab, 0.), 1.)
 

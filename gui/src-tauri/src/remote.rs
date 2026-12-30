@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 
@@ -154,7 +154,12 @@ pub fn remote_set_password(
     port: u16,
     password: String,
 ) -> Result<(), String> {
-    if host.is_empty() || host.starts_with('-') || host.contains(char::is_whitespace) {
+    let host = host.trim().to_owned();
+    let username = username.trim().to_owned();
+    if host.is_empty()
+        || host.starts_with('-')
+        || host.contains(|c: char| c.is_whitespace() || c.is_control())
+    {
         return Err("服务器名不合法".into());
     }
     validate_login(&username)?;
@@ -328,9 +333,33 @@ fn walltime_seconds(text: &str) -> Option<u64> {
     (total > 0).then_some(total)
 }
 
+pub(crate) fn normalize_server(server: &mut Server) {
+    server.host = server.host.trim().to_owned();
+    server.name = server.name.trim().to_owned();
+    server.username = server.username.trim().to_owned();
+    server.identity_file = server.identity_file.trim().to_owned();
+    server.root = server.root.trim().to_owned();
+    server.partition = server.partition.trim().to_owned();
+    server.account = server.account.trim().to_owned();
+    server.walltime = server.walltime.trim().to_owned();
+    server.fetch_vars = server.fetch_vars.trim().to_owned();
+    server.project_dir = server.project_dir.trim().to_owned();
+    server.rawdata_dir = server.rawdata_dir.trim().to_owned();
+    server.runtime_dir = server.runtime_dir.trim().to_owned();
+    server.forcing_dir = server.forcing_dir.trim().to_owned();
+    server.env_script = server.env_script.replace("\r\n", "\n").replace('\r', "\n");
+    for map in &mut server.maps {
+        map.local = map.local.trim().to_owned();
+        map.remote = map.remote.trim().to_owned();
+    }
+}
+
 pub(crate) fn validate_connection(server: &Server) -> Result<(), String> {
     let host = server.host.trim();
-    if host.is_empty() || host.starts_with('-') || host.contains(char::is_whitespace) {
+    if host.is_empty()
+        || host.starts_with('-')
+        || host.contains(|c: char| c.is_whitespace() || c.is_control())
+    {
         return Err(format!("服务器名不合法：{host:?}"));
     }
     validate_login(&server.username)?;
@@ -339,7 +368,7 @@ pub(crate) fn validate_connection(server: &Server) -> Result<(), String> {
     }
     if !server.identity_file.is_empty()
         && (!std::path::Path::new(&server.identity_file).is_absolute()
-            || server.identity_file.contains(['\n', '\r', '\0']))
+            || server.identity_file.chars().any(char::is_control))
     {
         return Err("密钥文件要是本机的绝对路径".into());
     }
@@ -352,19 +381,34 @@ pub(crate) fn validate(config: &RemoteConfig) -> Result<(), String> {
         validate_connection(server)?;
         let host = server.host.trim();
         let root = server.root.trim();
-        if !root.starts_with('/') || root == "/" || root.contains(char::is_whitespace) {
+        if !root.starts_with('/')
+            || root == "/"
+            || root.contains(|c: char| c.is_whitespace() || c.is_control())
+        {
             return Err(format!(
                 "{host} 的工作目录要是服务器上的绝对路径、不含空格：{root:?}"
             ));
         }
+        let mut sources = std::collections::HashSet::new();
         for map in &server.maps {
-            if !std::path::Path::new(map.local.trim()).is_absolute()
-                || !map.remote.trim().starts_with('/')
+            let local = map.local.trim();
+            let remote = map.remote.trim();
+            if local.is_empty()
+                || !std::path::Path::new(local).is_absolute()
+                || !remote.starts_with('/')
+                || remote.trim_end_matches(['/', '\\']).is_empty()
+                || local.contains('=')
+                || local.chars().any(char::is_control)
+                || remote.chars().any(char::is_control)
             {
                 return Err(format!(
-                    "路径对应要两边都是绝对路径：{} = {}",
+                    "路径对应要两边都是绝对路径且本机路径不能含 '='：{} = {}",
                     map.local, map.remote
                 ));
+            }
+            // Match the CLI's slash normalization before checking for ambiguous sources.
+            if !sources.insert(local.trim_end_matches(['/', '\\']).replace('\\', "/")) {
+                return Err(format!("{host} 的路径对应中本机路径重复：{local}"));
             }
         }
         if server.threads == 0 || server.threads > 256 {
@@ -445,12 +489,19 @@ pub fn remote_config(app: tauri::AppHandle) -> Result<RemoteConfig, String> {
 }
 
 #[tauri::command]
-pub fn remote_save_config(app: tauri::AppHandle, config: RemoteConfig) -> Result<(), String> {
+pub fn remote_save_config(
+    app: tauri::AppHandle,
+    config: RemoteConfig,
+    renamed_from: Option<HashMap<String, String>>,
+) -> Result<(), String> {
     let mut config = config;
+    for server in &mut config.servers {
+        normalize_server(server);
+    }
     validate(&config)?;
     let path = config_path(&app)?;
     let saved = read_remote_config(&path)?;
-    keep_kind_paths(&mut config, saved);
+    keep_kind_paths_with_renames(&mut config, saved, renamed_from.as_ref());
     // 先写临时文件再替换：直接 `fs::write` 中途崩溃或磁盘满会把 remote.json 截断，服务器设置整份丢失。
     crate::config::write_export_text_atomic(
         &path,
@@ -472,7 +523,16 @@ pub fn remote_save_config(app: tauri::AppHandle, config: RemoteConfig) -> Result
 
 /// 保存时沿用文件里的 `local` 与各处的 `kind_paths`：它们由各自的命令维护，
 /// 发来的配置里带的值（可能是界面加载时的旧副本）一律不算数。
+#[cfg(test)]
 pub(crate) fn keep_kind_paths(config: &mut RemoteConfig, saved: RemoteConfig) {
+    keep_kind_paths_with_renames(config, saved, None);
+}
+
+pub(crate) fn keep_kind_paths_with_renames(
+    config: &mut RemoteConfig,
+    saved: RemoteConfig,
+    renamed_from: Option<&HashMap<String, String>>,
+) {
     let RemoteConfig {
         servers: saved_servers,
         local: saved_local,
@@ -482,7 +542,14 @@ pub(crate) fn keep_kind_paths(config: &mut RemoteConfig, saved: RemoteConfig) {
         .map(|server| (server.host, server.kind_paths))
         .collect();
     for server in &mut config.servers {
-        server.kind_paths = saved_paths.remove(&server.host).unwrap_or_default();
+        server.kind_paths = saved_paths
+            .remove(&server.host)
+            .or_else(|| {
+                renamed_from
+                    .and_then(|map| map.get(&server.host))
+                    .and_then(|old_host| saved_paths.remove(old_host.trim()))
+            })
+            .unwrap_or_default();
     }
     let saved_local_paths = saved_local
         .as_ref()
@@ -710,25 +777,170 @@ pub fn remote_remember_data_paths(
     Ok(changed)
 }
 
-/// ssh 配置里的主机别名（不含通配符），给“选择服务器”用；只读别名，不读别的。
-pub(crate) fn ssh_aliases(text: &str) -> Vec<String> {
-    let mut hosts = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        let Some(rest) = line
-            .strip_prefix("Host ")
-            .or_else(|| line.strip_prefix("Host\t"))
-            .or_else(|| line.strip_prefix("host "))
-        else {
-            continue;
-        };
-        for name in rest.split_whitespace() {
-            if !name.contains(['*', '?', '!']) && !hosts.iter().any(|h| h == name) {
-                hosts.push(name.to_owned());
-            }
+/// Strip inline `#` comments outside quotes.
+fn strip_ssh_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    for (index, ch) in line.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '#' if !in_quotes => return &line[..index],
+            _ => {}
         }
     }
+    line
+}
+
+/// Split an SSH config directive into `(lowercase_keyword, value)`.
+fn ssh_directive(line: &str) -> Option<(String, &str)> {
+    let trimmed = strip_ssh_comment(line).trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let split = trimmed
+        .find(|c: char| c.is_whitespace() || c == '=')
+        .unwrap_or(trimmed.len());
+    let keyword = trimmed[..split].to_ascii_lowercase();
+    let rest = trimmed[split..].trim_start();
+    let value = rest.strip_prefix('=').unwrap_or(rest).trim();
+    Some((keyword, value))
+}
+
+/// Split whitespace-separated tokens honoring double quotes.
+fn ssh_tokens(value: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in value.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.is_empty() {
+                    out.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Simple wildcard matcher supporting `*` and `?` for SSH `Include` filenames.
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<(usize, usize)> = None;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, ti));
+            pi += 1;
+        } else if let Some((sp, st)) = star {
+            pi = sp + 1;
+            star = Some((sp, st + 1));
+            ti = st + 1;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn expand_ssh_include(pattern: &str, ssh_dir: &Path, home: &Path) -> Vec<PathBuf> {
+    let expanded = if let Some(rest) = pattern.strip_prefix("~/") {
+        home.join(rest)
+    } else if std::path::Path::new(pattern).is_absolute() {
+        PathBuf::from(pattern)
+    } else {
+        ssh_dir.join(pattern)
+    };
+    let Some(name) = expanded.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    if !name.contains(['*', '?']) {
+        return expanded.is_file().then_some(expanded).into_iter().collect();
+    }
+    let Some(parent) = expanded.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut matches: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|fname| glob_match(name, fname))
+        })
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    matches.sort();
+    matches
+}
+
+pub(crate) fn ssh_aliases_from_path(
+    path: &std::path::Path,
+    ssh_dir: &std::path::Path,
+    home: &std::path::Path,
+) -> Vec<String> {
+    let mut hosts = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    collect_ssh_aliases(path, ssh_dir, home, 0, &mut visited, &mut hosts);
     hosts
+}
+
+fn collect_ssh_aliases(
+    path: &std::path::Path,
+    ssh_dir: &std::path::Path,
+    home: &std::path::Path,
+    depth: usize,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    hosts: &mut Vec<String>,
+) {
+    if depth > 5 {
+        return;
+    }
+    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(key) {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    for line in text.lines() {
+        let Some((keyword, value)) = ssh_directive(line) else {
+            continue;
+        };
+        match keyword.as_str() {
+            "include" => {
+                for pattern in ssh_tokens(value) {
+                    for included in expand_ssh_include(&pattern, ssh_dir, home) {
+                        collect_ssh_aliases(&included, ssh_dir, home, depth + 1, visited, hosts);
+                    }
+                }
+            }
+            "host" => {
+                for name in ssh_tokens(value) {
+                    if !name.is_empty()
+                        && !name.contains(['*', '?', '!'])
+                        && !hosts.iter().any(|h| h == &name)
+                    {
+                        hosts.push(name);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[tauri::command]
@@ -737,9 +949,8 @@ pub fn remote_ssh_hosts() -> Vec<String> {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_default();
-    std::fs::read_to_string(home.join(".ssh").join("config"))
-        .map(|text| ssh_aliases(&text))
-        .unwrap_or_default()
+    let ssh_dir = home.join(".ssh");
+    ssh_aliases_from_path(&ssh_dir.join("config"), &ssh_dir, &home)
 }
 
 /// 安装包的资源目录；`colm-cli` 在里面找随附的源码包与预编引擎（`COLM_RESOURCE_DIR`）。
@@ -1030,7 +1241,7 @@ pub(crate) async fn ssh_cli_json(
     resources: Option<PathBuf>,
     server: Option<&Server>,
 ) -> Result<Value, String> {
-    ssh_cli_json_for_run(args, resources, server, None, None).await
+    ssh_cli_json_for_run(args, resources, server, None, None, true).await
 }
 
 pub(crate) async fn ssh_cli_json_owned(
@@ -1039,7 +1250,17 @@ pub(crate) async fn ssh_cli_json_owned(
     server: Option<&Server>,
     owner: crate::sidecar::ChildOwner,
 ) -> Result<Value, String> {
-    ssh_cli_json_for_run(args, resources, server, None, Some(owner)).await
+    ssh_cli_json_for_run(args, resources, server, None, Some(owner), true).await
+}
+
+pub(crate) async fn ssh_cli_json_with_options(
+    args: Vec<String>,
+    resources: Option<PathBuf>,
+    server: Option<&Server>,
+    owner: Option<crate::sidecar::ChildOwner>,
+    interactive: bool,
+) -> Result<Value, String> {
+    ssh_cli_json_for_run(args, resources, server, None, owner, interactive).await
 }
 
 async fn ssh_cli_json_for_run(
@@ -1048,6 +1269,7 @@ async fn ssh_cli_json_for_run(
     server: Option<&Server>,
     run: Option<(&tauri::AppHandle, &str, &str)>,
     owner: Option<crate::sidecar::ChildOwner>,
+    interactive: bool,
 ) -> Result<Value, String> {
     if !args.iter().any(|a| a == "--history-db") {
         crate::model::options(&mut args, None)?;
@@ -1061,7 +1283,7 @@ async fn ssh_cli_json_for_run(
     });
     let submitted = matches!(
         args.first().map(String::as_str),
-        Some("remote-run" | "remote-study-run" | "remote-build-kernel")
+        Some("remote-run" | "remote-study-run" | "remote-kernel")
     );
     if let Some(event) = &event {
         args.extend(["--operation-id".into(), event.operation_id.clone()]);
@@ -1086,6 +1308,7 @@ async fn ssh_cli_json_for_run(
             owner.unwrap_or_else(|| {
                 crate::sidecar::ChildOwner::Remote(run.map(|(_, _, case)| case.to_owned()))
             }),
+            interactive,
         )
         .await
     }
@@ -1118,11 +1341,24 @@ fn audit_result_status(
         "succeeded"
     }
 }
+
+fn pins_model_snapshot(command: &str) -> bool {
+    matches!(
+        command,
+        "remote-run"
+            | "remote-study-run"
+            | "remote-kernel"
+            | "remote-site-scan"
+            | "remote-engine-prepare"
+    )
+}
+
 async fn ssh_cli_json_untracked(
     args: Vec<String>,
     resources: Option<PathBuf>,
     server: Option<&Server>,
     owner: crate::sidecar::ChildOwner,
+    interactive: bool,
 ) -> Result<Value, String> {
     let payload = server.map(auth_payload).transpose()?;
     let password = payload
@@ -1141,12 +1377,11 @@ async fn ssh_cli_json_untracked(
             record["host"].as_str().map(str::to_owned)
         })
         .unwrap_or_else(|| "SSH".into());
-    let session = crate::ssh_credentials::Session::begin(host)?;
     let payload = payload.map(|p| p.to_string());
     let mut command = std::process::Command::new(crate::sidecar::resolve_cli());
     command.args(&args).env("COLM_AUDIT_BY_PARENT", "1");
-    if let Some(session) = &session {
-        session.attach(&mut command);
+    if !interactive {
+        command.env("COLM_SSH_NON_INTERACTIVE", "1");
     }
     // The server's environment preparation (module load, PATH) applies to every command run there.
     if let Some(server) = server.filter(|server| !server.env_script.trim().is_empty()) {
@@ -1163,21 +1398,27 @@ async fn ssh_cli_json_untracked(
     // 远程子进程也要自成一个进程组：关窗/退出时按组终止，SSH 与远端提交一起停。
     colm_kernel::run::top_level_sidecar(&mut command);
     // The worker owns this lease: dropping the async caller does not stop spawn_blocking.
-    let model_activity = matches!(
-        args.first().map(String::as_str),
-        Some("remote-run" | "remote-study-run" | "remote-kernel")
-    )
-    .then(crate::model::BindingChange::begin)
-    .transpose()?;
+    let model_activity = args
+        .first()
+        .is_some_and(|command| pins_model_snapshot(command))
+        .then(crate::model::BindingChange::begin)
+        .transpose()?;
     tauri::async_runtime::spawn_blocking(move || {
         let _model_activity = model_activity;
+        let session = if interactive {
+            crate::ssh_credentials::Session::begin(host)?
+        } else {
+            None
+        };
+        if let Some(session) = &session {
+            session.attach(&mut command);
+        }
         let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("无法启动 colm-cli：{e}"))?;
         let remote_child = crate::sidecar::register_child(child.id(), owner);
-        let session = session;
         if let Some(session) = &session {
             session.bind(&remote_child);
         }
@@ -1253,9 +1494,13 @@ pub async fn remote_browse(
     server: Option<Server>,
 ) -> Result<Value, String> {
     let server = match server {
-        Some(server) => server,
+        Some(mut server) => {
+            normalize_server(&mut server);
+            server
+        }
         None => server_for(app.clone(), &host)?,
     };
+    let host = host.trim().to_owned();
     let args = browse_args(&server, &host, path)?;
     ssh_cli_json(args, resource_dir(&app), Some(&server)).await
 }
@@ -1287,9 +1532,13 @@ pub async fn remote_mkdir(
     server: Option<Server>,
 ) -> Result<Value, String> {
     let server = match server {
-        Some(server) => server,
+        Some(mut server) => {
+            normalize_server(&mut server);
+            server
+        }
         None => server_for(app.clone(), &host)?,
     };
+    let host = host.trim().to_owned();
     let args = mkdir_args(&server, &host, path, name)?;
     ssh_cli_json(args, resource_dir(&app), Some(&server)).await
 }
@@ -1315,13 +1564,41 @@ fn mkdir_args(
 }
 
 #[tauri::command]
-pub async fn remote_probe(app: tauri::AppHandle, server: Server) -> Result<Value, String> {
+pub async fn remote_probe(
+    app: tauri::AppHandle,
+    server: Server,
+    request_id: String,
+) -> Result<Value, String> {
+    let mut server = server;
+    normalize_server(&mut server);
     let (command, configuration_error) = probe_args(&server)?;
-    let mut result = ssh_cli_json(command, resource_dir(&app), Some(&server)).await?;
+    let owner = crate::sidecar::ChildOwner::RemoteProbe(request_id);
+    let mut result = ssh_cli_json_with_options(
+        command,
+        resource_dir(&app),
+        Some(&server),
+        Some(owner),
+        true,
+    )
+    .await?;
     if let Some(error) = configuration_error {
         result["configuration_error"] = Value::String(error);
     }
     Ok(result)
+}
+
+#[tauri::command]
+pub async fn remote_probe_cancel(request_id: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::sidecar::cancel_request(crate::sidecar::ChildOwner::RemoteProbe(request_id))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn remote_probe_finish(request_id: String) -> Result<(), String> {
+    crate::sidecar::finish_request(crate::sidecar::ChildOwner::RemoteProbe(request_id))
 }
 
 fn probe_args(server: &Server) -> Result<(Vec<String>, Option<String>), String> {
@@ -1372,13 +1649,17 @@ fn engine_resource_args(
 }
 
 #[tauri::command]
-pub async fn remote_engines(app: tauri::AppHandle, server: Server) -> Result<Value, String> {
-    ssh_cli_json(
-        engine_resource_args("remote-engines", &server, None)?,
-        resource_dir(&app),
-        Some(&server),
-    )
-    .await
+pub async fn remote_engines(
+    app: tauri::AppHandle,
+    server: Server,
+    request_id: String,
+) -> Result<Value, String> {
+    let mut server = server;
+    normalize_server(&mut server);
+    let mut args = engine_resource_args("remote-engines", &server, None)?;
+    args.extend(["--inventory-only".into(), "1".into()]);
+    let owner = crate::sidecar::ChildOwner::RemoteProbe(request_id);
+    ssh_cli_json_with_options(args, resource_dir(&app), Some(&server), Some(owner), true).await
 }
 
 /// Explicit human-confirmed deletion; deliberately absent from assistant tools.
@@ -2289,6 +2570,7 @@ async fn submit_run(
         Some(&server),
         run_id.as_deref().map(|id| (&app, id, case.as_str())),
         None,
+        true,
     )
     .await
 }
@@ -2407,17 +2689,56 @@ pub async fn remote_engine_progress(app: tauri::AppHandle, host: String) -> Resu
     .await
 }
 
+// A background read must never prompt or retrieve a session password.
+// A password-only server stays idle until the user explicitly requests a read.
+fn load_connection(mut server: Server, interactive: bool) -> Option<Server> {
+    if !interactive {
+        match server.auth.as_str() {
+            "password" => return None,
+            "key-password" => server.auth = "key".into(),
+            _ => {}
+        }
+    }
+    Some(server)
+}
+
 /// "核对服务器状态"时一并看服务器忙不忙（`colm-cli remote-load`）。只读，不进历史。
 #[tauri::command]
-pub async fn remote_load(app: tauri::AppHandle, host: String) -> Result<Value, String> {
+pub async fn remote_load(
+    app: tauri::AppHandle,
+    request_id: String,
+    host: String,
+    interactive: Option<bool>,
+) -> Result<Value, String> {
     let server = server_for(app.clone(), &host)?;
     validate_connection(&server)?;
-    ssh_cli_json(
+    let interactive = interactive.unwrap_or(true);
+    let Some(server) = load_connection(server, interactive) else {
+        return Ok(Value::Null);
+    };
+    let owner = crate::sidecar::ChildOwner::RemoteLoad(request_id);
+    ssh_cli_json_with_options(
         vec!["remote-load".into(), "--host".into(), server.host.clone()],
         resource_dir(&app),
         Some(&server),
+        Some(owner),
+        interactive,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn remote_load_cancel(request_id: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::sidecar::cancel_request(crate::sidecar::ChildOwner::RemoteLoad(request_id))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn remote_load_finish(request_id: String) -> Result<(), String> {
+    crate::sidecar::finish_request(crate::sidecar::ChildOwner::RemoteLoad(request_id))
 }
 
 /// 结果还在服务器上、本机没有完整结果的运行目录：返回它的服务器。结果页对这样的运行改在服务器上读
@@ -2596,14 +2917,24 @@ pub async fn remote_fetch(
     host: Option<String>,
     all: Option<bool>,
     overwrite_newer: Option<bool>,
+    save_copy: Option<bool>,
 ) -> Result<Value, String> {
+    let destination = if save_copy.unwrap_or(false) {
+        let Some(path) = crate::recent::pick_folder(app.clone(), "result-export".into()).await
+        else {
+            return Ok(Value::Null);
+        };
+        Some(path)
+    } else {
+        None
+    };
     // Authentication follows the persisted job host, never the UI selection.
     let server = command_server(&remote_config(app)?, &["remote-fetch".into(), case.clone()])?;
     let target = run_record(&case)?
         .map(|(_, _, target)| target)
         .unwrap_or(case);
     let _ = host;
-    ssh_cli_json(
+    let mut receipt = ssh_cli_json(
         fetch_args(
             target,
             server.as_ref(),
@@ -2613,7 +2944,170 @@ pub async fn remote_fetch(
         None,
         server.as_ref(),
     )
+    .await?;
+    if let Some(parent) = destination {
+        let run = receipt["run_case"].as_str().unwrap_or_default().to_owned();
+        match copy_results(run, parent, Some(receipt.clone())).await {
+            Ok(saved) => receipt["saved_dir"] = saved["saved_dir"].clone(),
+            Err(error) => receipt["save_error"] = json!(error),
+        }
+    }
+    if let Some(fields) = receipt.as_object_mut() {
+        fields.remove("partial_files");
+    }
+    Ok(receipt)
+}
+
+#[tauri::command]
+pub async fn save_local_results(app: tauri::AppHandle, case: String) -> Result<Value, String> {
+    let Some(parent) = crate::recent::pick_folder(app, "result-export".into()).await else {
+        return Ok(Value::Null);
+    };
+    copy_results(case, parent, None).await
+}
+
+async fn copy_results(
+    run: String,
+    parent: String,
+    receipt: Option<Value>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        export_results(Path::new(&run), Path::new(&parent), receipt.as_ref())
+            .map_err(|e| e.to_string())
+    })
     .await
+    .map_err(|e| e.to_string())?
+}
+
+fn export_results(run: &Path, selected: &Path, receipt: Option<&Value>) -> std::io::Result<Value> {
+    use std::fs;
+    use std::io::{Error, ErrorKind};
+
+    if !run.is_absolute() || !run.symlink_metadata()?.is_dir() {
+        return Err(Error::other("Invalid local run folder"));
+    }
+    let run = crate::project::canonical_local_path(run).map_err(Error::other)?;
+    let parent = crate::project::canonical_local_path(selected).map_err(Error::other)?;
+    if parent.starts_with(&run) {
+        return Err(Error::other(
+            "请选择运行目录之外的文件夹 / Choose a folder outside the run directory",
+        ));
+    }
+    let record = run.join(".colm-remote.json");
+    if !record.symlink_metadata()?.is_file() {
+        return Err(Error::other("Invalid remote run record"));
+    }
+    let record: Value = serde_json::from_slice(&fs::read(record)?)?;
+    if receipt.is_some_and(|r| r["job"] != record["job"] || r["server"] != record["host"]) {
+        return Err(Error::other("作业记录已变化 / Run record has changed"));
+    }
+    let name = record["case_name"].as_str().unwrap_or_default();
+    crate::project::validate_case_name(name).map_err(Error::other)?;
+    let mut history = run.clone();
+    for component in ["out", name, "history"] {
+        history.push(component);
+        if !history.symlink_metadata()?.is_dir() || history.canonicalize()? != history {
+            return Err(Error::other("Invalid local history directory"));
+        }
+    }
+
+    // Enumerate the local directory; never join a path supplied by a remote manifest.
+    let subset = receipt
+        .filter(|r| r["partial"] == true)
+        .map(|r| {
+            serde_json::from_value::<std::collections::BTreeSet<String>>(r["partial_files"].clone())
+        })
+        .transpose()?;
+    let mut sources = Vec::new();
+    for entry in fs::read_dir(&history)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "nc")
+            && subset.as_ref().is_none_or(|names| {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| names.contains(n))
+            })
+        {
+            sources.push(path);
+        }
+    }
+    let files = sources.len();
+    if files == 0
+        || subset.as_ref().is_some_and(|names| names.len() != files)
+        || receipt
+            .and_then(|r| r["downloaded_files"].as_u64())
+            .is_some_and(|n| n != files as u64)
+    {
+        return Err(Error::other(
+            "本机历史文件缺失或已变化 / Missing or changed local NetCDF results",
+        ));
+    }
+    for log in ["mksrfdata.log", "mkinidata.log", "colm.log"] {
+        let path = run.join(log);
+        if let Some(r) = receipt {
+            if !r["logs"]
+                .as_array()
+                .is_some_and(|logs| logs.iter().any(|v| v == log))
+            {
+                continue;
+            }
+        } else if !path.try_exists()? {
+            continue;
+        }
+        sources.push(path);
+    }
+
+    let mut index = 1;
+    let folder = loop {
+        let folder = if index == 1 {
+            format!("{name}-results")
+        } else {
+            format!("{name}-results-{index}")
+        };
+        match fs::create_dir(parent.join(&folder)) {
+            Ok(()) => break folder,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => index += 1,
+            Err(e) => return Err(e),
+        }
+    };
+    let destination = parent.join(&folder);
+    let output = destination.join("history");
+    let mut created = Vec::new();
+    let copy = || -> std::io::Result<()> {
+        fs::create_dir(&output)?;
+        for source in sources {
+            let meta = source.symlink_metadata()?;
+            if !meta.is_file() {
+                return Err(Error::other(format!(
+                    "Not a regular file: {}",
+                    source.display()
+                )));
+            }
+            let dir = if source.starts_with(&history) {
+                &output
+            } else {
+                &destination
+            };
+            let mut input = fs::File::open(&source)?;
+            let path = dir.join(source.file_name().unwrap());
+            let mut target = fs::File::create_new(&path)?;
+            created.push(path);
+            if std::io::copy(&mut input, &mut target)? != meta.len() {
+                return Err(Error::other("Source changed during export"));
+            }
+        }
+        Ok(())
+    };
+    if let Err(error) = copy() {
+        // Another application may have added files while the export was running.
+        for path in created {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_dir(output);
+        let _ = fs::remove_dir(destination);
+        return Err(error);
+    }
+    Ok(json!({"saved_dir": selected.join(folder), "files": files}))
 }
 
 #[cfg(test)]

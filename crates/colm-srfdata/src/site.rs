@@ -1367,7 +1367,7 @@ pub fn location(file: &Path) -> Result<Location> {
         );
     }
     Ok(Location {
-        lon,
+        lon: normalize_site_longitude(lon),
         lat,
         // 城市站点文件不带这一项 —— Urban-PLUMBER 的 21 个站一个都没有。
         // 建算例时按内核分类显式写 USGS=1 或 IGBP/PFT/PC=13；这里缺了不是错，
@@ -1495,7 +1495,7 @@ pub fn skeleton_with_mode(
     }
 
     let mut lon_var = f.add_variable::<f64>("longitude", &[])?;
-    lon_var.put_values(&[lon], netcdf::Extents::All)?;
+    lon_var.put_values(&[normalize_site_longitude(lon)], netcdf::Extents::All)?;
 
     let mut lat_var = f.add_variable::<f64>("latitude", &[])?;
     lat_var.put_values(&[lat], netcdf::Extents::All)?;
@@ -2653,7 +2653,7 @@ fn materialize_single_point_landtype(
     let _netcdf_guard = netcdf_write_lock().lock().unwrap();
     let mut file =
         netcdf::append(surface).with_context(|| format!("cannot append {}", surface.display()))?;
-    put_or_replace_values(&mut file, name, &[], &[landtype as f64], source)?;
+    put_or_replace_values(&mut file, name, &[], &[landtype], source)?;
     file.close()
         .with_context(|| format!("cannot close {}", surface.display()))
 }
@@ -2866,6 +2866,7 @@ fn materialize_single_point_eight_day_lai(
     );
 
     let _netcdf_guard = netcdf_write_lock().lock().unwrap();
+    reset_vegetation_axes(surface, Some(years), false)?;
     let mut file = netcdf::append(surface)
         .with_context(|| format!("cannot append single-point surface {}", surface.display()))?;
     ensure_lai_years(
@@ -2941,6 +2942,7 @@ fn materialize_single_point_monthly_lai(
     );
 
     let _netcdf_guard = netcdf_write_lock().lock().unwrap();
+    reset_vegetation_axes(surface, Some(years), false)?;
     let mut file = netcdf::append(surface)
         .with_context(|| format!("cannot append single-point surface {}", surface.display()))?;
     ensure_lai_years(
@@ -3141,6 +3143,12 @@ fn materialize_single_point_crop_fields(
     ensure!(!crop_types.is_empty(), "croptyp must not be empty");
 
     let plant = rawdata.join("plant_15s");
+    let replace_pft = missing_composition
+        && netcdf::open(surface)?
+            .dimension("pft")
+            .is_some_and(|dim| dim.len() != crop_types.len());
+    let missing_height = missing_height || replace_pft;
+    let missing_lai = missing_lai || replace_pft;
     let canopy_height = missing_height.then(|| {
         point_5x5_f64(
             &plant,
@@ -3205,6 +3213,11 @@ fn materialize_single_point_crop_fields(
     };
 
     let _netcdf_guard = netcdf_write_lock().lock().unwrap();
+    reset_vegetation_axes(
+        surface,
+        missing_lai.then_some(options.monthly_lai_years),
+        replace_pft,
+    )?;
     let mut file = netcdf::append(surface)
         .with_context(|| format!("cannot append single-point surface {}", surface.display()))?;
     ensure_dimension_with_len(&mut file, "pft", crop_types.len())?;
@@ -3357,6 +3370,12 @@ fn materialize_single_point_pft_fields(
         (classes, Vec::new())
     };
     ensure!(!classes.is_empty(), "pfttyp must not be empty");
+    let replace_pft = missing_composition
+        && netcdf::open(surface)?
+            .dimension("pft")
+            .is_some_and(|dim| dim.len() != classes.len());
+    let missing_height = missing_height || replace_pft;
+    let missing_lai = missing_lai || replace_pft;
     let canopy_height = missing_height.then(|| {
         point_5x5_f64(
             &plant,
@@ -3430,6 +3449,11 @@ fn materialize_single_point_pft_fields(
     };
 
     let _netcdf_guard = netcdf_write_lock().lock().unwrap();
+    reset_vegetation_axes(
+        surface,
+        missing_lai.then_some(options.monthly_lai_years),
+        replace_pft,
+    )?;
     let mut file = netcdf::append(surface)
         .with_context(|| format!("cannot append single-point surface {}", surface.display()))?;
     ensure_dimension_with_len(&mut file, "pft", classes.len())?;
@@ -3990,7 +4014,7 @@ fn write_urban_single_point_surface(
     let roof_denominator = 1.0 - water_raw;
     let road_denominator = 1.0 - roof_raw - water_raw;
     ensure!(
-        roof_denominator > 0.0 && road_denominator > 0.0,
+        roof_raw > 0.0 && roof_denominator > 0.0 && road_denominator > 0.0,
         "urban roof and water fractions leave no area for normalized urban geometry"
     );
     let building_hlr = if canyon_hwr {
@@ -4262,10 +4286,15 @@ fn values_i32(file: &netcdf::File, name: &str) -> Result<Vec<i32>> {
 }
 
 fn scalar_f64(file: &netcdf::File, name: &str) -> Result<f64> {
-    values_f64(file, name)?
+    let value = values_f64(file, name)?
         .into_iter()
         .next()
-        .context(format!("{name} is empty"))
+        .with_context(|| format!("{name} is empty"))?;
+    Ok(if name == "longitude" && value == 180.0 {
+        -180.0
+    } else {
+        value
+    })
 }
 
 fn scalar_i32(file: &netcdf::File, name: &str) -> Result<i32> {
@@ -4872,6 +4901,70 @@ fn ensure_dimension(f: &mut netcdf::FileMut, name: &str, len: usize) -> Result<(
     Ok(())
 }
 
+// NetCDF fixed dimensions cannot be resized. Rebuild only the unpublished working copy
+// when replacing a whole vegetation axis, leaving the supplied site file untouched.
+fn reset_vegetation_axes(surface: &Path, years: Option<&[i32]>, replace_pft: bool) -> Result<()> {
+    let input = netcdf::open(surface)?;
+    let replace_years = if let Some(years) = years {
+        input
+            .dimension("LAI_year")
+            .is_some_and(|axis| axis.len() != years.len())
+            || input
+                .variable("LAI_year")
+                .map(|v| v.get_values::<i32, _>(..))
+                .transpose()?
+                .is_some_and(|old| old != years)
+    } else {
+        false
+    };
+    if !replace_years && !replace_pft {
+        return Ok(());
+    }
+    let discard =
+        |name: &str| (replace_pft && name == "pft") || (replace_years && name == "LAI_year");
+    let staged = surface.with_extension("axes.nc");
+    let mut output = netcdf::create_with(
+        &staged,
+        netcdf::Options::NETCDF4 | netcdf::Options::NOCLOBBER,
+    )?;
+    let result = (|| -> Result<()> {
+        for attr in input.attributes() {
+            output.add_attribute(attr.name(), attr.value()?)?;
+        }
+        for dim in input.dimensions().filter(|d| !discard(&d.name())) {
+            output.add_dimension(&dim.name(), dim.len())?;
+        }
+        for variable in input.variables() {
+            let dims: Vec<_> = variable.dimensions().iter().map(|d| d.name()).collect();
+            let name = variable.name();
+            if discard(&name) || dims.iter().any(|d| discard(d)) {
+                continue;
+            }
+            if !matches!(
+                variable.vartype(),
+                NcVariableType::Int(_) | NcVariableType::Float(_) | NcVariableType::Char
+            ) {
+                continue;
+            }
+            crate::region::write_variable(&variable, &mut output, &name, &dims, &[], None)?;
+            if let Some(source) = source_attribute(&input, &name) {
+                output
+                    .variable_mut(&name)
+                    .context("missing copied variable")?
+                    .put_attribute("source", source)?;
+            }
+        }
+        output.close()?;
+        input.close()?;
+        std::fs::rename(&staged, surface)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(staged);
+    }
+    result
+}
+
 fn ensure_dimension_with_len(f: &mut netcdf::FileMut, name: &str, len: usize) -> Result<()> {
     if let Some(dimension) = f.dimension(name) {
         ensure!(
@@ -4920,7 +5013,7 @@ fn put_values<T: netcdf::NcTypeDescriptor>(
     Ok(())
 }
 
-fn source_attribute(f: &netcdf::FileMut, name: &str) -> Option<String> {
+fn source_attribute(f: &netcdf::File, name: &str) -> Option<String> {
     match f.variable(name)?.attribute("source")?.value().ok()? {
         netcdf::AttributeValue::Str(value) => Some(value),
         _ => None,

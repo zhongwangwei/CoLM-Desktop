@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useApp } from '../../lib/app-state';
+import { assistantOpenKey } from '../../lib/shell-layout';
 import { usePageContract } from '../../lib/guide';
 import { invokeJson } from '../../lib/ipc';
 import {
@@ -70,7 +71,7 @@ function ModelCacheCard({ t }: { t: (zh: string, en: string) => string }) {
         ),
       );
       if (!result) return;
-      await refreshVersions();
+      await refreshVersions(result.deleted);
       setReport(null);
       setMessage({
         kind: 'forced',
@@ -148,7 +149,8 @@ function ModelCacheCard({ t }: { t: (zh: string, en: string) => string }) {
 export default function SettingsPage() {
   const { state, update, navigate } = useApp();
   const t = (zh: string, en: string) => (state.language === 'en' ? en : zh);
-  const assistantSettings = () => update({ assistantOpen: true, assistantSettingsOpen: true });
+  const assistantSettings = () =>
+    update({ [assistantOpenKey(window.innerWidth)]: true, assistantSettingsOpen: true });
   usePageContract({
     title: t('设置', 'Settings'),
     step: 'settings',

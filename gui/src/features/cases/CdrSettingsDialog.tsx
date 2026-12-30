@@ -30,17 +30,17 @@ type Props = {
 
 // 编辑中允许清空必填数值，失焦时恢复最近一次有效值。
 function NumberInput({ value, onChange, ...props }: ComponentProps<typeof Input>) {
-  const [empty, setEmpty] = useState(false);
+  const [text, setText] = useState<string | null>(null);
   return (
     <Input
       {...props}
       type="number"
-      value={empty ? '' : value}
-      onBlur={() => setEmpty(false)}
+      value={text ?? value}
+      onBlur={() => setText(null)}
       onChange={(event) => {
-        const blank = event.target.value === '';
-        setEmpty(blank);
-        if (!blank) onChange?.(event);
+        const next = event.target.value;
+        setText(next);
+        if (next !== '' && Number.isFinite(Number(next))) onChange?.(event);
       }}
     />
   );

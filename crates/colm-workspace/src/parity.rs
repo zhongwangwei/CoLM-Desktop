@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
+use colm_case::layout::rebase_paths;
 use serde::Serialize;
 
 use crate::build::{run_logged, Outcome};
@@ -15,12 +16,18 @@ use crate::layout::{now, Workspace};
 fn skipped(name: &str) -> bool {
     matches!(
         name,
-        "out" | "stages.json" | ".colm-remote.json" | ".colm-fetch.json"
+        "out" | "runs" | "stages.json" | ".colm-remote.json" | ".colm-fetch.json"
     ) || name.starts_with(".colm-")
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    if from.is_dir() {
+    let kind = std::fs::symlink_metadata(from)?.file_type();
+    ensure!(
+        kind.is_dir() || kind.is_file(),
+        "expected regular files and directories in case: {}",
+        from.display()
+    );
+    if kind.is_dir() {
         std::fs::create_dir_all(to)?;
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
@@ -53,28 +60,6 @@ fn case_prefixes(src: &Path) -> Result<Vec<String>> {
     Ok(prefixes)
 }
 
-fn rebase_paths(text: &str, prefixes: &[String], new: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
-    for (index, _) in text.match_indices(['\'', '"']) {
-        let start = index + 1;
-        if start < copied {
-            continue;
-        }
-        if let Some(prefix) = prefixes.iter().find(|prefix| {
-            text[start..]
-                .strip_prefix(prefix.as_str())
-                .is_some_and(|rest| rest.starts_with(['/', '\\', '\'', '"']))
-        }) {
-            out.push_str(&text[copied..start]);
-            out.push_str(new);
-            copied = start + prefix.len();
-        }
-    }
-    out.push_str(&text[copied..]);
-    out
-}
-
 /// 复制算例（不带输出），并把 namelist 里的旧算例路径换成新路径，这样副本的输出写到副本里。
 pub fn copy_case(src: &Path, dst: &Path) -> Result<()> {
     ensure!(
@@ -82,7 +67,16 @@ pub fn copy_case(src: &Path, dst: &Path) -> Result<()> {
         "{} has no case.nml",
         src.display()
     );
-    std::fs::create_dir_all(dst)?;
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+        ensure!(
+            !std::path::absolute(parent)?
+                .canonicalize()?
+                .starts_with(src.canonicalize()?),
+            "case copy must be outside the source case"
+        );
+    }
+    std::fs::create_dir(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -96,7 +90,7 @@ pub fn copy_case(src: &Path, dst: &Path) -> Result<()> {
         let path = entry?.path();
         if path.extension().is_some_and(|e| e == "nml") {
             let text = std::fs::read_to_string(&path)?;
-            std::fs::write(&path, rebase_paths(&text, &olds, &new))?;
+            std::fs::write(&path, rebase_paths(&text, &olds, &new)?)?;
         }
     }
     Ok(())
@@ -104,34 +98,12 @@ pub fn copy_case(src: &Path, dst: &Path) -> Result<()> {
 
 /// 把算例副本的 history 频率改成每个时间步写一次（只看最早几条记录的对齐检查要用）。
 pub fn set_history_every_step(case: &Path) -> Result<()> {
-    let path = case.join("case.nml");
-    let text = std::fs::read_to_string(&path)?;
-    let mut changed = false;
-    let rewritten: Vec<String> = text
-        .lines()
-        .map(|line| {
-            if line.trim_start().starts_with("DEF_HIST_FREQ") {
-                changed = true;
-                "   DEF_HIST_FREQ = 'TIMESTEP'".to_owned()
-            } else {
-                line.to_owned()
-            }
-        })
-        .collect();
-    ensure!(changed, "case.nml has no DEF_HIST_FREQ to change");
-    std::fs::write(&path, rewritten.join("\n") + "\n")?;
-    Ok(())
+    colm_case::layout::set_history_every_step(&case.join("case.nml"))
 }
 
 /// `case.nml` 里的 `DEF_CASE_NAME`。
 pub fn case_name(case: &Path) -> Result<String> {
-    let text = std::fs::read_to_string(case.join("case.nml"))
-        .with_context(|| format!("cannot read {}/case.nml", case.display()))?;
-    text.lines()
-        .find(|l| l.trim_start().starts_with("DEF_CASE_NAME"))
-        .and_then(|l| l.split('\'').nth(1))
-        .map(str::to_owned)
-        .context("case.nml has no DEF_CASE_NAME")
+    colm_case::case_name(&case.join("case.nml"))
 }
 
 /// 下一个空的 `runs/<编号>/` 目录。
@@ -140,11 +112,11 @@ pub fn new_run_dir(workspace: &Workspace) -> Result<PathBuf> {
     let mut id = now();
     loop {
         let dir = workspace.runs().join(id.to_string());
-        if !dir.exists() {
-            std::fs::create_dir_all(&dir)?;
-            return Ok(dir);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => id += 1,
+            Err(error) => return Err(error.into()),
         }
-        id += 1;
     }
 }
 

@@ -3345,8 +3345,10 @@ test('choosing a server prepares its engine in the background and says when it i
   p.render();
   const reading = () => p.element('TaskCard').props as Record<string, unknown>;
   assert.equal(reading().title, '正在从 compute 读取站点');
-  assert.deepEqual([reading().step, reading().waited], [0, '已用 0 秒']);
-  assert.match(String(reading().detail), /先等 compute 上的计算引擎编译完成/);
+  assert.equal(reading().waited, '已用 0 秒');
+  assert.equal(reading().steps, undefined);
+  assert.match(String(reading().detail), /优先使用服务器上兼容的站点读取程序/);
+  assert.ok(p.calls.some((call) => call.command === 'remote_scan_sites'));
   t.mock.timers.tick(3000);
   p.render();
   assert.equal(reading().waited, '已用 3 秒');
@@ -3360,7 +3362,6 @@ test('choosing a server prepares its engine in the background and says when it i
   assert.match(readyText, /snap-abc/, 'the ready note names the source snapshot');
   assert.match(readyText, /复用服务器上为源码快照/, 'cached=true is reported as a reuse');
   assert.match(readyText, /没有重新编译/);
-  assert.equal(reading().step, 1);
   assert.match(String(reading().detail), /正在从 compute 读取站点与强迫场覆盖时段/);
   await p.remount();
   assert.equal(p.calls.filter((call) => call.command === 'remote_prepare_engine').length, 1);
@@ -3429,7 +3430,7 @@ test('a failed engine preparation is shown and reading sites names the server', 
   void p.click('new-scan');
   p.render();
   const reading = p.element('TaskCard').props as Record<string, unknown>;
-  assert.equal(reading.step, 1, 'a failed preparation is not waited for');
+  assert.equal(reading.steps, undefined, 'a failed preparation is not waited for');
   assert.match(String(reading.detail), /正在从 compute 读取站点与强迫场覆盖时段/);
 });
 
@@ -5973,4 +5974,81 @@ test('a capability change removes unsupported enabled history overrides from the
   const values = p.element('HistoryVariablesCard').props.values as Record<string, string>;
   assert.equal(values['DEF_hist_vars%volresv'], undefined);
   assert.equal(values['DEF_hist_vars%fsena'], '.true.');
+});
+
+test('return from resource setup preserves manual folders, project identity and draft policy', async () => {
+  for (const host of ['', 'compute']) {
+    const defaults = {
+      project_dir: '/resource-default',
+      rawdata_dir: '',
+      runtime_dir: '',
+      forcing_dir: '',
+    };
+    const p = page(
+      'NewCasePage',
+      { form: { ...form, host, root: '/manual' }, sites: [site], step: 1, recordDraft: false },
+      [site],
+      initialValues,
+      { servers: [{ ...runServer, ...defaults }], local: defaults },
+    );
+    await p.mount();
+    assert.equal(p.render().fields.find((x) => x.id === 'new-root')?.value, '/manual');
+    p.set('new-name', 'keep-my-name');
+    p.set('new-root', '/edited');
+    await p.click('new-run-resources');
+    assert.equal((p.state.newCaseSeed as { recordDraft?: boolean }).recordDraft, false);
+    await p.remount();
+    assert.equal(p.render().fields.find((x) => x.id === 'new-root')?.value, '/edited');
+    assert.equal(p.render().fields.find((x) => x.id === 'new-name')?.value, 'keep-my-name');
+    assert.equal(p.calls.filter((x) => x.command === 'new_simulation_draft_save').length, 0);
+  }
+});
+
+test('a blocked resources visit never leaves a pending simulation return', async () => {
+  for (const name of ['NewCasePage', 'CasesPage'] as const) {
+    const p = page(name, undefined, [site], initialValues, { navigate: () => false });
+    await p.mount();
+    if (name === 'CasesPage') await p.goto('case-step-1');
+    await p.click(name === 'CasesPage' ? 'case-run-resources' : 'new-run-resources');
+    assert.equal(p.state.simulationReturn, null);
+    assert.equal(p.state.newCaseSeed, null);
+  }
+});
+
+test('returning to a changed work root prepares that engine without overriding the chosen project folder', async () => {
+  const server = { ...runServer, project_dir: '/default' };
+  const p = page(
+    'NewCasePage',
+    { form: { ...form, host: 'compute' }, sites: [site], step: 1 },
+    [site],
+    initialValues,
+    { servers: [server] },
+  );
+  await p.mount();
+  p.set('new-root', '/my-projects');
+  await p.click('new-run-resources');
+  server.root = '/new/work';
+  await p.remount();
+  assert.equal(p.calls.filter((x) => x.command === 'remote_prepare_engine').length, 2);
+  assert.equal(p.render().fields.find((x) => x.id === 'new-root')?.value, '/my-projects');
+});
+
+test('output and forcing attachment failures appear in the case editor', async () => {
+  const p = page('CasesPage', undefined, [site], initialValues, { pickFolder: '/other' });
+  await p.mount();
+  for (const [action, command] of [
+    ['case-output-dir', 'redirect_output_dir'],
+    ['case-cbl-file', 'configure_cbl_batch'],
+    ['case-ozone-file', 'configure_ozone_batch'],
+  ]) {
+    await p.goto(action === 'case-output-dir' ? 'case-step-1' : 'case-step-3');
+    const button = p.elements.find((e) => e.props.action === action);
+    assert.ok(button, action);
+    await assert.rejects((button.props.onClick as () => Promise<unknown>)(), new RegExp(command));
+    p.render();
+    assert.ok(
+      notices(p).some((n) => n.includes(command)),
+      command,
+    );
+  }
 });

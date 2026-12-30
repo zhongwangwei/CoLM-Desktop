@@ -41,13 +41,13 @@ fn load(path: &Path) -> Result<BTreeMap<String, String>> {
 }
 
 fn save(path: &Path, keys: &BTreeMap<String, String>) -> Result<()> {
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
     // 先建 0600 的临时文件再写内容、换名，任何时刻都不会出现所有人可读的 Key（B-09）。
-    let temp = path.with_extension("json.tmp");
+    let temp = path.with_extension(format!("json.{}.tmp", crate::bridge::random_hex(12)));
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

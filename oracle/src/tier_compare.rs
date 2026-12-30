@@ -81,28 +81,8 @@ pub fn compare_within(
         .with_context(|| format!("cannot open {}", produced_path.display()))?;
     let mut report = TierReport::default();
 
-    for dimension in golden.dimensions() {
-        let name = dimension.name();
-        match produced.dimension(&name) {
-            Some(other) if other.len() == dimension.len() => {}
-            Some(other) => report.schema_problems.push(format!(
-                "dimension {name}: golden {} vs produced {}",
-                dimension.len(),
-                other.len()
-            )),
-            None => report
-                .schema_problems
-                .push(format!("dimension only in golden: {name}")),
-        }
-    }
-    for dimension in produced.dimensions() {
-        if golden.dimension(&dimension.name()).is_none() {
-            report
-                .schema_problems
-                .push(format!("dimension only in produced: {}", dimension.name()));
-        }
-    }
-    report.dimensions = golden.dimensions().count();
+    report.dimensions =
+        crate::judge::compare_dimensions(&golden, &produced, &mut report.schema_problems);
 
     crate::judge::compare_attrs(
         "global",

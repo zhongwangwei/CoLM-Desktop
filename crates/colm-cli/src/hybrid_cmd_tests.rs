@@ -95,8 +95,21 @@ fn installing_a_native_mlp_writes_a_loadable_config_and_checks_its_shape() {
         "--force",
         "1",
     ];
+    let original = std::fs::read_to_string(case.join("hybrid.toml")).unwrap();
     assert!(cmd_hybrid_install(&opts(&mismatch)).is_err());
-    assert!(!case.join("hybrid.toml").exists());
+    // A failed replacement with a different file of the same name must leave the
+    // previous weights loadable, not merely preserve the configuration text.
+    std::fs::write(&source, "invalid").unwrap();
+    let mut replace = args.to_vec();
+    replace.extend(["--force", "1"]);
+    assert!(cmd_hybrid_install(&opts(&replace)).is_err());
+    let restored = colm_hybrid::HybridConfig::load(&case.join("hybrid.toml")).unwrap();
+    colm_hybrid::Mlp::load(restored.slots[0].model.as_deref().unwrap()).unwrap();
+    assert_eq!(std::fs::read_dir(case.join("models")).unwrap().count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(case.join("hybrid.toml")).unwrap(),
+        original
+    );
 }
 
 #[test]

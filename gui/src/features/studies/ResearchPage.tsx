@@ -1652,7 +1652,7 @@ export default function ResearchPage({ active = true }: { active?: boolean }) {
         throw e;
       }
     });
-  function cancelWriteBack() {
+  const cancelWriteBack = useCallback(() => {
     const w = writing;
     setWriting(null);
     // 为这次写入新建的草稿还什么都没写，取消就删掉，不留空草稿。
@@ -1660,7 +1660,7 @@ export default function ResearchPage({ active = true }: { active?: boolean }) {
       void invokeJson('model_delete_draft', { id: w.draft.id, deleteWorkspace: false }).catch(
         () => {},
       );
-  }
+  }, [writing]);
   const confirmWriteBack = async (chosen: [string, string | null, number | null][]) => {
     const w = writing;
     if (!w) return null;
@@ -3155,8 +3155,9 @@ export default function ResearchPage({ active = true }: { active?: boolean }) {
   // 研究页离开后只是被隐藏，写回对话框挂在 body 上（Radix Portal），会浮在新页面上并锁住焦点
   //（GUI 审查 R12/C-10）。离开就关掉；草稿此时还没写，回来重新点"写入"即可。
   useEffect(() => {
-    if (!active) setWriting(null);
-  }, [active]);
+    // 确认写入期间等后端返回，成功后不再删除已经写入的草稿。
+    if (!active && writing && !busy) cancelWriteBack();
+  }, [active, writing, busy, cancelWriteBack]);
   // 不确定性研究跑完就读敏感性，不用再从结果文件下拉框里找 importance.json。默认看目标函数，
   // 勾上影响最大的前三个（影响为 0 的不勾）。
   const hasImportance = (envelope?.results ?? []).some(
@@ -5981,7 +5982,7 @@ export default function ResearchPage({ active = true }: { active?: boolean }) {
           </div>
         </Dialog>
       )}
-      {writing && (
+      {active && writing && (
         <StudyImportDialog
           preview={writing}
           overlay={writing.draft.overlay}

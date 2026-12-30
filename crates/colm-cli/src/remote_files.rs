@@ -22,7 +22,11 @@ try:
             if not safe(entry.name):
                 skipped += 1
                 continue
-            entries.append(dict(name=entry.name, path=os.path.join(path, entry.name), directory=entry.is_dir()))
+            try:
+                is_dir = entry.is_dir()
+            except OSError:
+                is_dir = False
+            entries.append(dict(name=entry.name, path=os.path.join(path, entry.name), directory=is_dir))
     entries.sort(key=lambda entry: (not entry['directory'], entry['name'].casefold(), entry['name']))
     parent = os.path.dirname(path)
     print(json.dumps(dict(path=path, parent=None if parent == path else parent, entries=entries, truncated=truncated, skipped=skipped)))
@@ -273,6 +277,7 @@ mod tests {
         std::fs::write(path.join("file.nc"), "").unwrap();
         std::fs::write(path.join("bad\nname"), "").unwrap();
         std::os::unix::fs::symlink("directory", path.join("linked")).unwrap();
+        std::os::unix::fs::symlink("cyclic", path.join("cyclic")).unwrap();
         let output = Command::new("bash")
             .args(["-c", &browse_script(path.to_str().unwrap()).unwrap()])
             .current_dir(&root)
@@ -285,7 +290,9 @@ mod tests {
         assert_eq!(value["truncated"], false);
         assert_eq!(value["entries"][1]["name"], "linked");
         assert_eq!(value["entries"][1]["directory"], true);
+        assert_eq!(value["entries"][2]["name"], "cyclic");
         assert_eq!(value["entries"][2]["directory"], false);
+        assert_eq!(value["entries"][3]["directory"], false);
         assert!(!root.join("INJECTED").exists());
         assert!(!execute(path.join("missing").to_str().unwrap())
             .status

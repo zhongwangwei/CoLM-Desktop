@@ -639,16 +639,20 @@ pub(crate) fn write_spatial_lct_cold_time_restart_with_urban(
         .map(|(&value, &depth)| if value == 4 { depth * 1000.0 } else { 0.0 })
         .collect::<Vec<_>>();
 
-    // `zwt_stand = min(80, max(0, zwt + 1))`（`MOD_Initialize.F90`）在这一行时 `zwt` 只有读了初始土壤才有值，
-    // 否则还是分配时的 `spval`，夹出来是 0（与单点相同；g1irr 纯 Fortran 实测全为 0）。
-    let standard_water_table_depth = if config.observations.soil.is_some() {
-        water_table
-            .iter()
-            .map(|zwt| (zwt + 1.0).clamp(0.0, 80.0))
-            .collect::<Vec<_>>()
-    } else {
-        vec![0.0; water_table.len()]
-    };
+    // Before cold-start defaults, only observed soil or a valid water table initializes zwt.
+    let standard_water_table_depth = water_table
+        .iter()
+        .enumerate()
+        .map(|(patch, zwt)| {
+            if observed.soil.is_some()
+                || (kind[patch] <= 1 && observed.water_table_m[patch].is_some())
+            {
+                (zwt + 1.0).clamp(0.0, 80.0)
+            } else {
+                0.0
+            }
+        })
+        .collect::<Vec<_>>();
     let irrigation_fields = config
         .crop
         .and_then(|crop| crop.irrigation_fields(&standard_water_table_depth));
@@ -959,7 +963,9 @@ fn read_observed_water_table(
     // than deriving cells from lat/lon centers.
     let grid = MapGrid::from_explicit_edges(&file)?;
     let field = map_field_time_3d(&file, "wtd", month, &grid)?;
-    AreaMapping::new(&grid, pixels)?.average(&field)
+    let mut mapping = AreaMapping::new(&grid, pixels)?;
+    mapping.exclude_invalid(field.validity())?;
+    mapping.average(&field)
 }
 
 fn read_monthly(config: SpatialLctTimeConfig<'_>, variable: &str, month: u8) -> Result<Vec<f64>> {

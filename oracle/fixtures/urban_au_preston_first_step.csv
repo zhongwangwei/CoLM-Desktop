@@ -1,10 +1,10 @@
 # AU-Preston first UrbanVegFlux call, 1992-12-31 23:30 -> 1993-01-01 00:00.
-# Raw IEEE754 inputs captured in Linux job codex-8858ee081a714e39843cfe898e8ac160.
-# Both same-language probes reproduced every numeric first-step restart variable.
-# Expected diagnostics are original GNU Fortran15.2 x86_64 non-FMA outputs from
-# codex-25e94964c26b4ba58c8a8b95bd5a9ad1. qref is normalized by saturation at tref.
-# WUE is disabled; lambda=1000 is the actual Rust caller value (Fortran leaves
-# that unused parameter at zero). No caller input was forced equal for this case.
+# Captured inputs from codex-8858ee081a714e39843cfe898e8ac160.
+# WUE is disabled. Its unused lambda is 1000 as in the original Rust caller.
+# qref is normalized by saturation at tref.
+# expected_* replayed with vendor UrbanVegFlux, GNU Fortran 15.2 Linux x86_64, non-FMA.
+# oracle/scripts/test_urban_vegetated_flux_reference.py --preston-output DIR
+# Cheng & Brutsaert (2005) replay job codex-e6531846d9b142e899874316739fbddc.
 key,bits
 thm,407290b4e1cac083
 th,4072881a05e654b7
@@ -166,6 +166,6 @@ wue_lambda_override,bff0000000000000
 ball_berry_slope_override,bff0000000000000
 ball_berry_intercept_override,bff0000000000000
 nurb,4008000000000000
-expected_qstar,3ede76e183be22f3
-expected_rst,4053f5b4e213d18e
-expected_qref,3fee145878ed87a2
+expected_qstar,bed40cbeef16b92b
+expected_rst,40539969a39fbb0a
+expected_qref,3fee69c7912ef600

@@ -147,8 +147,7 @@ function siteInfo(s: Site, t: (zh: string, en: string) => string) {
   };
 }
 
-// Engines already confirmed on a server this session, keyed by host and model revision.
-// The engine only changes with the app's own source, so one confirmation per session is enough.
+// A saved alias may be redirected to a different account or work root during this session.
 const preparedEngines = new Set<string>();
 type EngineState = {
   host: string;
@@ -168,7 +167,7 @@ export default function NewCasePage() {
   const { state, update, openCase, navigate, notify, trackPendingSave } = useApp(),
     en = state.language === 'en',
     t = (zh: string, english: string) => (en ? english : zh);
-  const seed = state.newCaseSeed;
+  const seed = useRef(state.newCaseSeed).current;
   const initialRoot = seed?.form?.root ?? state.root ?? '',
     initialName = seed?.form?.name ?? '';
   const initialLandcover = seed?.form?.landcover ?? '';
@@ -244,9 +243,13 @@ export default function NewCasePage() {
   const [localData, setLocalData] = useState<DataDefaults | null>(null);
   useEffect(() => {
     let current = true;
+    setServers(null);
     invoke<{ servers: Server[]; local?: DataDefaults }>('remote_config', {})
       .then((config) => {
         if (!current) return;
+        setResourceError('');
+        filledDefaults.current = null;
+        filledKind.current = '';
         setServers(config.servers);
         setLocalData({
           project_dir: '',
@@ -268,22 +271,23 @@ export default function NewCasePage() {
   }, []);
   // 每选定一次运行位置，用计算资源里登记的默认数据路径填一次空着的框。
   const filledDefaults = useRef<string | null>(null);
-  const seededRoot = !!seed?.form?.root;
+  const automaticRoot = useRef<string | null>(seed?.form?.root ? null : initialRoot);
   useEffect(() => {
     if (servers === null || localData === null || filledDefaults.current === form.host) return;
     const defaults = form.host ? servers.find((server) => server.host === form.host) : localData;
     if (!defaults) return;
-    // A project folder handed over by the page that opened this one stays; otherwise the
-    // resource's default project folder replaces the last-used one.
-    const keepRoot = !form.host && filledDefaults.current === null && seededRoot;
+    // Only replace a suggested path. A resumed or manually edited folder wins on either host.
+    const previous = automaticRoot.current;
+    const suggested = defaults.project_dir || previous;
+    if (previous !== null) automaticRoot.current = suggested;
     filledDefaults.current = form.host;
     setForm((old) => ({
       ...old,
-      root: keepRoot ? old.root : defaults.project_dir || old.root,
+      root: old.root === previous ? (suggested ?? old.root) : old.root,
       rawdata: old.rawdata || defaults.rawdata_dir || '',
       runtime: old.runtime || defaults.runtime_dir || '',
     }));
-  }, [form.host, servers, localData, seededRoot]);
+  }, [form.host, servers, localData]);
   async function rememberDataPaths(spatial: boolean) {
     const paths = {
       project: form.root.trim() || null,
@@ -707,8 +711,16 @@ export default function NewCasePage() {
   }, [multiResults, siteDrafts]);
   // Prepare the server engine as soon as a server is chosen. After an app update the server
   // compiles a matching engine for a few minutes; doing it here keeps that wait off
-  // "Read sites" and case creation, which share the same server-side build lock.
-  const engineKey = form.host ? `${form.host}\n${JSON.stringify(state.versionRef ?? null)}` : '';
+  // case creation. Site scans can also reuse a compatible reader during the build.
+  const engineKey = resourceServer
+    ? JSON.stringify([
+        form.host,
+        resourceServer.username,
+        resourceServer.port,
+        resourceServer.root,
+        state.versionRef,
+      ])
+    : '';
   useEffect(() => {
     if (!engineKey || preparedEngines.has(engineKey)) {
       setEngine(null);
@@ -1040,6 +1052,10 @@ export default function NewCasePage() {
       setForm((old) => ({ ...old, site: '', met: '' }));
     }
     if (k === 'host' && v !== form.host) {
+      const root = v
+        ? (servers?.find((server) => server.host === v)?.root ?? '')
+        : (state.root ?? '');
+      automaticRoot.current = root;
       ++sequence.current;
       ++scanToken.current;
       setScanning(false);
@@ -1062,7 +1078,7 @@ export default function NewCasePage() {
       setForm((old) => ({
         ...old,
         host: v,
-        root: v ? (servers?.find((server) => server.host === v)?.root ?? '') : (state.root ?? ''),
+        root,
         sitedir: '',
         forcingdir: '',
         site: '',
@@ -1210,20 +1226,16 @@ export default function NewCasePage() {
       if (alive.current) setBusy(false);
     }
   }
-  // 读取站点在服务器上可能先等引擎编完（几分钟）、再逐个打开站点与强迫场文件（几十秒到一两分钟）；
-  // 只写"正在读取站点…"时用户看不出在等什么（land02，2026-10-19）。
-  const scanWaitsForEngine =
-    !!form.host && !!engine && (engine.phase === 'checking' || engine.phase === 'building');
   function scanLabel() {
     if (!form.host)
       return t(
         '正在逐个打开站点文件和对应的强迫场，核对能覆盖的时段…',
         'Opening each site file and its forcing to check the period they cover…',
       );
-    return scanWaitsForEngine
+    return engineBusy && engine?.host === form.host
       ? t(
-          `先等 ${form.host} 上的计算引擎编译完成（进度见上方），之后在服务器上读取站点与强迫场覆盖时段。`,
-          `Waiting for the engine on ${form.host} to finish compiling (progress above); then sites and forcing coverage are read there.`,
+          `优先使用服务器上兼容的站点读取程序，核对站点与强迫场覆盖时段。仅在没有兼容程序时等待 ${form.host} 的计算引擎就绪。`,
+          `Checking sites and forcing coverage with a compatible reader if available. Only waiting for the engine on ${form.host} if no compatible reader is available.`,
         )
       : t(
           `正在从 ${form.host} 读取站点与强迫场覆盖时段：在服务器上逐个打开站点文件和对应的强迫场，核对能覆盖的时段；站点多时要几十秒到一两分钟。`,
@@ -1677,10 +1689,12 @@ export default function NewCasePage() {
     return leaveForConfiguration('versions', 4);
   }
   function leaveForConfiguration(route: 'resources' | 'versions', returnStep: SimulationStep) {
+    if (!navigate(route)) return false;
     update({
       ...(route === 'versions' ? { versionsView: 'create' as const } : {}),
       newCaseSeed: {
         ...wizardSeed(returnStep),
+        recordDraft: draft.current.record,
         ...(draft.current.id ? { draftId: draft.current.id } : {}),
       },
       simulationReturn: {
@@ -1689,7 +1703,7 @@ export default function NewCasePage() {
         ...(route === 'resources' ? { resourceHost: form.host } : {}),
       },
     });
-    return navigate(route);
+    return true;
   }
   function changeCaseOptions(patch: CaseOptionPatch) {
     setError('');
@@ -2944,12 +2958,6 @@ export default function NewCasePage() {
               : t('正在读取站点', 'Reading sites')
           }
           waited={t(`已用 ${waited(scanSince)}`, `${waited(scanSince)} so far`)}
-          steps={
-            form.host
-              ? [t('准备计算引擎', 'Engine'), t('读取站点与覆盖时段', 'Read sites and coverage')]
-              : undefined
-          }
-          step={scanWaitsForEngine ? 0 : 1}
           detail={scanLabel()}
           hint={t('读取期间可以继续填写其它设置。', 'Other settings stay editable meanwhile.')}
           action={

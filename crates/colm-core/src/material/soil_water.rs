@@ -9,11 +9,7 @@
 //!
 //! 静态湿地走 [`material_wetland`]（`soil_water/wetland.rs`）。
 //!
-//! # 尚未移植
-//! 分馏（`material_fractionation_active`）与同位素的土壤/雪层扩散属于下一阶段：只要某个
-//! 输运材料会走到这些分支，入口就返回错误、什么都不改。非同位素材料（溶质）在
-//! `DEF_ISO_SOIL_VAPOR_DIFFUSION` 打开时的气相扩散**已移植**——上游对未登记分馏物理
-//! 的材料取 `diff_ratio = alpha = 1`、液相自扩散系数 0。
+//! 土壤孔隙和雪层的气相扩散仅用于水同位素。非挥发溶质不随水汽迁移。
 //!
 //! # 层下标
 //! 雪+土的数组是 `[f64; SOISNO_LAYERS]`（Fortran `-4..=10`，用 [`soisno_slot`] 取，只读
@@ -178,7 +174,7 @@ pub struct SoilWaterInput<'a> {
     pub qgtop_solver: Option<f64>,
     /// `tleaf`：植物回流的凝结比值与叶片 NSS。
     pub tleaf: Option<f64>,
-    /// `t_soisno(snl+1:nl_soil)`：`layer_temp`（溶质气相扩散用）。
+    /// `t_soisno(snl+1:nl_soil)`：`layer_temp`（同位素气相扩散用）。
     pub t_soisno: Option<&'a [f64; SOISNO_LAYERS]>,
     /// `forc_q`：分馏的近地面相对湿度。
     pub forc_q: Option<f64>,
@@ -847,6 +843,13 @@ pub fn material_soil_water(
             surface_base_balance -= late_surface_water;
         }
 
+        // 早期地表池只承担已有水量，余下径流在洪水混合后按新浓度输出。
+        let (early_runoff_water, flood_overflow_water) =
+            if flood_water > 0.0 && early_runoff_water > surface_base_water {
+                (surface_base_water, early_runoff_water - surface_base_water)
+            } else {
+                (early_runoff_water, 0.0)
+            };
         let top_boundary_out_water = dt * (-input.qinfl).max(0.0);
         if top_boundary_out_water > TRC_TINY {
             let qgtop_est = match input.qgtop_solver {
@@ -861,14 +864,27 @@ pub fn material_soil_water(
                 // （饱和土柱向上渗出时），全记成蒸发会多蒸掉材料，余下的是普通的
                 // 向上渗出（upstream-bugs #78，vendor 同步修）。
                 top_soil_evap_water = top_boundary_out_water.min(eff_qseva * dt);
+                let evap_pool_water = water_shadow[0].max(0.0).min(top_soil_evap_water);
                 let flux = ctx.atmospheric_loss_soil_surface(
                     p.wliq_soisno[s(1)],
                     water_shadow[0].max(0.0),
-                    top_soil_evap_water,
+                    evap_pool_water,
                     layer_temp(1),
                 );
+                let deficit = if !nonvolatile && top_soil_evap_water > evap_pool_water {
+                    (top_soil_evap_water - evap_pool_water)
+                        * ctx.soil_evap_ratio(ratio_layer[0], layer_temp(1))
+                } else {
+                    0.0
+                };
+                upflow_deferred += deficit;
                 p.wliq_soisno[s(1)] -= flux;
-                state.book_evap_loss(itrc, flux, top_soil_evap_water, EvapKind::SoilEvaporation);
+                state.book_evap_loss(
+                    itrc,
+                    flux + deficit,
+                    top_soil_evap_water,
+                    EvapKind::SoilEvaporation,
+                );
                 water_shadow[0] -= top_soil_evap_water;
                 top_boundary_out_water - top_soil_evap_water
             } else {
@@ -886,7 +902,7 @@ pub fn material_soil_water(
                     trc_soil_upflow = trc_soil_upflow.min(available);
                     p.wliq_soisno[s(1)] -= trc_soil_upflow;
                 } else if trc_soil_upflow > available {
-                    upflow_deferred = trc_soil_upflow - available;
+                    upflow_deferred += trc_soil_upflow - available;
                     p.wliq_soisno[s(1)] -= available;
                 } else {
                     p.wliq_soisno[s(1)] -= trc_soil_upflow;
@@ -1061,7 +1077,7 @@ pub fn material_soil_water(
                 late_material = (flood[itrc] + late_material) - flood_ground_evap_material;
                 late_scale = (flood[itrc].abs() + late_scale) + flood_ground_evap_material.abs();
             }
-            let late_water = flood_destination_water;
+            let late_water = flood_destination_water + flood_overflow_water;
             let isotope_microcarrier = is_isotope
                 && late_water > 0.0
                 && late_material > TRC_TINY
@@ -1070,6 +1086,13 @@ pub fn material_soil_water(
                 if nonvolatile && p.surface_residue > TRC_TINY {
                     late_material = p.surface_residue + late_material;
                     p.surface_residue = 0.0;
+                }
+                if nonvolatile {
+                    material.equilibrate_dissolved(
+                        late_water,
+                        &mut late_material,
+                        &mut p.surface_solid,
+                    );
                 }
                 late_ratio = late_material.max(0.0) / late_water;
             } else {
@@ -1090,10 +1113,15 @@ pub fn material_soil_water(
         }
         p.wdsrf = late_ratio * wdsrf_pos;
 
+        let overflow_material = flood_overflow_water * late_ratio;
+        if flood_overflow_water > TRC_TINY {
+            book_rsur(state, itrc, overflow_material);
+        }
         let mut pending_surface_material = 0.0;
         if late_surface_water > TRC_TINY {
-            pending_surface_material = (-dt)
+            pending_surface_material = ((-dt)
                 .contract(late_ratio * input.qinfl.max(0.0), trc_pool_total)
+                - overflow_material)
                 .max(0.0);
         }
 
@@ -1202,7 +1230,13 @@ pub fn material_soil_water(
             }
             if (1..=nl).all(|j| {
                 let t = p.wliq_soisno[s(j)];
-                t >= -1.0e-12 * through[soil_slot(j)] || t >= trc_before[soil_slot(j)]
+                let k = soil_slot(j);
+                t >= -1.0e-12 * through[k]
+                    || t >= trc_before[k]
+                    || (is_isotope
+                        && water_shadow[k] < 0.0
+                        && water_shadow[k] >= -TRC_WATER_MIN_FOR_RATIO
+                        && t >= 2.0 * water_shadow[k] * layer_transport_ratio[k].max(0.0))
             }) {
                 // 不截断那一遍留下的舍入负值归零，记为显式数值源，不让负存量留下来。
                 for j in 1..=nl {
@@ -1214,13 +1248,11 @@ pub fn material_soil_water(
                 break;
             }
         }
-        // 第 1 层收到下层上来的水之后，付清推迟的渗出材料；仍不够的部分记为数值源。
+        // 第 1 层收到下层上来的水之后，偿付推迟的渗出与蒸发；余款等冰融化后结算。
         if upflow_deferred > 0.0 {
             let flux = upflow_deferred.min(p.wliq_soisno[s(1)].max(0.0));
             p.wliq_soisno[s(1)] -= flux;
-            if upflow_deferred - flux > 0.0 {
-                state.step[itrc].numerical_residual_step += upflow_deferred - flux;
-            }
+            upflow_deferred -= flux;
         }
 
         // 液膜 + 孔隙气相扩散（层间内部交换，不进收支）。
@@ -1451,15 +1483,14 @@ pub fn material_soil_water(
             if j >= 1 {
                 let sink = input.wblc_ice_sink[soil_slot(j)];
                 if sink > TRC_TINY {
-                    // wblc 补蒸散亏缺抽走的冰：是蒸散出口，不是融化。
-                    if !nonvolatile {
-                        let wice_pre_phase = (input.wice_soisno[slot] + sink).max(0.0);
-                        if wice_pre_phase > TRC_TINY {
-                            let ratio_src = p.wice_soisno[slot] / wice_pre_phase;
-                            let flux = (sink * ratio_src).min(p.wice_soisno[slot].max(0.0));
-                            p.wice_soisno[slot] -= flux;
-                            state.book_evap_loss(itrc, flux, sink, EvapKind::SoilEvaporation);
-                        }
+                    // wblc 用冰补液态亏缺。蒸发出口已经记账，冰中材料先回到液相。
+                    let wice_pre_phase = (input.wice_soisno[slot] + sink).max(0.0);
+                    if wice_pre_phase > TRC_TINY {
+                        let ratio_src = p.wice_soisno[slot] / wice_pre_phase;
+                        let flux = (sink * ratio_src).min(p.wice_soisno[slot].max(0.0));
+                        p.wice_soisno[slot] -= flux;
+                        p.wliq_soisno[slot] += flux;
+                        water_shadow[soil_slot(j)] += sink;
                     }
                     d_wice = sink + d_wice;
                 }
@@ -1494,6 +1525,12 @@ pub fn material_soil_water(
                     }
                 }
             }
+        }
+
+        if upflow_deferred > 0.0 {
+            let flux = upflow_deferred.min(p.wliq_soisno[s(1)].max(0.0));
+            p.wliq_soisno[s(1)] -= flux;
+            state.step[itrc].numerical_residual_step += upflow_deferred - flux;
         }
 
         // VSF 在连通的饱和层之间搬了水却没记进 qlayer：先按封闭块重建。
@@ -1571,23 +1608,11 @@ pub fn material_soil_water(
 
         for j in lb..=nl {
             let slot = s(j);
-            // N04：宿主冰耗尽（<= TRC_WATER_MIN_FOR_RATIO）时把滞留冰相的非挥发溶质并入
-            // 液相（有液态载体时）或固相，避免冰相库存脱离平衡。
-            if nonvolatile
-                && p.wice_soisno[slot] > TRC_TINY
-                && input.wice_soisno[slot].max(0.0) <= TRC_WATER_MIN_FOR_RATIO
-            {
-                if input.wliq_soisno[slot].max(0.0) > TRC_WATER_MIN_FOR_RATIO {
-                    p.wliq_soisno[slot] += p.wice_soisno[slot];
-                } else {
-                    p.solid_soisno[slot] += p.wice_soisno[slot];
-                }
-                p.wice_soisno[slot] = 0.0;
-            }
-            material.equilibrate_dissolved(
-                input.wliq_soisno[slot].max(0.0),
-                &mut p.wliq_soisno[slot],
-                &mut p.solid_soisno[slot],
+            p.equilibrate_layer(
+                material,
+                slot,
+                input.wliq_soisno[slot],
+                input.wice_soisno[slot],
             );
         }
         material.equilibrate_dissolved(input.wa, &mut p.wa, &mut p.subsurface_solid);

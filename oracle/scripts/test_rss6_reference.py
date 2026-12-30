@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the RSS 6 fixture against the checked-in Fortran branch, with/without FMA."""
+"""Check TR13 saturation and the RSS 6 fixture against the checked-in Fortran branch, with/without FMA."""
 import argparse
 import csv
 import os
@@ -16,6 +16,8 @@ FIXTURE = ROOT / "oracle/fixtures/rss6_reference.csv"
 
 def reference_source():
     source = (ROOT / "vendor/CoLM202X/main/MOD_SoilSurfaceResistance.F90").read_text(encoding="utf-8")
+    tr13_start = source.index("         m_vgm =")
+    tr13 = source[tr13_start:source.index("         dw ", tr13_start)]
     start = source.rindex("      CASE (6)") + len("      CASE (6)")
     end = source.index("      ENDSELECT", start)
     tail = source[end + len("      ENDSELECT"):source.index("   END Subroutine SoilSurfaceResistance", end)]
@@ -36,6 +38,12 @@ use reference
 implicit none
 real(r8)::liq,ice,por,dz,sand,snow,rss
 integer::ios
+real(r8)::alpha_vgm(1),n_vgm(1),m_vgm,smp_node,S
+alpha_vgm=0.001_r8
+n_vgm=2._r8
+smp_node=-1._r8
+""" + tr13 + """
+if (.not. (abs(S - 1._r8/sqrt(2._r8)) < 1.e-14_r8)) error stop "TR13 VGM saturation"
  do
  read(*,*,iostat=ios) liq,ice,por,dz,sand,snow
  if(ios/=0) exit

@@ -130,7 +130,7 @@ pub fn cold_start_urban_radiation(input: UrbanRadiationInput) -> Result<UrbanRad
 
     let leaf_area = input.lai + input.sai;
     let effective_optics = effective_optics(input, leaf_area);
-    let theta = czen.acos();
+    let theta = czen.clamp(-1.0, 1.0).acos();
     let mut new_sunlit_wall_fraction = input.previous_sunlit_wall_fraction;
     for band in 0..BANDS {
         let result = if leaf_area > 1.0e-6 && input.vegetation_fraction > 0.0 {

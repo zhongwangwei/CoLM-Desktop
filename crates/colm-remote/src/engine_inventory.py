@@ -108,10 +108,14 @@ def legacy_openbench(name, text):
     body, _, receipt = body.rpartition("\n\n)\n")
     # Only generated scheduler directives/log redirection may precede the job directory.
     directory = re.escape(base + '/jobs/' + name)
-    if not re.fullmatch(r"#!/bin/bash\n(?:#(?:SBATCH|PBS|BSUB) [^\n]*\n)*(?:exec >> '%s/log' 2>&1\n)?cd '%s'"
+    if not re.fullmatch(r"#!/bin/bash\n(?:#(?:SBATCH|PBS|BSUB) [^\n]*\n)*(?:exec >> '%s/log' 2>&1\n)?cd '%s'(?: \|\| exit 1)?"
                         % (directory, directory), header):
         return False
     if receipt not in ('echo $? > exit_code\n',
+                       'COLM_JOB_EXIT_CODE=$?\n[ ! -d exit_code ] || exit 1\n'
+                       'COLM_RECEIPT=$(mktemp ./exit_code.XXXXXX) || exit 1\n'
+                       'echo "$COLM_JOB_EXIT_CODE" > "$COLM_RECEIPT" && mv -f "$COLM_RECEIPT" exit_code || exit 1\n'
+                       'exit "$COLM_JOB_EXIT_CODE"\n',
                        'COLM_JOB_EXIT_CODE=$?\necho "$COLM_JOB_EXIT_CODE" > exit_code || exit 1\nexit "$COLM_JOB_EXIT_CODE"\n'):
         return False
     ob = base + '/openbench'
@@ -215,7 +219,9 @@ if action == 'clean':
             path = current + '/' + name
             if path.startswith(target + '/src/') and os.path.islink(path):
                 link = os.readlink(path)
-                if not os.path.isabs(link) and os.path.isfile(safe(current + '/' + link)):
+                resolved = os.path.normpath(os.path.join(current, link))
+                if (not os.path.isabs(link) and resolved.startswith(target + '/src/')
+                        and os.path.isfile(safe(resolved)) and os.path.samefile(path, resolved)):
                     continue
             safe(path)
     import shutil

@@ -201,3 +201,12 @@ fn orbital_geometry_matches_current_fortran() {
         1.0
     );
 }
+
+#[test]
+fn azimuth_has_a_finite_equatorial_and_vertical_limit() {
+    let cosine = orbital_cosine_zenith(172.5, 0.0, 0.0);
+    close(orbital_cosine_azimuth(172.5, 0.0, 0.0, cosine), -1.0);
+    for vertical in [1.0, -1.0, 1.0 + f64::EPSILON] {
+        assert_eq!(orbital_cosine_azimuth(172.5, 0.0, 0.0, vertical), 0.0);
+    }
+}

@@ -1016,3 +1016,26 @@ fn fortran_crop_check_keeps_prepared_cases_without_original_site_runnable() {
     std::fs::write(&case, "&nl_colm\n SITE_fsitedata='null'\n/\n").unwrap();
     assert!(!case_is_crop(&case, false).unwrap());
 }
+
+#[test]
+fn urban_preprocessing_follows_the_runtime_land_cover() {
+    let root = test_directory("urban-usgs");
+    let namelist = root.join("case.nml");
+    std::fs::write(
+        &namelist,
+        "&nl_colm\nDEF_USE_LCT=.true.\nDEF_URBAN_RUN=.true.\n/\n",
+    )
+    .unwrap();
+    for grid in ["SinglePoint", "GRIDBASED"] {
+        let mut kernel = data_assimilation_kernel();
+        kernel.manifest.macros = vec![grid.into(), "LULC_USGS".into(), "URBAN_MODEL".into()];
+        for stage in [Stage::MkSrfData, Stage::MkIniData] {
+            let args = rust_preprocessor_arguments(stage, &namelist, &kernel, None, None).unwrap();
+            assert!(
+                args.windows(2).any(|p| p == ["--land-cover", "usgs"]),
+                "{args:?}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

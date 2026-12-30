@@ -142,7 +142,9 @@ fn spatial_inputs_render_with_scheduler_and_shared_spinup() {
             "3",
             "",
             "3",
+            "unsafe&bin",
             "",
+            "unsafe:queue",
             "batch",
             "4",
             yaml.to_str().unwrap(),
@@ -150,6 +152,10 @@ fn spatial_inputs_render_with_scheduler_and_shared_spinup() {
         ]);
         let (action, log) = answer(&answers, true);
         assert!(matches!(action, Action::Done) && yaml.is_file(), "{log}");
+        assert!(
+            log.contains("调度路径不能包含") && log.contains("请检查队列名称"),
+            "{log}"
+        );
         let loaded = load_config(&yaml).unwrap();
         assert!(validate_config(&loaded, false).ok);
         let cfg = &loaded.config;

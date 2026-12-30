@@ -190,3 +190,18 @@ test("a case's run records light up History in the sidebar", () => {
   assert.equal(activeNavigation({ route: 'case', caseTab: 'settings' }), 'simulation');
   assert.equal(activeNavigation({ route: 'case', caseTab: 'results' }), 'results');
 });
+
+test('Simulation returns to the setup that opened Resources, even with a batch in the background', () => {
+  const simulation = navigation.find((item) => item.id === 'simulation')!;
+  const batch = { root: '/multi', projectView: { root: '/multi', page: 'batch' as const } };
+  for (const route of ['new-case', 'case'] as const) {
+    const pending = {
+      ...batch,
+      route: 'resources' as const,
+      simulationReturn: { route, step: 1 as const, resourceHost: 'server' },
+    };
+    assert.deepEqual(navigationTarget(simulation, pending), { route, tab: 'settings' });
+  }
+  const wizard = { ...batch, route: 'new-case' as const };
+  assert.equal(navigationTarget(simulation, wizard).route, 'new-case');
+});

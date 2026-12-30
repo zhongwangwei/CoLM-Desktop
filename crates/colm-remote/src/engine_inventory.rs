@@ -282,6 +282,8 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("Makeoptions.github"), "options").unwrap();
             std::os::unix::fs::symlink("Makeoptions.github", dir.join("Makeoptions")).unwrap();
+            std::fs::write(dir.parent().unwrap().join("shared"), "flags").unwrap();
+            std::os::unix::fs::symlink("../shared", dir.join("flags")).unwrap();
         }
         for bad in ["../engine", "", "0123456789abcdeF"] {
             assert!(!run(&root, "clean", bad, "owner").status.success());
@@ -333,7 +335,11 @@ mod tests {
             let result: Value = serde_json::from_slice(&run(&root, "list", "", "").stdout).unwrap();
             assert_eq!(result["engines"][0]["can_clean"], false, "{result}");
         }
+        std::fs::write(job.join("script.sh"), &script).unwrap();
+        let inventory: Value = serde_json::from_slice(&run(&root, "list", "", "").stdout).unwrap();
+        assert_eq!(inventory["engines"][0]["can_clean"], true, "{inventory}");
         let (old, _) = script.split_once("COLM_JOB_EXIT_CODE=$?").unwrap();
+        let old = old.replace(" || exit 1\n(\n", "\n(\n");
         std::fs::write(job.join("script.sh"), format!("{old}echo $? > exit_code\n")).unwrap();
         assert!(run(&root, "acquire", "", "owner").status.success());
         let result: Value =

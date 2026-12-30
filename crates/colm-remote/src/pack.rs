@@ -66,24 +66,29 @@ while :; do
   for r in running/*; do
     [ -e "$r" ] || continue
     j=${{r##*/}}
-    if [ -f "done/$j" ]; then
-      # 是应请求停下的（term/ 里有它，而且它自己没来得及写退出码）：记一笔，状态才说"已停止"而不是
-      # 退出码 143 的"失败"。TERM 发出时恰好自己跑完、写了退出码的，照实按它的退出码算。
-      [ -e "term/$j" ] && [ ! -f "$JOBS/$j/exit_code" ] && : > "$JOBS/$j/cancelled"
-      [ -f "$JOBS/$j/exit_code" ] || cp "done/$j" "$JOBS/$j/exit_code"
+    g=$(cat "pg/$j" 2>/dev/null)
+    if [ -n "$g" ] && [ -e "$P/claimed/$j/cancel" ] && [ ! -e "term/$j" ] && [ ! -s "done/$j" ]; then
+      date +%s > "term/$j" || exit 1
+      kill -TERM -- "-$g" 2>/dev/null || kill -TERM "$g" 2>/dev/null
+    fi
+    # The leader's wait result is not a receipt for its entire process group.
+    if [ -e "term/$j" ] && [ -n "$g" ] && kill -0 -- "-$g" 2>/dev/null; then
+      if [ $(($(date +%s) - $(cat "term/$j"))) -ge 10 ]; then
+        kill -KILL -- "-$g" 2>/dev/null
+      fi
+      n=$((n + 1))
+      continue
+    fi
+    if [ -s "done/$j" ]; then
+      if [ ! -s "$JOBS/$j/exit_code" ]; then
+        if [ -e "term/$j" ]; then : > "$JOBS/$j/cancelled" || exit 1; fi
+        cp "done/$j" "$JOBS/$j/.exit_code.pack" && mv -f "$JOBS/$j/.exit_code.pack" "$JOBS/$j/exit_code" || exit 1
+      fi
       wait "$(cat "$r")" 2>/dev/null
       rm -f "$r"
       continue
     fi
     n=$((n + 1))
-    g=$(cat "pg/$j" 2>/dev/null)
-    [ -n "$g" ] || continue
-    if [ -e "$P/claimed/$j/cancel" ] && [ ! -e "term/$j" ]; then
-      kill -TERM -- "-$g" 2>/dev/null || kill -TERM "$g" 2>/dev/null
-      date +%s > "term/$j"
-    elif [ -e "term/$j" ] && [ $(($(date +%s) - $(cat "term/$j"))) -ge 10 ]; then
-      kill -KILL -- "-$g" 2>/dev/null || kill -KILL "$g" 2>/dev/null
-    fi
   done
   while [ "$n" -lt "$SLOTS" ]; do
     j=
@@ -97,7 +102,7 @@ while :; do
     ( setsid "$JOBS/$j/script.sh" > "$JOBS/$j/log" 2>&1 < /dev/null &
       echo $! > "pg/$j"
       wait $!
-      echo $? > "done/$j" ) &
+      echo $? > "done/$j.tmp" && mv -f "done/$j.tmp" "done/$j" ) &
     echo $! > "running/$j"
     n=$((n + 1))
     idle=0
@@ -243,7 +248,9 @@ pub fn launch(
     // 其它调度系统没有统一的问法：用服务器设置里的每节点核数（`pack.slots`），没填时按这台机器的核数。
     let nodes = match (&partition, slurm) {
         (Some(part), true) => format!("sinfo -h -p {part} -o '%X %Y %c'"),
-        (None, true) => "sinfo -h -o '%X %Y %c'".to_owned(),
+        (None, true) => {
+            "sinfo -h -o '%P %X %Y %c' | awk '$1 ~ /[*]$/ {print $2, $3, $4}'".to_owned()
+        }
         (_, false) => {
             "echo \"1 $(nproc 2>/dev/null || echo 1) $(nproc 2>/dev/null || echo 1)\"".to_owned()
         }
@@ -276,7 +283,7 @@ for f in "$P"/queue/*; do
   [ -e "$f" ] || continue
   j=${{f##*/}}
   if [ ! -d "$P/claimed/$j" ]; then W=$((W + 1))
-  elif [ -f "$P/claimed/$j/carrier" ] && [ ! -f {jobs}/"$j/exit_code" ]; then R=$((R + 1)); fi
+  elif [ -f "$P/claimed/$j/carrier" ] && [ ! -s {jobs}/"$j/exit_code" ]; then R=$((R + 1)); fi
 done
 L=0
 for c in "$P"/carriers/c*; do

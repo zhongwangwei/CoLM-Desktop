@@ -1,3 +1,4 @@
+import { fetchSummary } from '../results/ResultFetchNotice';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -115,12 +116,23 @@ function panel(
         },
         status: { state: 'finished', exit_code: 0 },
       };
-    if (command === 'remote_fetch') return { run_case: '/fetched-run' };
+    if (command === 'remote_fetch')
+      return {
+        run_case: '/fetched-run',
+        partial: false,
+        server: 'server',
+        job: 'job-new',
+        downloaded_files: 5,
+      };
     await options.submit?.();
     return command === 'run_batch' ? { succeeded: (args.cases as string[]).length, failed: 0 } : 0;
   };
   const context = {
     state,
+    fetchSummary,
+    chooseResultDestination: async () => false,
+    en: false,
+    setFetchingJob: () => {},
     stoppedJob: options.stoppedJob ?? '',
     setStoppedJob: () => {},
     latest,
@@ -311,7 +323,8 @@ test('stop after the last migration wait still prevents submission and permits a
 });
 
 test('an uncertain remote submission recovers by its started operation and can fetch results', async () => {
-  const p = panel({ remote: true });
+  const receipts: string[] = [];
+  const p = panel({ remote: true, notify: (message) => receipts.push(message) });
   await assert.rejects(p.run(), /connection lost after submission/);
   assert.equal(p.state.running['/good'].status, 'unknown');
   assert.equal(p.state.running['/good'].location, 'remote');
@@ -321,6 +334,7 @@ test('an uncertain remote submission recovers by its started operation and can f
   assert.equal(p.state.running['/good'].running, false);
   await p.remoteAction('remote_fetch');
   assert.equal(p.state.running['/good'].run_case, '/fetched-run');
+  assert.match(receipts.at(-1)!, /完整历史已取回本机.*5 个 NetCDF 文件/);
 });
 
 test('a single-case page submits only its current case', async () => {

@@ -158,8 +158,14 @@ fn web(ctx: &ToolContext) -> Result<&WebAccess> {
         .context("web access is turned off in the assistant settings")
 }
 
-fn http_agent(seconds: u64) -> ureq::Agent {
-    ureq::Agent::config_builder()
+fn http_agent(seconds: u64, url: &str) -> ureq::Agent {
+    let builder = ureq::Agent::config_builder();
+    let builder = if loopback_url(url) {
+        builder.proxy(None)
+    } else {
+        builder
+    };
+    builder
         .timeout_global(Some(Duration::from_secs(seconds)))
         .http_status_as_error(false)
         .max_redirects(0)
@@ -212,6 +218,7 @@ impl Resolver for PublicResolver {
 fn fetch_agent(seconds: u64) -> ureq::Agent {
     ureq::Agent::with_parts(
         ureq::Agent::config_builder()
+            .proxy(None)
             .timeout_global(Some(Duration::from_secs(seconds)))
             .http_status_as_error(false)
             .max_redirects(0)
@@ -346,12 +353,8 @@ pub(crate) fn should_retry(status: u16) -> bool {
 }
 
 /// 把非 2xx 响应变成面向模型的英文错误；401/402 给出用户能采取的动作。
-pub(crate) fn search_error(status: u16, body: &str) -> anyhow::Error {
-    let message = serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|value| value["error"]["message"].as_str().map(str::to_owned))
-        .filter(|message| !message.trim().is_empty())
-        .unwrap_or_else(|| body.trim().to_owned());
+pub(crate) fn search_error(status: u16) -> anyhow::Error {
+    // Error bodies may echo credentials or pages. Only report our own diagnostic.
     let hint = match status {
         400 => "the search request was rejected (check the query syntax)",
         401 => "the DeepSeek API key is missing or invalid; save it in the assistant settings",
@@ -364,7 +367,7 @@ pub(crate) fn search_error(status: u16, body: &str) -> anyhow::Error {
         500 | 502 | 503 | 504 => "the DeepSeek search service is temporarily unavailable",
         _ => "the search request failed",
     };
-    anyhow::anyhow!("{hint} (HTTP {status}: {message})")
+    anyhow::anyhow!("{hint} (HTTP {status})")
 }
 
 /// 发一次 JSON POST，读回状态与正文（响应最多读 8 MB）。官方 API 用 Bearer，
@@ -376,7 +379,7 @@ fn post_json(
     seconds: u64,
     legacy: bool,
 ) -> Result<(u16, String)> {
-    let request = http_agent(seconds)
+    let request = http_agent(seconds, url)
         .post(url)
         .header("Content-Type", "application/json");
     let request = if legacy {
@@ -390,6 +393,9 @@ fn post_json(
         .send_json(body)
         .with_context(|| format!("cannot reach {url}"))?;
     let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Ok((status, String::new()));
+    }
     let mut reader = response.into_body();
     let text = reader
         .with_config()
@@ -471,7 +477,7 @@ impl Tool for WebSearch {
                 attempt += 1;
                 continue;
             }
-            return Err(search_error(status, &text));
+            return Err(search_error(status));
         };
         let response: Value =
             serde_json::from_str(&text).context("the search response is not JSON")?;
@@ -922,12 +928,8 @@ fn checked_fetch_url(url: &str) -> Result<&str> {
 }
 
 /// 官方 Fetch 的非 2xx 错误：403 是安全策略拒绝，404 是拿不到可用正文；其余按官方口径。
-fn fetch_error(status: u16, body: &str) -> anyhow::Error {
-    let message = serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|value| value["error"]["message"].as_str().map(str::to_owned))
-        .filter(|message| !message.trim().is_empty())
-        .unwrap_or_else(|| body.trim().to_owned());
+fn fetch_error(status: u16) -> anyhow::Error {
+    // Error bodies may echo credentials or pages. Only report our own diagnostic.
     let hint = match status {
         400 => "the fetch request was rejected (check the URL)",
         401 => "the DeepSeek API key is missing or invalid; save it in the assistant settings",
@@ -940,7 +942,7 @@ fn fetch_error(status: u16, body: &str) -> anyhow::Error {
         500 | 502 | 503 | 504 => "the DeepSeek fetch service is temporarily unavailable",
         _ => "the fetch request failed",
     };
-    anyhow::anyhow!("{hint} (HTTP {status}: {message})")
+    anyhow::anyhow!("{hint} (HTTP {status})")
 }
 
 /// 官方 Fetch 返回 Markdown，但会把 `# - ( ) , \` 等标点转义；给模型读的正文去掉这些多余的
@@ -1010,7 +1012,7 @@ fn fetch_official(
                 attempt += 1;
                 continue;
             }
-            return Err(fetch_error(status, &text));
+            return Err(fetch_error(status));
         };
         let response: Value =
             serde_json::from_str(&text).context("the fetch response is not JSON")?;

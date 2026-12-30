@@ -121,7 +121,8 @@ def prepare(a):
     features = {s["name"]: read_features(work / "cases" / s["name"], FEATURES) for s in sites}
     json.dump(features, open(work / "features.json", "w"), indent=1)
     train = np.array([features[s["name"]] for s in sites if s["split"] == "train"])
-    norm = {"mean": train.mean(0).tolist(), "std": np.where(train.std(0) > 0, train.std(0), 1.0).tolist()}
+    std = train.std(0)
+    norm = {"mean": train.mean(0).tolist(), "std": np.where(std > 1e-12, std, 1.0).tolist()}
     json.dump(norm, open(work / "norm.json", "w"), indent=1)
     for s in sites:
         print(f"{s['name']:8s} {s['split']:5s} KGE({FLUX}) = {baseline[s['name']][FLUX]['kge']:.3f}")

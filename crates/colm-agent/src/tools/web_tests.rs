@@ -110,10 +110,10 @@ fn legacy_search_results_come_only_from_structured_blocks() {
 
 #[test]
 fn search_errors_name_the_action_and_only_retry_transient_failures() {
-    let balance = search_error(402, r#"{"error":{"message":"Insufficient Balance"}}"#).to_string();
+    let balance = search_error(402).to_string();
     assert!(balance.contains("insufficient balance"), "{balance}");
-    assert!(balance.contains("Insufficient Balance"), "{balance}");
-    let key = search_error(401, "{}").to_string();
+    assert!(balance.contains("HTTP 402"), "{balance}");
+    let key = search_error(401).to_string();
     assert!(key.contains("key"), "{key}");
     for status in [408, 429, 500, 502, 503, 504] {
         assert!(should_retry(status), "{status}");

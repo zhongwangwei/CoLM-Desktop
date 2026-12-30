@@ -55,9 +55,97 @@ pub fn render(fields: &[&(String, colm_namelist::Value)]) -> String {
     s
 }
 
+/// Rebase absolute references to a copied case, including every solute parameter file.
+/// A sibling whose name merely starts with the case directory must stay external.
+pub fn rebase_paths(text: &str, prefixes: &[String], new: &str) -> anyhow::Result<String> {
+    use colm_namelist::{
+        document::Item,
+        material_files::{param_file_entries, ParamFileEntry},
+        Value,
+    };
+
+    fn quoted(text: &str, prefixes: &[String], new: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        for (index, _) in text.match_indices(['\'', '"']) {
+            let start = index + 1;
+            if start < copied {
+                continue;
+            }
+            if let Some(prefix) = prefixes.iter().find(|prefix| {
+                text[start..]
+                    .strip_prefix(prefix.as_str())
+                    .is_some_and(|rest| rest.starts_with(['/', '\\', '\'', '"']))
+            }) {
+                out.push_str(&text[copied..start]);
+                out.push_str(new);
+                copied = start + prefix.len();
+            }
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    const FILES: &str = "DEF_SOLUTE_PARAM_FILES";
+    if !text.to_ascii_uppercase().contains(FILES) {
+        return Ok(quoted(text, prefixes, new));
+    }
+    let mut doc = colm_namelist::parse(text)?;
+    let files = colm_namelist::Path::parse(FILES)?;
+    for item in &mut doc.items {
+        let Item::Entry(entry) = item else { continue };
+        if entry.path != files {
+            entry.text = quoted(&entry.text, prefixes, new);
+            continue;
+        }
+        let Value::Str(raw) = &entry.value else {
+            continue;
+        };
+        let rebase = |path: &str| {
+            prefixes.iter().find_map(|prefix| {
+                path.strip_prefix(prefix)
+                    .filter(|s| s.is_empty() || s.starts_with(['/', '\\']))
+                    .map(|rest| format!("{new}{rest}"))
+            })
+        };
+        let mut changed = false;
+        let mut mapped = Vec::new();
+        for part in param_file_entries(raw)? {
+            let original = match part {
+                ParamFileEntry::Positional(path) => path.to_owned(),
+                ParamFileEntry::Keyed { key, path } => format!("{key}:{path}"),
+            };
+            // C:/file can be a drive path or a Unix path keyed by C. Only a
+            // matching case prefix justifies treating the whole entry as a path.
+            let target = rebase(&original).or_else(|| match part {
+                ParamFileEntry::Keyed { key, path } => rebase(path).map(|p| format!("{key}:{p}")),
+                ParamFileEntry::Positional(_) => None,
+            });
+            changed |= target.is_some();
+            mapped.push(target.unwrap_or(original));
+        }
+        if changed {
+            entry.text = Value::Str(mapped.join(",")).to_string();
+        }
+    }
+    Ok(doc.to_string())
+}
+
 #[cfg(test)]
 #[path = "layout_tests.rs"]
 mod layout_tests;
+
+/// Set the history interval on a parity case copy, preserving other namelist entries.
+pub fn set_history_every_step(nml: &Path) -> anyhow::Result<()> {
+    let mut doc = colm_namelist::parse(&std::fs::read_to_string(nml)?)?;
+    doc.insert(
+        "DEF_HIST_FREQ",
+        colm_namelist::Value::Str("TIMESTEP".into()),
+        "nl_colm",
+    )?;
+    std::fs::write(nml, doc.to_string())?;
+    Ok(())
+}
 
 /// 从一份 case.nml 里读出 `DEF_CASE_NAME`。
 ///

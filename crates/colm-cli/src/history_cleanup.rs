@@ -66,7 +66,10 @@ if (project or whole_case) and (target == home or home.startswith(target + '/') 
 if project:
     # A whole project folder: every entry must be one of its cases, each owning itself. Anything
     # else means the folder holds more than the app made, so nothing is deleted.
-    for name in sorted(os.listdir(target)):
+    entries = sorted(os.listdir(target))
+    if not entries:
+        raise ValueError('empty folder has no project ownership evidence')
+    for name in entries:
         case = plain(target + '/' + name)
         if not stat.S_ISDIR(os.lstat(case).st_mode):
             raise ValueError('the project folder holds something that is not a case: ' + name)
@@ -533,6 +536,17 @@ mod tests {
         )
         .unwrap();
     }
+    #[test]
+    fn empty_folder_is_not_an_owned_project() {
+        let f = Fixture::new();
+        let folder = f.base.join("uuu");
+        fs::create_dir(&folder).unwrap();
+        for delete in [false, true] {
+            assert!(!project(&f, delete).status.success());
+            assert!(folder.is_dir());
+        }
+    }
+
     #[test]
     fn remote_project_cleanup_deletes_only_a_folder_of_its_own_cases_once_jobs_are_done() {
         let f = Fixture::new();

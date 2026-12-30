@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 #[path = "case_forcing.rs"]
 mod case_forcing;
-pub(crate) use case_forcing::Prepared;
 pub use case_forcing::{case_forcing_input, case_namelist_preview, ForcingInput};
+pub(crate) use case_forcing::{forcing_path, Prepared};
 
 #[path = "model_configuration.rs"]
 pub(crate) mod model_configuration;
@@ -4637,14 +4637,15 @@ pub fn reset_process_parameter_field_batch(
 
 pub(crate) fn write_files_atomic(done: &[(std::path::PathBuf, String)]) -> Result<usize, String> {
     let paths: Vec<&std::path::Path> = done.iter().map(|(path, _)| path.as_path()).collect();
-    crate::sidecar::refuse_writes_into_running_cases(&paths)?;
-    let event = crate::history::start(
-        "case-config-save",
-        None,
-        serde_json::json!({"paths": done.iter().map(|(path, _)| path).collect::<Vec<_>>()}),
-    )?;
-    let result = write_files_atomic_untracked(done);
-    crate::history::finish(&event, result, "succeeded")
+    crate::sidecar::with_case_writes(&paths, || {
+        let event = crate::history::start(
+            "case-config-save",
+            None,
+            serde_json::json!({"paths": done.iter().map(|(path, _)| path).collect::<Vec<_>>()}),
+        )?;
+        let result = write_files_atomic_untracked(done);
+        crate::history::finish(&event, result, "succeeded")
+    })
 }
 // std::fs::rename already replaces an existing file on Windows via
 // MoveFileExW(MOVEFILE_REPLACE_EXISTING). Never unlink the destination first:
@@ -5546,6 +5547,37 @@ fn load_forcing_fields_checked(
     Ok(())
 }
 
+fn forcing_target(
+    dir: &std::path::Path,
+    source: &std::path::Path,
+) -> Result<(std::path::PathBuf, bool), String> {
+    let root = dir.canonicalize().map_err(|e| e.to_string())?;
+    let resolved = source
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", source.display()))?;
+    let owned = resolved.starts_with(&root)
+        && std::fs::symlink_metadata(source)
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_file();
+    let target = if owned {
+        source.to_path_buf()
+    } else {
+        dir.join("forcing.nml")
+    };
+    match std::fs::symlink_metadata(&target) {
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(
+                "强迫头文件目标必须是普通文件 / Forcing target must be a regular file".into(),
+            )
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    Ok((target, owned))
+}
+
 fn stage_forcing_fields(
     doc: &mut colm_namelist::Document,
     dir: &std::path::Path,
@@ -5574,30 +5606,7 @@ fn stage_forcing_fields(
         return Err("请先指定强迫头文件 / Forcing fields require DEF_forcing_namelist".into());
     }
     let source = case_forcing::forcing_path(dir, doc)?;
-    let root = dir.canonicalize().map_err(|e| e.to_string())?;
-    let resolved = source
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", source.display()))?;
-    let owned = resolved.starts_with(&root)
-        && std::fs::symlink_metadata(&source)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_file();
-    let target = if owned {
-        source.clone()
-    } else {
-        dir.join("forcing.nml")
-    };
-    match std::fs::symlink_metadata(&target) {
-        Ok(metadata) if !metadata.file_type().is_file() => {
-            return Err(
-                "强迫头文件目标必须是普通文件 / Forcing target must be a regular file".into(),
-            )
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
+    let (target, owned) = forcing_target(dir, &source)?;
     let existing = pending.iter().position(|(path, _)| path == &target);
     let text = match existing {
         Some(i) => pending[i].1.clone(),
@@ -5951,13 +5960,29 @@ fn reset_field(
     if field.group.is_none() {
         return Err(format!("{path} 是只读派生字段，不能重置"));
     }
+    if dirs.is_empty() {
+        return Err("没有选择要重置的算例".into());
+    }
+    if is_forcing_field(&path) {
+        return set_fields_with_forcing(dirs, Vec::new(), &[path], kernel_dir, None, None);
+    }
     let kernel = kernel_facts(kernel_dir.as_deref())?;
     let all = read_all(&dirs)?;
     let mut done = Vec::with_capacity(all.len());
     let mut files = Vec::new();
     for (dir, text) in all {
         let mut doc = colm_namelist::parse(&text).map_err(|e| format!("{dir}: {e:#}"))?;
-        doc.remove(&path).map_err(|e| format!("{dir}: {e:#}"))?;
+        if path.to_ascii_lowercase().starts_with("def_hist_vars%") {
+            let (target, header) = stage_history_file(&mut doc, std::path::Path::new(&dir), &[])?;
+            let mut history = colm_namelist::parse(&header).map_err(|e| e.to_string())?;
+            if history.remove(&path).map_err(|e| e.to_string())? {
+                files.push((target, history.to_string()));
+            } else {
+                doc = colm_namelist::parse(&text).map_err(|e| e.to_string())?;
+            }
+        } else {
+            doc.remove(&path).map_err(|e| format!("{dir}: {e:#}"))?;
+        }
         validate_runtime_contract(&doc, std::path::Path::new(&dir), kernel)
             .map_err(|e| format!("{dir}: {e}"))?;
         if let Some(metadata) = colm_model::case_data_with_field_edits(
@@ -6237,31 +6262,51 @@ fn stage_history_file(
     changes: &[FieldChange],
 ) -> Result<(std::path::PathBuf, String), String> {
     let local = case_dir.join(HISTORY_FILE);
-    let path = match history_file(doc, case_dir) {
-        Some(path) if inside_case(&path, case_dir) => path,
+    let (path, external) = match history_file(doc, case_dir) {
+        Some(path) if inside_case(&path, case_dir) => (path, None),
         found => {
-            // Never edit a history file outside this case: an imported case may point at a
-            // shared or another case's file. Continue from its switches in a case-local copy.
-            if let Some(external) = found.filter(|path| path.is_file() && !local.is_file()) {
-                std::fs::copy(&external, &local)
-                    .map_err(|e| format!("{}: {e}", external.display()))?;
-            }
             put(
                 doc,
                 "DEF_HIST_vars_namelist",
                 colm_namelist::Value::Str(HISTORY_FILE.into()),
             )
             .map_err(|e| format!("{}: {e}", case_dir.display()))?;
-            local
+            (local, found)
         }
     };
-    // 原子写入要先有目标文件（它先备份再替换）。空组等于没有任何覆盖，与文件不存在时效果相同，
-    // 所以先落一个空组；后面校验失败也只留下这个无害的空文件。
-    if !path.is_file() {
-        std::fs::write(&path, "&nl_colm_history\n/\n")
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+    // Staging must not touch the filesystem until validation and the running-case
+    // guard have succeeded. The atomic writer also handles newly created files.
+    let case_root = case_dir.canonicalize().map_err(|e| e.to_string())?;
+    let parent = path
+        .parent()
+        .ok_or("missing history directory")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !parent.starts_with(&case_root) {
+        return Err(format!("history path escapes the case: {}", path.display()));
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let read = |path: &std::path::Path| -> Result<Option<String>, String> {
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => Err(format!(
+                "history path must be a regular file: {}",
+                path.display()
+            )),
+            Ok(_) => std::fs::read_to_string(path)
+                .map(Some)
+                .map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    };
+    let text = match read(&path)? {
+        Some(text) => text,
+        None => external
+            .as_deref()
+            .map(read)
+            .transpose()?
+            .flatten()
+            .unwrap_or_else(|| "&nl_colm_history\n/\n".into()),
+    };
     let mut history =
         colm_namelist::parse(&text).map_err(|e| format!("{}: {e:#}", path.display()))?;
     for change in changes {
@@ -6280,9 +6325,6 @@ fn inside_case(path: &std::path::Path, case_dir: &std::path::Path) -> bool {
         .any(|part| matches!(part, std::path::Component::ParentDir))
     {
         return false;
-    }
-    if path.starts_with(case_dir) {
-        return true;
     }
     // Aliases such as /var → /private/var: compare the resolved parent directories.
     match (

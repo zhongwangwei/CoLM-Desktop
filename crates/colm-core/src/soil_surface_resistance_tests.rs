@@ -57,7 +57,7 @@ fn van_genuchten_routes_through_the_shared_hydraulic_functions() {
     for (scheme, expected) in [
         (1, 4.998_736_824_970_533),
         (2, 4.979361033600443),
-        (3, 7.649_597_092_306_99e-3),
+        (3, 2.144_361_609_602_402_7),
         // LP92：`wfc` 取 -3399 mm 处的含水量（CoLM-SYSU/CoLM#507），这个输入已在田间持水量之上。
         (4, 1.0),
         (5, 4.922633036284623),
@@ -114,4 +114,21 @@ fn liu2026_requires_a_finite_sand_fraction_only_when_selected() {
         parameters.scheme = 5;
         assert!(soil_surface_resistance(parameters).is_ok());
     }
+}
+
+#[test]
+fn van_genuchten_diffusivity_uses_metres_and_handles_saturated_frozen_soil() {
+    let mut soil = input(3);
+    soil.hydraulic_model = SoilHydraulicModel::VanGenuchten {
+        alpha_vgm: 0.001,
+        n_vgm: 2.0,
+        l_vgm: 0.5,
+        sc_vgm: 1.0,
+        fc_vgm: 1.0,
+    };
+    // alpha = 1/m, psi = -1 m, n = 2 give S = 1/sqrt(2).
+    let diffusivity = aqueous_diffusivity(soil, -1.0, 1e-5, 0.45);
+    assert!((diffusivity - 2.0_f64.sqrt() * 2.0e-5 / 0.4).abs() < 1e-15);
+    assert_eq!(aqueous_diffusivity(soil, 0.0, 0.0, 0.45), 0.0);
+    assert!(aqueous_diffusivity(soil, 0.0, 1e-5, 0.45).is_finite());
 }

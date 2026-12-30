@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn background_scans_and_builds_pin_model_snapshots_but_polling_does_not() {
+    for command in [
+        "remote-site-scan",
+        "remote-engine-prepare",
+        "remote-run",
+        "remote-study-run",
+        "remote-kernel",
+    ] {
+        assert!(pins_model_snapshot(command), "{command}");
+    }
+    for command in ["remote-engine-progress", "remote-load", "remote-status"] {
+        assert!(!pins_model_snapshot(command), "{command}");
+    }
+}
+
+#[test]
 fn pending_study_status_uses_its_configured_connection_after_restart() {
     let root = std::env::temp_dir().join(format!(
         "colm-gui-pending-{}-{}",
@@ -30,9 +46,57 @@ fn pending_study_status_uses_its_configured_connection_after_restart() {
 }
 
 #[test]
-fn ssh_aliases_are_read_without_wildcards_or_duplicates() {
-    let text = "Host macpro\n  Hostname 1.2.3.4\nHost 7920 7920land\n  User zhwei\nHost *\n  ServerAliveInterval 30\nHost tms1? !bad\nhost 7920land\n";
-    assert_eq!(ssh_aliases(text), ["macpro", "7920", "7920land"]);
+fn ssh_aliases_filter_duplicates_and_wildcards_and_break_include_cycles() {
+    let text = "Host macpro # inline comment\n  Hostname 1.2.3.4\nHost 7920 7920land\n  User zhwei\nHost *\n  ServerAliveInterval 30\nHost tms1? !bad\nhost 7920land\nHOST=quoted \"alias-q\"\n";
+    let root = std::env::temp_dir().join(format!(
+        "colm-ssh-inc-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ssh_dir = root.join(".ssh");
+    let conf_d = ssh_dir.join("conf.d");
+    std::fs::create_dir_all(&conf_d).unwrap();
+    let cfg = ssh_dir.join("config");
+    std::fs::write(&cfg, text).unwrap();
+    assert_eq!(
+        ssh_aliases_from_path(&cfg, &ssh_dir, &root),
+        ["macpro", "7920", "7920land", "quoted", "alias-q"]
+    );
+    let sub = conf_d.join("extra.conf");
+    std::fs::write(&cfg, "Include conf.d/*.conf\nHost top # main\n").unwrap();
+    std::fs::write(&sub, "Include ~/.ssh/config\nHost included\n").unwrap();
+    assert_eq!(
+        ssh_aliases_from_path(&cfg, &ssh_dir, &root),
+        ["included", "top"]
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn mapping_sources_are_unique_per_server_after_cli_normalization() {
+    let root = if cfg!(windows) { "D:/" } else { "/" };
+    let mut server: Server = serde_json::from_str(r#"{"host":"h","root":"/work"}"#).unwrap();
+    for name in ["", "data", "data/nested"] {
+        server.maps.push(PathMap {
+            local: format!("{root}{name}"),
+            remote: format!("/server/{name}"),
+        });
+    }
+    let mut other = server.clone();
+    other.host = "other".into();
+    let mut config = RemoteConfig {
+        servers: vec![server, other],
+        local: None,
+    };
+    assert!(validate(&config).is_ok());
+    config.servers[0].maps.push(PathMap {
+        local: if cfg!(windows) { r"D:\data\" } else { "/data/" }.into(),
+        remote: "/different".into(),
+    });
+    assert!(validate(&config).unwrap_err().contains("路径对应"));
 }
 
 #[test]
@@ -102,6 +166,19 @@ fn server_settings_are_validated() {
         local: None,
     })
     .is_err());
+    let mut eq_map = server("h", "/a");
+    eq_map.maps[0].local = if cfg!(windows) { r"D:\a=b" } else { "/a=b" }.into();
+    assert!(validate(&RemoteConfig {
+        servers: vec![eq_map],
+        local: None,
+    })
+    .is_err());
+    let mut padded = server(" land02 ", " /tera11/work ");
+    padded.env_script = "echo a\r\necho b\r".into();
+    normalize_server(&mut padded);
+    assert_eq!(padded.host, "land02");
+    assert_eq!(padded.root, "/tera11/work");
+    assert_eq!(padded.env_script, "echo a\necho b\n");
     let mut no_threads = server("h", "/a");
     no_threads.threads = 0;
     assert!(validate(&RemoteConfig {
@@ -422,6 +499,28 @@ fn legacy_servers_keep_ssh_config_and_password_is_never_serialized() {
     assert_eq!(server.port, 0);
     let saved = serde_json::to_string(&server).unwrap();
     assert!(!saved.contains("password\":") && !saved.contains("should-never-save"));
+}
+
+#[test]
+fn automatic_load_never_requests_or_passes_a_password() {
+    let mut server: Server = serde_json::from_value(json!({
+        "host": "load-auth-test", "root": "/data/colm", "auth": "password",
+        "identity_file": "/tmp/id_test"
+    }))
+    .unwrap();
+    assert!(load_connection(server.clone(), false).is_none());
+    assert_eq!(load_connection(server.clone(), true), Some(server.clone()));
+    server.auth = "key-password".into();
+    let background = load_connection(server.clone(), false).unwrap();
+    let request = auth_payload(&background).unwrap();
+    assert_eq!(request["auth"], "key");
+    assert_eq!(request["identity_file"], server.identity_file);
+    assert!(request["password"].is_null());
+    assert_eq!(load_connection(server.clone(), true), Some(server.clone()));
+    for mode in ["key", "config"] {
+        server.auth = mode.into();
+        assert_eq!(load_connection(server.clone(), false), Some(server.clone()));
+    }
 }
 
 #[test]
@@ -1244,6 +1343,15 @@ fn kind_paths_are_kept_per_resource_and_kind_and_survive_saving_servers() {
     assert_eq!(edited.servers[0].kind_paths, config.servers[0].kind_paths);
     assert!(edited.servers[1].kind_paths.is_empty());
 
+    // Renaming a server host migrates its remembered kind_paths when renamed_from is supplied.
+    let mut renamed: RemoteConfig = serde_json::from_str(
+        r#"{"servers":[{"host":"tms17l-new","root":"/tera11/zhwei","threads":16}]}"#,
+    )
+    .unwrap();
+    let rename_map = HashMap::from([("tms17l-new".to_string(), "tms17l".to_string())]);
+    keep_kind_paths_with_renames(&mut renamed, config.clone(), Some(&rename_map));
+    assert_eq!(renamed.servers[0].kind_paths, config.servers[0].kind_paths);
+
     // Local paths live under `local` and are kept when only servers are saved.
     let local_dir = if cfg!(windows) {
         r"D:\sites"
@@ -1903,4 +2011,65 @@ fn the_permission_matrix_for_normal_studies_is_unchanged() {
     );
     assert!(local_only.permissions.submit);
     assert!(!local_only.permissions.fetch);
+}
+
+#[test]
+fn export_results_keeps_previous_files_and_selects_only_this_transfer() {
+    let root = std::env::temp_dir().join(format!("colm-results-copy-{}", std::process::id()));
+    let run = root.join("run");
+    let history = run.join("out/Abs/history");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&history).unwrap();
+    std::fs::write(run.join(".colm-remote.json"), r#"{"case_name":"Abs"}"#).unwrap();
+    std::fs::write(run.join("colm.log"), "current").unwrap();
+    std::fs::write(run.join("mksrfdata.log"), "old").unwrap();
+    std::fs::write(history.join("new.nc"), "abc").unwrap();
+    std::fs::write(history.join("old.nc"), "def").unwrap();
+    std::fs::write(history.join("notes.txt"), "notes").unwrap();
+    let receipt = json!({"partial":true,"partial_files":["new.nc"],"logs":["colm.log"]});
+    let saved = export_results(&run, &root, Some(&receipt)).unwrap();
+    let first = root.join("Abs-results");
+    assert_eq!(saved["files"], 1);
+    assert_eq!(saved["saved_dir"], json!(first));
+    assert_eq!(std::fs::read(first.join("history/new.nc")).unwrap(), b"abc");
+    assert!(first.join("colm.log").is_file());
+    assert!(!first.join("mksrfdata.log").exists());
+    assert!(!first.join("history/old.nc").exists());
+    let all = export_results(&run, &root, None).unwrap();
+    let second = root.join("Abs-results-2");
+    assert_eq!(all["files"], 2);
+    assert!(second.join("history/old.nc").is_file());
+    assert!(second.join("mksrfdata.log").is_file());
+    assert!(!second.join("history/notes.txt").exists());
+    assert!(!first.join("history/old.nc").exists());
+    assert!(export_results(&run, &history, None).is_err());
+    assert!(export_results(&run, &root, Some(&json!({"job":"another"}))).is_err());
+    assert!(export_results(&run, &root, Some(&json!({"downloaded_files":3}))).is_err());
+    assert!(export_results(
+        &run,
+        &root,
+        Some(&json!({"partial":true,"partial_files":["../old.nc"]}))
+    )
+    .is_err());
+    std::fs::create_dir(history.join("bad.nc")).unwrap();
+    assert!(export_results(&run, &root, None).is_err());
+    assert!(!root.join("Abs-results-3").exists());
+    std::fs::remove_dir(history.join("bad.nc")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(history.join("old.nc"), history.join("alias.nc")).unwrap();
+        assert!(export_results(&run, &root, None).is_err());
+        assert!(!root.join("Abs-results-3").exists());
+        std::fs::remove_file(history.join("alias.nc")).unwrap();
+        std::fs::rename(&history, run.join("original")).unwrap();
+        std::os::unix::fs::symlink(run.join("original"), &history).unwrap();
+        assert!(export_results(&run, &root, None).is_err());
+    }
+    std::fs::write(
+        run.join(".colm-remote.json"),
+        r#"{"case_name":"../escape"}"#,
+    )
+    .unwrap();
+    assert!(export_results(&run, &root, None).is_err());
+    std::fs::remove_dir_all(&root).unwrap();
 }

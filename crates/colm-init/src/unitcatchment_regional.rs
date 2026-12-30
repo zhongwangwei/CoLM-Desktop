@@ -125,15 +125,19 @@ pub fn select(
 ) -> Result<Selection> {
     let nseq = seq_next.len();
     ensure!(
-        inpmat.len() == nseq,
+        inpmat.len() == nseq && inpmat.iter().all(|(x, y)| x.len() == y.len()),
         "seq_next and the input matrix do not agree on the number of unit catchments"
+    );
+    ensure!(
+        nlon.checked_mul(nlat) == Some(touched.len()),
+        "touched grid has inconsistent dimensions"
     );
     // 河口：`seq_next` 自上游向下游有序，从下往上回溯。
     let mut mouth = (0..nseq).collect::<Vec<_>>();
     for (i, &next) in seq_next.iter().enumerate() {
         if next > 0 {
             ensure!(
-                (next as usize) > i + 1,
+                (next as usize) > i + 1 && (next as usize) <= nseq,
                 "seq_next is not ordered from upstream to downstream"
             );
         }
@@ -167,9 +171,11 @@ pub fn select(
     }
     if let Some((up, down)) = bifurcation {
         ensure!(
-            up.iter()
-                .chain(down)
-                .all(|&s| s >= 1 && (s as usize) <= nseq),
+            up.len() == down.len()
+                && up
+                    .iter()
+                    .chain(down)
+                    .all(|&s| s >= 1 && (s as usize) <= nseq),
             "a bifurcation pathway refers to a unit catchment outside the network"
         );
         if bif_closure {
@@ -294,7 +300,10 @@ pub fn subset_write(
     let seq_next = ints("seq_next")?;
     let (inpmat_x, inpmat_y) = (ints("inpmat_x")?, ints("inpmat_y")?);
     ensure!(
-        seq_next.len() == nseq && inpmat_x.len() == inpmat_y.len() && inpmat_x.len() % nseq == 0,
+        nseq > 0
+            && seq_next.len() == nseq
+            && inpmat_x.len() == inpmat_y.len()
+            && inpmat_x.len() % nseq == 0,
         "seq_next and the input matrix do not agree on the number of unit catchments"
     );
     // `inpmat_x(nseqmax, inpn)`：C 序里单元流域在前。
@@ -476,17 +485,18 @@ pub fn translate_dam_seq(dam_seq: &mut [i32], parameters: &Path, regional: &Path
         .variable("seq_src_index")
         .with_context(|| format!("{} has no seq_src_index", regional.display()))?
         .get_values(netcdf::Extents::All)?;
-    let size = src_index.iter().copied().max().unwrap_or(1).max(1) as usize;
-    let mut regional_index = vec![0_i32; size + 1];
+    let mut regional_index = std::collections::HashMap::with_capacity(src_index.len());
     for (i, &source) in src_index.iter().enumerate() {
-        regional_index[source as usize] = i32::try_from(i + 1)?;
+        ensure!(
+            source > 0
+                && regional_index
+                    .insert(source, i32::try_from(i + 1)?)
+                    .is_none(),
+            "seq_src_index must contain unique positive indices"
+        );
     }
     for (row, seq) in dam_seq.iter_mut().enumerate() {
-        let local = if *seq >= 1 && (*seq as usize) <= size {
-            regional_index[*seq as usize]
-        } else {
-            0
-        };
+        let local = regional_index.get(seq).copied().unwrap_or(0);
         *seq = if local > 0 {
             local
         } else {
@@ -511,6 +521,8 @@ pub fn verify(regional: &Path, source: &Path) -> Result<()> {
     let (x, y) = (ints(regional, "seq_x")?, ints(regional, "seq_y")?);
     let (x_source, y_source) = (ints(source, "seq_x")?, ints(source, "seq_y")?);
     let consistent = src_index.len() == x.len()
+        && x.len() == y.len()
+        && x_source.len() == y_source.len()
         && src_index
             .iter()
             .all(|&i| i >= 1 && (i as usize) <= x_source.len())
@@ -639,6 +651,10 @@ pub fn build(
                 .variable("inpmat_y")
                 .with_context(|| format!("{} has no inpmat_y", unitcatchment_file.display()))?
                 .get_values(netcdf::Extents::All)?;
+            ensure!(
+                nseq.checked_mul(inpn) == Some(inp_x.len()) && inp_x.len() == inp_y.len(),
+                "inpmat does not match (nseqmax, inpn)"
+            );
             let old = netcdf::open(&regional)
                 .with_context(|| format!("cannot open {}", regional.display()))?;
             let indices: Vec<i32> = old

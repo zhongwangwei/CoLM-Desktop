@@ -48,6 +48,33 @@ pub struct MaterialPools {
 }
 
 impl MaterialPools {
+    /// N04：冰载体耗尽后，非挥发溶质回到同层可再溶解的库存。
+    pub(super) fn equilibrate_layer(
+        &mut self,
+        material: &super::MaterialDescriptor,
+        slot: usize,
+        liquid: f64,
+        ice: f64,
+    ) {
+        let liquid = liquid.max(0.0);
+        if material.is_nonvolatile_solute()
+            && self.wice_soisno[slot] > super::TRC_TINY
+            && ice.max(0.0) <= super::TRC_WATER_MIN_FOR_RATIO
+        {
+            if liquid > super::TRC_WATER_MIN_FOR_RATIO {
+                self.wliq_soisno[slot] += self.wice_soisno[slot];
+            } else {
+                self.solid_soisno[slot] += self.wice_soisno[slot];
+            }
+            self.wice_soisno[slot] = 0.0;
+        }
+        material.equilibrate_dissolved(
+            liquid,
+            &mut self.wliq_soisno[slot],
+            &mut self.solid_soisno[slot],
+        );
+    }
+
     /// `allocate_Material_Vars` 的初值：全 0，`leaf_peclet = 1`，叶水 δ 取 `init_delta`。
     pub fn allocated(init_delta: f64) -> Self {
         Self {

@@ -271,8 +271,12 @@ pub fn crop_phenology_step(
 
         plant_if_due(index, day, time_step_seconds, input, state)?;
         if state.crop_live[index] {
-            state.growing_degree_days_at_maturity_c[index] =
-                crop_maturity_gdd(class, climate, index);
+            state.growing_degree_days_at_maturity_c[index] = crop_maturity_gdd(
+                class,
+                climate,
+                index,
+                state.growing_degree_days_at_maturity_c[index],
+            );
             state.heat_unit_index[index] = climate.growing_degree_days_since_planting_c[index]
                 / state.growing_degree_days_at_maturity_c[index];
         }
@@ -444,7 +448,12 @@ fn clear_inactive_crop(
     }
 }
 
-fn crop_maturity_gdd(class: i32, climate: &CropPhenologyClimateState, index: usize) -> f64 {
+fn crop_maturity_gdd(
+    class: i32,
+    climate: &CropPhenologyClimateState,
+    index: usize,
+    previous: f64,
+) -> f64 {
     match class {
         WINTER_WHEAT_CLASS | IRRIGATED_WINTER_WHEAT_CLASS => {
             0.42 * climate.growing_degree_days_ten_twenty_year_c[index] + 440.0
@@ -455,7 +464,8 @@ fn crop_maturity_gdd(class: i32, climate: &CropPhenologyClimateState, index: usi
         }
         19 | 20 | 41 | 42 => 0.24 * climate.growing_degree_days_zero_twenty_year_c[index] + 1349.0,
         61 | 62 => 0.35 * climate.growing_degree_days_zero_twenty_year_c[index] + 587.0,
-        _ => MISSING,
+        // Other crops retain the maturity threshold supplied by the restart.
+        _ => previous,
     }
 }
 

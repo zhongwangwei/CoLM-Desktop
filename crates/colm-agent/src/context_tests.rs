@@ -284,3 +284,9 @@ fn folding_keeps_tool_call_pairing_arguments_and_assistant_state() {
 fn maximum_output_reservation_cannot_wrap_the_budget() {
     assert!(prepare_within_budget(&[], &[], &budget(100_000, u64::MAX), build).is_err());
 }
+
+#[test]
+fn folding_does_not_expand_short_tool_results() {
+    let messages = vec![tool("short", "ok".into())];
+    assert_eq!(fold_older_tool_results(&messages, 0), (messages, 0));
+}

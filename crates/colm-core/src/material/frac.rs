@@ -711,9 +711,9 @@ pub fn soil_vapor_equivalent_diffusivity(
     }
     let layer = dz * 1000.0;
     let theta = water_mm.max(0.0) / layer;
-    let theta_ice = ice_mm.max(0.0) / layer;
+    let theta_ice = ice_mm.max(0.0) / (917.0 * dz);
     let air_porosity = porsl - (theta + theta_ice).min(porsl);
-    if air_porosity <= 0.0 {
+    if air_porosity < 1.0e-8 {
         return 0.0;
     }
     let tau_gas = air_porosity.lpow(SEVEN_THIRDS) / (porsl * porsl);

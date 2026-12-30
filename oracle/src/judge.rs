@@ -47,14 +47,7 @@ pub fn compare(a_path: &Path, b_path: &Path) -> Result<Report> {
     let mut problems: Vec<String> = Vec::new();
 
     // --- 维度 ---
-    let dims_a: BTreeSet<(String, usize)> = a.dimensions().map(|d| (d.name(), d.len())).collect();
-    let dims_b: BTreeSet<(String, usize)> = b.dimensions().map(|d| (d.name(), d.len())).collect();
-    for d in dims_a.difference(&dims_b) {
-        problems.push(format!("dimension only in golden: {d:?}"));
-    }
-    for d in dims_b.difference(&dims_a) {
-        problems.push(format!("dimension only in produced: {d:?}"));
-    }
+    let dimensions = compare_dimensions(&a, &b, &mut problems);
 
     // --- 全局属性 ---
     compare_attrs("global", a.attributes(), b.attributes(), &mut problems)?;
@@ -159,8 +152,41 @@ pub fn compare(a_path: &Path, b_path: &Path) -> Result<Report> {
     Ok(Report {
         problems,
         compared,
-        dimensions: dims_a.len(),
+        dimensions,
     })
+}
+
+/// The record axis must remain appendable even when its current length matches.
+pub(crate) fn compare_dimensions(
+    golden: &netcdf::File,
+    produced: &netcdf::File,
+    problems: &mut Vec<String>,
+) -> usize {
+    for dimension in golden.dimensions() {
+        let name = dimension.name();
+        match produced.dimension(&name) {
+            Some(other) if other.is_unlimited() != dimension.is_unlimited() => {
+                problems.push(format!(
+                    "dimension {name}: unlimited in golden = {}, produced = {}",
+                    dimension.is_unlimited(),
+                    other.is_unlimited()
+                ));
+            }
+            Some(other) if other.len() == dimension.len() => {}
+            Some(other) => problems.push(format!(
+                "dimension {name}: golden {} vs produced {}",
+                dimension.len(),
+                other.len()
+            )),
+            None => problems.push(format!("dimension only in golden: {name}")),
+        }
+    }
+    for dimension in produced.dimensions() {
+        if golden.dimension(&dimension.name()).is_none() {
+            problems.push(format!("dimension only in produced: {}", dimension.name()));
+        }
+    }
+    golden.dimensions().count()
 }
 
 pub(crate) fn compare_attrs<'a>(

@@ -83,14 +83,7 @@ pub fn resolve(workspace: &Workspace, path: &str) -> Result<PathBuf> {
 
 /// 同 [`resolve`]，根目录任给。
 pub fn resolve_in(root: &Path, path: &str) -> Result<PathBuf> {
-    crate::patch::check_path(path).or_else(|e| {
-        // 读 oracle/golden 是允许的（只是不能改），这里只挡 .git 与越界。
-        if path.starts_with("oracle/golden/") {
-            Ok(())
-        } else {
-            Err(e)
-        }
-    })?;
+    crate::patch::check_read_path(path)?;
     let src = root
         .canonicalize()
         .with_context(|| format!("source root {} does not exist", root.display()))?;
@@ -98,7 +91,13 @@ pub fn resolve_in(root: &Path, path: &str) -> Result<PathBuf> {
         .join(path)
         .canonicalize()
         .with_context(|| format!("{path} does not exist in the source"))?;
-    ensure!(full.starts_with(&src), "{path} is outside the source");
+    let relative = full
+        .strip_prefix(&src)
+        .with_context(|| format!("{path} is outside the source"))?;
+    let relative = relative.to_str().context("source paths must be UTF-8")?;
+    #[cfg(windows)]
+    let relative = &relative.replace('\\', "/");
+    crate::patch::check_read_path(relative)?;
     ensure!(full.is_file(), "{path} is not a file");
     Ok(full)
 }

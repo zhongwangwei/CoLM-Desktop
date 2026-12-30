@@ -47,9 +47,8 @@ pub struct VicRunoffState {
     /// Exact `wliq_soisno_tmp` projection emitted by the upstream wrapper.
     ///
     /// The upstream wrapper never copies its local VIC water update back to
-    /// `cell%layer`, so this is a projection of the input column rather than a
-    /// next state.  It is kept for file-level compatibility only; callers must
-    /// use the fluxes above to advance their native Rust state.
+    /// `cell%layer`. This compatibility projection retains the initial liquid
+    /// and frozen water. Use the fluxes above to advance the native Rust state.
     pub colm_equivalent_moisture_kg_m2: Vec<f64>,
 }
 
@@ -89,10 +88,8 @@ pub fn vic_runoff(input: VicRunoffInput<'_>) -> Result<VicRunoffState> {
         frost_count,
         input.time_step_seconds,
     )?;
-    let colm_equivalent_moisture_kg_m2 = project_to_colm(
-        &grouped_sum(input.liquid_water_kg_m2),
-        input.layer_thickness_m,
-    );
+    let colm_equivalent_moisture_kg_m2 =
+        project_to_colm(&cell.moisture_mm, input.layer_thickness_m);
     Ok(VicRunoffState {
         surface_runoff_mm_s: if input.water_input_mm_s > 0.0 {
             state.surface_runoff_mm / input.time_step_seconds
@@ -134,7 +131,11 @@ fn build_state(input: VicRunoffInput<'_>) -> (VicSoil, VicCell, [f64; VIC_LAYERS
         baseflow_threshold: input.baseflow_threshold,
         baseflow_exponent: input.baseflow_exponent,
     };
-    let moisture_mm = grouped_sum(input.liquid_water_kg_m2);
+    // VIC subtracts each frost tile's ice from total (liquid + frozen) moisture.
+    let moisture_mm = add(
+        grouped_sum(input.liquid_water_kg_m2),
+        grouped_sum(input.ice_water_kg_m2),
+    );
     let evaporation_mm =
         grouped_sum(input.root_flux_mm_s).map(|value| value * input.time_step_seconds);
     let mut evaporation_mm = evaporation_mm;

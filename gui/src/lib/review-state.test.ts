@@ -174,8 +174,9 @@ test('refreshing versions clears a deleted explicit choice without rebinding a c
   const run = evaluate<() => Promise<void>>(code, {
     useCallback: (fn: unknown) => fn,
     selectionAfterPrune,
-    invokeJson: async (command: string) => {
-      calls.push(command);
+    notify: () => {},
+    invokeJson: async (command: string, args: unknown) => {
+      calls.push([command, args]);
       return [official];
     },
     update: (patch: (old: typeof state) => Partial<typeof state>) => {
@@ -185,7 +186,47 @@ test('refreshing versions clears a deleted explicit choice without rebinding a c
   await run();
   assert.equal(state.chosenVersion, null);
   assert.deepEqual(state.versionRef, official.version);
-  assert.deepEqual(calls, ['model_list'], 'refresh never rewrites an existing case binding');
+  assert.deepEqual(
+    calls,
+    [['model_list', { registryOnly: true }]],
+    'refresh must not freeze the current source',
+  );
+});
+
+test('a failed registry read after cleaning 49 revisions keeps the deletion result and surviving choices', async () => {
+  const ast = source('./app-state.tsx');
+  const code = expression(
+    ast,
+    (node) =>
+      ts.isCallExpression(node) &&
+      ts.isVariableDeclaration(node.parent) &&
+      node.parent.name.getText(ast) === 'refreshVersions',
+  );
+  const versions = Array.from({ length: 51 }, (_, i) => ({
+    version: { id: 'official', revision: i + 1 },
+  }));
+  const removed = versions.slice(0, 49).map((v) => v.version);
+  let state = { versions, versionRef: removed[0], chosenVersion: removed[0] };
+  const notices: string[] = [];
+  const run = evaluate<(refs?: typeof removed) => Promise<void>>(code, {
+    useCallback: (fn: unknown) => fn,
+    selectionAfterPrune,
+    withoutRevisions,
+    notify: (message: string) => notices.push(message),
+    bilingual: (zh: string) => zh,
+    invokeJson: async () => {
+      throw new Error('registry unavailable');
+    },
+    update: (patch: (old: typeof state) => Partial<typeof state>) => {
+      state = { ...state, ...patch(state) };
+    },
+  });
+  await run(removed);
+  assert.deepEqual(state.versions, versions.slice(49));
+  assert.deepEqual(state.versionRef, versions[50].version);
+  assert.equal(state.chosenVersion, null);
+  assert.match(notices.join(' '), /registry unavailable/);
+  await assert.rejects(run(), /registry unavailable/);
 });
 
 test('settings force cleanup confirms only old official snapshot and cancellation sends no IPC', async () => {
@@ -244,4 +285,47 @@ test('settings force cleanup confirms only old official snapshot and cancellatio
   } finally {
     setConfirmHost(null);
   }
+});
+
+test('opening the assistant from an inert main button focuses the drawer and returns to the opener', () => {
+  const ast = source('../App.tsx');
+  const code = expression(
+    ast,
+    (node) =>
+      ts.isCallExpression(node) &&
+      node.expression.getText(ast) === 'useLayoutEffect' &&
+      node.getText(ast).includes('wasDrawer'),
+  );
+  const document = { activeElement: null as unknown, body: {} };
+  const button = {
+    isConnected: true,
+    focus: () => {
+      document.activeElement = button;
+    },
+  };
+  const pane = {
+    focus: () => {
+      document.activeElement = pane;
+    },
+    contains: (node: unknown) => node === pane,
+  };
+  const wasDrawer = { current: false };
+  const render = (open: boolean) =>
+    evaluate(code, {
+      document,
+      drawer: open,
+      assistantOpen: open,
+      hasPane: true,
+      pane: { current: pane },
+      opener: { current: button },
+      wasDrawer,
+      toggle: { current: null },
+      useLayoutEffect: (run: () => void) => run(),
+    });
+  button.focus();
+  render(true);
+  assert.equal(document.activeElement, pane);
+  document.activeElement = document.body;
+  render(false);
+  assert.equal(document.activeElement, button);
 });

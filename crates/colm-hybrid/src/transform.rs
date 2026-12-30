@@ -80,7 +80,14 @@ pub fn apply_output(spec: &OutputSpec, raw: f64) -> Result<f64> {
     let value = match (spec.transform, spec.range) {
         (Transform::Identity, _) => raw,
         (Transform::Clamp, Some([lo, hi])) => raw.clamp(lo, hi),
-        (Transform::Sigmoid, Some([lo, hi])) => lo + (hi - lo) / (1.0 + (-raw).exp()),
+        (Transform::Sigmoid, Some([lo, hi])) => {
+            let y = lo + (hi - lo) / (1.0 + (-raw).exp());
+            if y.is_finite() && lo <= hi {
+                y.clamp(lo, hi)
+            } else {
+                y
+            }
+        }
         (Transform::Softplus, Some([lo, _])) => lo + (raw.max(0.0) + (-raw.abs()).exp().ln_1p()),
         (transform, None) => bail!("output {} needs a range for {transform:?}", spec.name),
     };

@@ -3097,7 +3097,7 @@ pub fn flux_variable_saturated_flux_all(
                                 input.unsaturated_hydraulic_conductivity_mm_s[level],
                             )?;
                             let flux_mm_s = upper_value.min(test_flux_mm_s);
-                            if input.update_sublevel && flux_mm_s > test_flux_mm_s {
+                            if input.update_sublevel && upper_value > test_flux_mm_s {
                                 state.has_wetting_front[level] = true;
                                 state.wetting_front_mm[level] = 0.0;
                             }

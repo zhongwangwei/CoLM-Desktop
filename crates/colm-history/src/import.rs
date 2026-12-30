@@ -249,8 +249,12 @@ impl History {
         let paths = statement
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let canonical = study.canonicalize().ok();
         Ok(paths.iter().any(|path| {
-            Path::new(path) == study || std::fs::canonicalize(path).is_ok_and(|path| path == study)
+            Path::new(path) == study
+                || canonical.as_ref().is_some_and(|expected| {
+                    std::fs::canonicalize(path).is_ok_and(|actual| &actual == expected)
+                })
         }))
     }
     /// Whether an operation the app recorded itself (not an import) is bound to this server job.

@@ -44,13 +44,17 @@ done
 pub fn parse_list(root: &str, text: &str) -> Vec<RemoteKernel> {
     let root = root.trim_end_matches('/');
     let mut kernels = Vec::new();
-    for block in text.split("@@").skip(1) {
-        let mut lines = block.lines();
-        let Some(name) = lines.next().map(str::trim) else {
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(name) = line
+            .strip_prefix("@@")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let (mut full, mut modified, mut manifest) = (false, 0, serde_json::Value::Null);
-        for line in lines {
+        while let Some(line) = lines.next_if(|line| !line.starts_with("@@")) {
             if let Some(v) = line.strip_prefix("full=") {
                 full = v.trim() == "1";
             } else if let Some(v) = line.strip_prefix("mtime=") {

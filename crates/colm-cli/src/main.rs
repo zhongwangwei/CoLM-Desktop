@@ -537,7 +537,7 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
                 &opts.need("--dir")?,
                 opts.get("--forcing-dir").as_deref().map(Path::new),
                 opts.get("--out").as_deref(),
-                opts.get("--quick").is_some(),
+                opts.enabled("--quick")?,
             )?;
         }
         "site-new" => {
@@ -581,7 +581,7 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
         }
         "site-pfts" => {
             let site = opts.positional_at(0, "a site.nc file")?;
-            let crop = opts.get("--crop").is_some();
+            let crop = opts.enabled("--crop")?;
             let landtype = opts
                 .get("--landtype")
                 .map(|value| {
@@ -669,9 +669,9 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
                 case: &case,
                 obs_path: &obs_path,
                 spinup: opts.spinup()?,
-                json: opts.get("--json").is_some(),
-                corrected: opts.get("--corrected").is_some(),
-                summary_only: opts.get("--summary-only").is_some(),
+                json: opts.enabled("--json")?,
+                corrected: opts.enabled("--corrected")?,
+                summary_only: opts.enabled("--summary-only")?,
                 pair_vars: opts.get_all("--pairs-var"),
                 pair_max_points: opts.get("--max-points").map(|v| v.parse()).transpose()?,
                 from: opts.get("--from").map(|v| v.parse()).transpose()?,
@@ -1025,12 +1025,12 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
             cmd_study_run(
                 &study_dir,
                 Path::new(&kernel),
-                opts.get("--stream").is_some(),
+                opts.enabled("--stream")?,
                 opts.get("--jobs")
                     .map(|v| v.parse())
                     .transpose()?
                     .unwrap_or(manifest.spec.budget.jobs),
-                opts.get("--retry-failed").is_some(),
+                opts.enabled("--retry-failed")?,
                 requested_preprocessors(preprocessors_flag.as_deref())?,
                 requested_engine(engine_flag.as_deref())?,
             )?;
@@ -1068,10 +1068,9 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
         "study-finalize-idle-cancel" => {
             study::runner::finalize_idle_cancel(&opts.positional_case()?)?;
         }
-        "study-retry" => cmd_study_retry(
-            &opts.positional_case()?,
-            opts.get("--include-review").is_some(),
-        )?,
+        "study-retry" => {
+            cmd_study_retry(&opts.positional_case()?, opts.enabled("--include-review")?)?
+        }
         "study-save-version" => println!(
             "{}",
             serde_json::to_string(&study::runner::save_version(
@@ -1094,7 +1093,7 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
             cmd_run(
                 &case,
                 &opts.need("--kernel")?,
-                opts.get("--stream").is_some(),
+                opts.enabled("--stream")?,
                 // `all` 刚造完算例，三段都没跑过 —— 指纹本来就是空的，
                 // 这里传 false 与 true 等价，写 false 以免暗示它会跳过什么。
                 false,
@@ -1131,9 +1130,9 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
         "observation-table-probe" => {
             let result = observation_table::probe(
                 &opts.positional_at(0, "an observation CSV/TXT file")?,
-                opts.get("--json").is_some() && opts.enabled("--columns-only")?,
+                opts.enabled("--json")? && opts.enabled("--columns-only")?,
             )?;
-            if opts.get("--json").is_some() {
+            if opts.enabled("--json")? {
                 println!("{}", serde_json::to_string_pretty(&result)?);
             } else {
                 println!("{} row(s), {} site(s)", result.rows, result.sites.len());
@@ -1150,7 +1149,7 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
                 // 默认调用保留原有函数，已有产物由 convert 内部的 false 分支拒绝。
                 observation_table::convert(&src, &dst, &opts2)?
             };
-            if opts.get("--json").is_some() {
+            if opts.enabled("--json")? {
                 println!("{}", serde_json::to_string_pretty(&result)?);
             } else {
                 for site in result {
@@ -1166,13 +1165,13 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
         "forcing-probe" => {
             cmd_forcing_probe(
                 &opts.positional_at(0, "a forcing file")?,
-                opts.get("--json").is_some(),
+                opts.enabled("--json")?,
             )?;
         }
         "forcing-table-probe" => {
             cmd_forcing_table_probe(
                 &opts.positional_at(0, "a CSV/TXT forcing file")?,
-                opts.get("--json").is_some(),
+                opts.enabled("--json")?,
                 opts.enabled("--preview")?,
             )?;
         }
@@ -1187,7 +1186,7 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
         "netcdf-probe" => {
             cmd_netcdf_probe(
                 &opts.positional_at(0, "a NetCDF file")?,
-                opts.get("--json").is_some(),
+                opts.enabled("--json")?,
             )?;
         }
         "mesh-new" => cmd_mesh_new(opts)?,
@@ -1216,7 +1215,7 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
             let src = opts.positional_at(0, "a source forcing file")?;
             let plan = forcing_repair_plan(&src, opts)?;
             let summary = colm_forcing::diagnose_file(&src, &plan)?;
-            print_repair_summary(&summary, opts.get("--json").is_some())?;
+            print_repair_summary(&summary, opts.enabled("--json")?)?;
         }
         "forcing-repair" => {
             let src = opts.positional_at(0, "a source forcing file")?;
@@ -1228,7 +1227,7 @@ fn execute(cmd: &str, opts: &Opts) -> Result<()> {
                 &plan,
                 &opts.external_slots()?,
             )?;
-            if opts.get("--json").is_some() {
+            if opts.enabled("--json")? {
                 print_repair_summary(&summary, true)?;
             } else {
                 println!("wrote {}", dst.display());
@@ -1324,6 +1323,14 @@ impl Opts {
                             | "humidity-fallback"
                             | "directive"
                             | "offline"
+                            | "force"
+                            | "quick"
+                            | "crop"
+                            | "stream"
+                            | "corrected"
+                            | "summary-only"
+                            | "retry-failed"
+                            | "include-review"
                             | "dry-run"
                             | "json"
                             | "no-path-check"
@@ -1408,9 +1415,13 @@ impl Opts {
     }
 
     fn enabled(&self, name: &str) -> Result<bool> {
-        match self.get(name).as_deref() {
-            Some("1" | "true") => Ok(true),
-            None | Some("0" | "false") => Ok(false),
+        match self
+            .get(name)
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("1" | "true" | "yes") => Ok(true),
+            None | Some("0" | "false" | "no") => Ok(false),
             _ => bail!("{name} expects 1 or 0"),
         }
     }
@@ -1695,7 +1706,7 @@ fn cmd_site_new(o: &Opts) -> Result<PathBuf> {
     let landtype = o.get_i32("--landtype")?;
     let rawdata = o.get("--rawdata");
     let mode = parse_site_mode(o.get("--mode").as_deref())?;
-    let crop = o.get("--crop").is_some();
+    let crop = o.enabled("--crop")?;
 
     let (r, audit) = publish_site_product(
         &out,
@@ -1742,7 +1753,7 @@ fn cmd_site_new(o: &Opts) -> Result<PathBuf> {
     // 是拼给终端的。**别让界面去解析人读的文本** —— 那是 `scan` 与
     // `metrics` 早就立下的做法（两边各写各的结构体，靠一条拿真输出跑的
     // 测试盯着字段不脱钩）。
-    if o.get("--json").is_some() {
+    if o.enabled("--json")? {
         let j = serde_json::json!({
             "path": out.display().to_string(),
             "texture": r.texture,
@@ -2215,7 +2226,7 @@ fn cmd_new(o: &Opts) -> Result<PathBuf> {
     let w = spec.window;
     let mut all = fields(&spec)?;
     add_subgrid_fields(&mut all, subgrid);
-    if o.get("--crop").is_some() {
+    if o.enabled("--crop")? {
         add_crop_fields(&mut all);
     } else {
         add_inactive_process_fields(&mut all);
@@ -2251,7 +2262,7 @@ fn prepare_point_inputs(o: &Opts, out: &Path) -> Result<(CaseSpec, Subgrid)> {
             .unwrap_or("case")
             .to_string()
     }))?;
-    if o.get("--crop").is_some() {
+    if o.enabled("--crop")? {
         validate_default_crop_runtime(o.get("--runtime").as_deref())?;
     }
     let met = resolve_met(o.get("--met").as_deref(), &site_raw)?;
@@ -2386,7 +2397,7 @@ fn prepare_point_inputs(o: &Opts, out: &Path) -> Result<(CaseSpec, Subgrid)> {
         &layout.site_nc(),
         mode,
         o.get("--rawdata").as_deref().map(Path::new),
-        o.get("--crop").is_some(),
+        o.enabled("--crop")?,
     )?;
     if site_audit.readiness == colm_srfdata::site::Readiness::Blocked {
         bail!(
@@ -2407,6 +2418,11 @@ fn prepare_point_inputs(o: &Opts, out: &Path) -> Result<(CaseSpec, Subgrid)> {
             eprintln!("  {p}");
         }
         bail!("{} problem(s) with {}", problems.len(), met.display());
+    }
+    if requested_engine(o.get("--engine").as_deref())? == ModelEngine::Fortran {
+        let (slots, _) = colm_forcing::resolve(&summary.variables);
+        colm_forcing::point::validate_fortran_units(&netcdf::open(&met)?, &slots)
+            .with_context(|| format!("cannot use {} directly", met.display()))?;
     }
     let met_name = met.file_name().unwrap().to_string_lossy().to_string();
     std::fs::write(
@@ -3229,11 +3245,7 @@ fn rust_preprocessor_arguments_with_crop(
         }
     };
     let lct = subgrid == Subgrid::Lct;
-    let urban = match document.get("DEF_URBAN_RUN") {
-        Some(colm_namelist::Value::Bool(value)) => *value,
-        Some(other) => bail!("DEF_URBAN_RUN must be logical, got {other}"),
-        None => false,
-    };
+    case_logical(&document, "DEF_URBAN_RUN", false)?;
     let existing_surface = match document.get("USE_srfdata_from_larger_region") {
         Some(colm_namelist::Value::Bool(value)) => *value,
         Some(other) => bail!("USE_srfdata_from_larger_region must be logical, got {other}"),
@@ -3327,26 +3339,7 @@ fn rust_preprocessor_arguments_with_crop(
     if !lct {
         return Ok(arguments);
     }
-    let land_cover = if urban
-        || kernel
-            .manifest
-            .macros
-            .iter()
-            .any(|item| item == "LULC_IGBP")
-    {
-        "igbp"
-    } else if kernel
-        .manifest
-        .macros
-        .iter()
-        .any(|item| item == "LULC_USGS")
-    {
-        "usgs"
-    } else {
-        bail!(
-            "kernel manifest selects neither LULC_IGBP nor LULC_USGS; Rust LCT preprocessing cannot select the correct table"
-        );
-    };
+    let land_cover = rust_model_land_cover(kernel)?;
     arguments.extend(["--land-cover".into(), land_cover.into()]);
     Ok(arguments)
 }
@@ -3633,7 +3626,7 @@ fn record_input_fingerprints(opts: &Opts, case: &Path) -> Result<bool> {
 /// `run`：按 `--model-version` 选官方版或一个修改版跑，跑完（成败都）写出处。
 fn run_with_provenance(opts: &Opts) -> Result<()> {
     let record_inputs = record_input_fingerprints(opts, &opts.positional_case()?)?;
-    let stream = opts.get("--stream").is_some();
+    let stream = opts.enabled("--stream")?;
     if stream {
         use std::io::Write as _;
         println!("Preparing model execution...");
@@ -3649,7 +3642,7 @@ fn run_with_provenance(opts: &Opts) -> Result<()> {
     let ranks = opts.count("--ranks", 1)? as usize;
     let preprocessors = requested_preprocessors(opts.get("--preprocessors").as_deref())?;
     let engine = requested_engine(opts.get("--engine").as_deref())?;
-    let force = opts.get("--force").is_some();
+    let force = opts.enabled("--force")?;
     let location = opts.get("--location").unwrap_or_else(|| "local".into());
     let started = provenance::now();
     let version = match opts.get("--model-version").as_deref() {
@@ -3978,7 +3971,7 @@ fn execute_selected_run(
     let ranks = opts.count("--ranks", 1)? as usize;
     let preprocessors = requested_preprocessors(opts.get("--preprocessors").as_deref())?;
     let engine = requested_engine(opts.get("--engine").as_deref())?;
-    let force = opts.get("--force").is_some();
+    let force = opts.enabled("--force")?;
     let frozen_cli = opts.get("--frozen-model-cli");
     let execution_cli = match (frozen_cli.as_ref(), version) {
         (Some(cli), _) => PathBuf::from(cli),
@@ -4019,7 +4012,7 @@ fn execute_selected_run(
             provenance::Version::Official => cmd_run(
                 &case,
                 &kernel,
-                opts.get("--stream").is_some(),
+                opts.enabled("--stream")?,
                 force,
                 stage,
                 ranks,
@@ -7573,7 +7566,7 @@ fn cmd_forcing_table_convert(
         &opts.external_slots()?,
         humidity_fallback,
     )?;
-    if opts.get("--json").is_some() {
+    if opts.enabled("--json")? {
         let sites = imported
             .iter()
             .map(|site| {

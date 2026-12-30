@@ -105,7 +105,7 @@ export default function VersionLibrary({
   onOpen: (v: FrozenRevision) => void;
   onUse: (v: FrozenRevision) => void;
   onOpenDraft: (id: string) => void;
-  onDeleted: () => Promise<void>;
+  onDeleted: (deleted: VersionRef[]) => Promise<void>;
   /** 删掉一个草稿之后：刷新草稿列表。 */
   onDraftDeleted: (id: string) => Promise<void>;
 }) {
@@ -182,7 +182,7 @@ export default function VersionLibrary({
             keepHistory: true,
           });
       if (!report) return;
-      await onDeleted();
+      await onDeleted(report.deleted);
       setTick((n) => n + 1);
       setNotice(
         t(`已删除 ${report.deleted.length} 个版本`, `Deleted ${report.deleted.length} versions`),

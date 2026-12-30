@@ -278,3 +278,21 @@ fn stale_child_capability_cannot_cancel_new_registration_with_same_pid() {
     stale.stop().unwrap();
     assert!(!second.stopped());
 }
+
+#[test]
+fn pam_password_prompts_are_accepted_as_password_kind() {
+    let _lock = TEST_LOCK.lock().unwrap();
+    let session = Session::new("pam-server".into()).unwrap();
+    session.operation.pid.store(u32::MAX - 9, Ordering::SeqCst);
+    for prompt in [
+        "Password for researcher@cluster: ",
+        "Enter password for researcher@cluster: ",
+    ] {
+        let reply = ask(&session, prompt);
+        let request = pending().requests.remove(0);
+        assert_eq!(request.kind, "password");
+        respond(request.request_id, Some("pam-secret".into())).unwrap();
+        assert_eq!(reply.join().unwrap(), b"pam-secret");
+    }
+    assert_eq!(session.redact("err pam-secret"), "err [redacted]");
+}

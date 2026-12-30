@@ -119,7 +119,17 @@ pub(crate) async fn assistant_context(
     )
 }
 #[tauri::command]
-pub async fn model_list() -> Result<Vec<FrozenRevision>, String> {
+pub async fn model_list(registry_only: Option<bool>) -> Result<Vec<FrozenRevision>, String> {
+    // Only startup needs to verify and install the current build. A refresh must not
+    // re-freeze a development checkout that may have changed since startup.
+    if registry_only == Some(true) {
+        return with_model_activity(|| {
+            Registry::open(root()?)
+                .and_then(|registry| registry.list())
+                .map_err(|e| e.to_string())
+        })
+        .await;
+    }
     decode(cli(vec!["model-list".into()]).await?)
 }
 /// Visible history operations that still name `version`; deleting it would break their replay.
@@ -2019,6 +2029,9 @@ pub async fn model_attach_network(
 mod tests {
     use super::*;
 
+    // These tests exercise the same process-wide binding guard.
+    static BINDING_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn local_control_result_dir_resolves_runs_subdir_and_rejects_partial_or_unfetched() {
         let root = std::env::temp_dir().join(format!("colm-local-ctrl-{}", std::process::id()));
@@ -2425,6 +2438,7 @@ mod tests {
 
     #[test]
     fn force_delete_skips_reference_reads_but_preserves_files_and_activity_guards() {
+        let _serial = BINDING_TEST.lock().unwrap();
         let root = std::env::temp_dir().join(format!(
             "colm-force-delete-{}",
             colm_history::Event::start("test").operation_id
@@ -2519,6 +2533,7 @@ mod tests {
 
     #[test]
     fn model_worker_lease_survives_cancellation_and_releases_after_failure() {
+        let _serial = BINDING_TEST.lock().unwrap();
         use std::future::Future;
         use std::sync::mpsc;
         use std::task::{Context, Poll, Waker};
@@ -2766,6 +2781,7 @@ mod tests {
 
     #[test]
     fn delete_guard_excludes_binding_changes_and_other_cleanups() {
+        let _serial = BINDING_TEST.lock().unwrap();
         let delete = BindingDeleteGuard::begin().unwrap();
         assert!(
             BindingChange::begin().is_err(),

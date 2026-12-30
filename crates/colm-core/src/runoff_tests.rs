@@ -88,7 +88,7 @@ fn storage_runoff_preserves_the_simple_vic_and_xinanjiang_branches() {
 #[test]
 fn simple_vic_baseflow_reuses_the_shared_soil_hydraulic_curve() {
     let model = [SoilHydraulicModel::Campbell { bsw: 4.0 }; 10];
-    let state = simple_vic_subsurface_runoff(SimpleVicSubsurfaceInput {
+    let mut column = SimpleVicSubsurfaceInput {
         layer_center_depth_m: &[0.05, 0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95],
         layer_thickness_m: &[0.1; 10],
         ice_water_kg_m2: &[0.0; 10],
@@ -104,9 +104,15 @@ fn simple_vic_baseflow_reuses_the_shared_soil_hydraulic_curve() {
         soil_ice_impedance: 6.0,
         baseflow_fraction: 0.1,
         baseflow_threshold: 0.5,
-    })
-    .unwrap();
-    close(state, 0.000_914_813_992_977_469_3);
+    };
+    close(
+        simple_vic_subsurface_runoff(column).unwrap(),
+        0.000_914_813_992_977_469_3,
+    );
+    column.ice_water_kg_m2 = &[50.0; 10];
+    assert_eq!(simple_vic_subsurface_runoff(column).unwrap(), 0.0);
+    column.ice_water_kg_m2 = &[40.0; 10];
+    assert_eq!(simple_vic_subsurface_runoff(column).unwrap(), 0.0);
 }
 
 #[test]

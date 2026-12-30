@@ -91,6 +91,10 @@ fn normalization_and_transforms_apply_in_order() {
         relative: false,
     };
     assert_eq!(
+        apply_output(&spec(Transform::Sigmoid, Some([0.03, 0.3])), 40.0).unwrap(),
+        0.3
+    );
+    assert_eq!(
         apply_output(&spec(Transform::Sigmoid, Some([10.0, 20.0])), 0.0).unwrap(),
         15.0
     );

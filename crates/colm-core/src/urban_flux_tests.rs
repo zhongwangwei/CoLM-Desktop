@@ -532,3 +532,13 @@ fn captured_urban_slope_steps_match_all_fortran_flux_and_state_outputs() {
     }
     assert_eq!(covered, 8);
 }
+
+#[test]
+fn dry_sealed_canyon_stays_finite_during_iteration() {
+    let mut road = input(0);
+    road.fcover[3] += road.fcover[4];
+    road.fcover[4] = 0.0;
+    road.wliq_gimp = 0.0;
+    let out = urban_bare_flux(road).unwrap();
+    assert!(common_values(out).iter().all(|x| x.is_finite()));
+}

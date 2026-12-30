@@ -394,6 +394,19 @@ pub(crate) fn source_units_match(index: usize, name: &str, actual: &str, selecte
             && humidity_input_kind(name, selected) == (true, false))
 }
 
+/// Fortran reads POINT data without applying scale or offset.
+pub(crate) fn direct_point_units(index: usize, name: &str, actual: &str) -> bool {
+    let expected = crate::canonical_units(index);
+    if index == 2 && humidity_input_kind(name, actual) != (false, false) {
+        return false;
+    }
+    actual.is_empty()
+        || source_units_match(index, name, actual, expected)
+        || TABLE.iter().any(|&(from, to, scale, offset)| {
+            from == actual && to == expected && scale == 1.0 && offset == 0.0
+        })
+}
+
 /// 把规范槽位单位换回源文件单位。缺测修复发生在格式标准化之前，ERA5-Land
 /// donor 用的是规范单位，而中间产物必须仍保持源文件的单位契约。
 pub fn from_canonical(canonical: &str, target: &str, values: &[f64]) -> Result<Vec<f64>> {

@@ -14,9 +14,6 @@ use crate::layout::Workspace;
 /// 补丁文本大小上限（字节）。
 pub const MAX_PATCH_BYTES: usize = 512 * 1024;
 
-/// 不许补丁碰的前缀（相对 `src/`）。
-const FORBIDDEN_PREFIXES: [&str; 2] = [".git/", "oracle/golden/"];
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Applied {
     pub commit: String,
@@ -96,6 +93,19 @@ pub fn touched_paths(diff: &str) -> Result<Vec<String>> {
             }
             continue;
         }
+        for prefix in [
+            "new file mode ",
+            "deleted file mode ",
+            "old mode ",
+            "new mode ",
+        ] {
+            if let Some(mode) = line.strip_prefix(prefix) {
+                ensure!(
+                    matches!(mode, "100644" | "100755"),
+                    "only regular file modes are supported"
+                );
+            }
+        }
         let candidate = if let Some(rest) = line.strip_prefix("+++ ") {
             Some(rest)
         } else if let Some(rest) = line.strip_prefix("--- ") {
@@ -115,14 +125,17 @@ pub fn touched_paths(diff: &str) -> Result<Vec<String>> {
             "quoted patch paths are not supported"
         );
         // 路径后面可能跟制表符与时间戳。
-        let raw = raw.split('\t').next().unwrap_or(raw).trim();
-        if raw == "/dev/null" {
-            continue;
-        }
-        let path = raw
-            .strip_prefix("a/")
-            .or_else(|| raw.strip_prefix("b/"))
-            .unwrap_or(raw);
+        let raw = raw.split('\t').next().unwrap_or(raw);
+        // Git strips one component from unified headers, but none from rename/copy paths.
+        let path = if line.starts_with("+++ ") || line.starts_with("--- ") {
+            if raw == "/dev/null" {
+                continue;
+            }
+            raw.strip_prefix(if line.starts_with("+++ ") { "b/" } else { "a/" })
+                .context("unified patch headers must use --- a/… and +++ b/…")?
+        } else {
+            raw
+        };
         if !paths.iter().any(|p| p == path) {
             paths.push(path.to_owned());
         }
@@ -136,13 +149,27 @@ pub fn touched_paths(diff: &str) -> Result<Vec<String>> {
 
 /// 一个相对路径能不能被补丁碰：不是绝对路径、不含 `..`、不在禁区里。
 pub fn check_path(path: &str) -> Result<()> {
+    check_read_path(path)?;
+    let lower = path.to_ascii_lowercase();
+    ensure!(
+        lower != "oracle/golden" && !lower.starts_with("oracle/golden/"),
+        "{path} is protected (reference answers cannot be patched)"
+    );
+    Ok(())
+}
+
+// Reference answers remain readable, but never exempt reads from path validation.
+pub(crate) fn check_read_path(path: &str) -> Result<()> {
     ensure!(!path.is_empty(), "empty path in the patch");
     ensure!(
         !path.eq_ignore_ascii_case(colm_remote::engine::SOURCE_LINKS_FILE),
         "source link metadata is managed by the workspace"
     );
     ensure!(
-        !path.starts_with('/') && !path.contains('\\') && !path.contains('\0'),
+        !path.starts_with('/')
+            && path.as_bytes().get(1) != Some(&b':')
+            && !path.contains('\\')
+            && !path.contains('\0'),
         "the patch must use relative paths inside the repository: {path:?}"
     );
     for part in path.split('/') {
@@ -159,13 +186,6 @@ pub fn check_path(path: &str) -> Result<()> {
         ensure!(
             !part.eq_ignore_ascii_case(".git"),
             "the patch may not touch .git: {path:?}"
-        );
-    }
-    let lower = path.to_ascii_lowercase();
-    for prefix in FORBIDDEN_PREFIXES {
-        ensure!(
-            lower != prefix.trim_end_matches('/') && !lower.starts_with(prefix),
-            "{path} is protected (reference answers and git internals cannot be patched)"
         );
     }
     Ok(())
@@ -202,12 +222,29 @@ pub fn apply(workspace: &Workspace, diff: &str, message: &str) -> Result<Applied
     } else {
         format!("{diff}\n").into_bytes()
     };
-    git::run_with_input(
+    let actual = git::run_with_input(
         &src,
-        &["apply", "--check", "--whitespace=nowarn", "-"],
+        &[
+            "apply",
+            "--check",
+            "--numstat",
+            "-z",
+            "--whitespace=nowarn",
+            "-",
+        ],
         &bytes,
     )
     .context("the patch does not apply to the current files")?;
+    for row in actual.split_terminator('\0') {
+        let path = row
+            .splitn(3, '\t')
+            .nth(2)
+            .context("invalid Git patch path")?;
+        ensure!(
+            files.iter().any(|f| f == path),
+            "Git reports an unchecked patch path: {path:?}"
+        );
+    }
     let mut edit = git::Edit::begin(workspace, files.clone())?;
     let result = (|| {
         let native_links = crate::source_links::valid_native_links(&src)?;
@@ -250,10 +287,6 @@ pub struct FileDiff {
 
 fn checked_changed_file(workspace: &Workspace, path: &str) -> Result<()> {
     check_path(path)?;
-    ensure!(
-        path.as_bytes().get(1) != Some(&b':') && !path.eq_ignore_ascii_case("oracle/golden"),
-        "invalid file path"
-    );
     ensure!(
         workspace
             .changes_from_official()?

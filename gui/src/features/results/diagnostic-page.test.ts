@@ -1,3 +1,4 @@
+import { fetchSummary } from './ResultFetchNotice';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -112,7 +113,7 @@ function harness(
     a?.length === b.length && a.every((x, i) => Object.is(x, b[i]));
   const invokeJson = async (command: string, args: Record<string, unknown>) => {
     requests.push({ command, args });
-    if (command === 'remote_fetch') return null;
+    if (command === 'remote_fetch') return { run_case: args.case, partial: false };
     // 运行清单读取失败的链路：测试删掉 options.runsFailure 后，同一个重试动作会成功。
     if (command === 'model_case_runs' && options.runsFailure) throw Error(options.runsFailure);
     // 曲线读取失败的链路：测试删掉 options.seriesFailure 后，重试按钮会取到真实数据。
@@ -260,6 +261,8 @@ function harness(
     ...analysisHelpers,
     ...timeBasisHelpers,
     GridMap: () => {},
+    fetchSummary,
+    chooseResultDestination: async () => false,
     invokeJson,
     invoke: invokeJson,
     hasBackend: () => true,
@@ -281,6 +284,7 @@ function harness(
       }),
     },
     useApp: () => ({
+      notify: () => {},
       state: {
         language: 'en',
         theme: 'light',
@@ -350,6 +354,7 @@ function harness(
   };
   for (const name of [
     'ActionButton',
+    'ResultFetchNotice',
     'Button',
     'Card',
     'Field',
@@ -1221,6 +1226,7 @@ test('a partial local fetch says what is local and offers fetching the full hist
       host: null,
       all: true,
       overwriteNewer: true,
+      saveCopy: false,
     },
   );
   assert.ok(scans() > before, 'the run list refreshes so local_results can be re-read');

@@ -366,7 +366,8 @@ fn cbl_configuration_commits_both_files_or_neither() {
             original_forcing.into(),
             updated.clone(),
             (case.clone(), original_case.clone()),
-        );
+        )
+        .unwrap();
         let other_header = root.join("other-forcing.nml");
         fs::write(&other_header, original_forcing).unwrap();
         let expected_case = if scenario == "stale-case-reference" {
@@ -495,4 +496,18 @@ fn humidity_fallback_only_adds_one_valid_column_and_unit() {
     assert_eq!(args, ["forcing-stage"]);
     append_humidity_fallback(&mut args, Some(["VPD 2m".into(), "kPa".into()])).unwrap();
     assert_eq!(args, ["forcing-stage", "--humidity-fallback", "VPD 2m:kPa"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn model_paths_do_not_mix_verbatim_and_forward_slashes() {
+    use std::path::Path;
+    assert_eq!(
+        super::forcing_dir_text(Path::new(r"\\?\C:\data\met")),
+        "C:/data/met/"
+    );
+    assert_eq!(
+        super::model_path(Path::new(r"\\?\UNC\share\folder\ozone.nc")),
+        "//share/folder/ozone.nc"
+    );
 }

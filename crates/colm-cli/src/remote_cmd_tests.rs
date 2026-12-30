@@ -30,6 +30,31 @@ fn maps() -> Vec<Mapping> {
 
 #[cfg(unix)]
 #[test]
+fn root_mapping_keeps_the_separator_and_defers_to_specific_prefixes() {
+    let maps = [
+        parse_mapping("/=/mirror").unwrap(),
+        parse_mapping("/data/=/specific/").unwrap(),
+    ];
+    let resolve = |path| place(path, Path::new("/case"), "/run", &maps);
+    assert_eq!(parse_mapping("///=/mirror").unwrap(), maps[0]);
+    assert_eq!(resolve("/"), Placed::Remote("/mirror/".into()));
+    assert_eq!(
+        resolve("/other/file.nc"),
+        Placed::Remote("/mirror/other/file.nc".into())
+    );
+    assert_eq!(resolve("/data/"), Placed::Remote("/specific/".into()));
+    assert_eq!(resolve("/case/input"), Placed::Remote("/run/input".into()));
+    let root = [parse_mapping("/data=/").unwrap()];
+    for (path, expected) in [("/data", "/"), ("/data/file.nc", "/file.nc")] {
+        assert_eq!(
+            place(path, Path::new("/case"), "/run", &root),
+            Placed::Remote(expected.into())
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn paths_go_into_the_case_copy_or_through_the_longest_mapping() {
     let case = Path::new("/Users/me/Desktop/CA-Qfo-pc");
     let remote = "/srv/colm/cases/CA-Qfo-pc-1234abcd";
@@ -1743,9 +1768,42 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
             files: Vec::new(),
         })
     };
+    let auto = Opts::parse(&[]).unwrap();
+    let no_lock = colm_remote::probe::parse(
+        "/root",
+        "os=Linux\narch=x86_64\ncargo=cargo 1.95\ncc=cc\ncmake=cmake\nflock=\n",
+    );
+    assert!(no_lock.missing_flock);
+    for options in [&auto, &opts] {
+        let error = engine_for_probe(
+            options,
+            "auto",
+            "fixture",
+            &no_lock,
+            Some(&official),
+            snapshot("abc123"),
+            |_| Ok(false),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("flock"));
+        assert!(!error.to_string().contains("compiler"));
+    }
+    for (id, kind) in [("abc123", "source"), ("pre-", "prebuilt")] {
+        let engine = engine_for_probe(
+            &opts,
+            "auto",
+            "fixture",
+            &no_lock,
+            Some(&official),
+            snapshot("abc123"),
+            |candidate| Ok(candidate.starts_with(id)),
+        )
+        .unwrap();
+        assert_eq!(engine.kind(), kind);
+    }
     probe.cc = true;
     probe.toolchain_installable = true;
-    let auto = Opts::parse(&[]).unwrap();
     for selected in [&official, &version(false)] {
         assert!(matches!(
             engine_for_probe(
@@ -1754,7 +1812,8 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
                 "fixture",
                 &probe,
                 Some(selected),
-                snapshot("bootstrap-fixture")
+                snapshot("bootstrap-fixture"),
+                |_| unreachable!()
             )
             .unwrap(),
             Engine::Source(_)
@@ -1767,7 +1826,8 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
             "fixture",
             &probe,
             Some(&official),
-            snapshot("abc123")
+            snapshot("abc123"),
+            |_| unreachable!()
         )
         .unwrap(),
         Engine::Prebuilt(_)
@@ -1778,7 +1838,8 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
         "fixture",
         &probe,
         Some(&official),
-        snapshot("bootstrap-fixture")
+        snapshot("bootstrap-fixture"),
+        |_| unreachable!()
     )
     .is_err());
     assert!(engine_for_probe(
@@ -1787,7 +1848,8 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
         "fixture",
         &probe,
         Some(&official),
-        Err(anyhow::anyhow!("source unavailable"))
+        Err(anyhow::anyhow!("source unavailable")),
+        |_| unreachable!()
     )
     .err()
     .unwrap()
@@ -1802,7 +1864,8 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
                 "fixture",
                 &probe,
                 Some(&official),
-                snapshot("abc123")
+                snapshot("abc123"),
+                |_| unreachable!()
             )
             .unwrap(),
             Engine::Prebuilt(_)
@@ -1814,6 +1877,7 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
             &probe,
             Some(&official),
             snapshot("different"),
+            |_| unreachable!(),
         )
         .err()
         .unwrap();
@@ -1825,6 +1889,7 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
             &probe,
             Some(&version(false)),
             snapshot("abc123"),
+            |_| unreachable!(),
         )
         .err()
         .unwrap();
@@ -1837,7 +1902,8 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
         "fixture",
         &probe,
         Some(&official),
-        snapshot("abc123")
+        snapshot("abc123"),
+        |_| unreachable!()
     )
     .is_err());
     assert!(engine_for_probe(
@@ -1846,7 +1912,8 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
         "fixture",
         &probe,
         Some(&official),
-        Err(anyhow::anyhow!("source unavailable"))
+        Err(anyhow::anyhow!("source unavailable")),
+        |_| unreachable!()
     )
     .err()
     .unwrap()
@@ -1863,7 +1930,8 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
                 "fixture",
                 &probe,
                 Some(selected),
-                snapshot("abc123")
+                snapshot("abc123"),
+                |_| unreachable!()
             )
             .unwrap(),
             Engine::Source(_)
@@ -1875,7 +1943,8 @@ fn frozen_official_prebuilt_requires_matching_source_and_workspace_still_require
         "fixture",
         &probe,
         Some(&version(false)),
-        snapshot("abc123")
+        snapshot("abc123"),
+        |_| unreachable!()
     )
     .is_err());
     std::fs::remove_dir_all(root).unwrap();
@@ -2103,6 +2172,45 @@ fn job_policy_guard_blocks_old_engines_before_running_the_model() {
             success
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn optional_logs_do_not_block_a_history_download() {
+    let (fixture, _) = PendingFixture::new("fetch-logs");
+    let history = fixture.0.join("out/site/history");
+    std::fs::create_dir_all(&history).unwrap();
+    let listed = std::process::Command::new("sh")
+        .args([
+            "-c",
+            &fetch_listing(fixture.0.to_str().unwrap(), "out/site/history"),
+        ])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    assert_eq!(listed.stdout, b"out/site/history\n");
+    assert!(unhashed_history_files(&history).is_err());
+    std::fs::write(history.join("run.nc"), b"nc").unwrap();
+    assert_eq!(unhashed_history_files(&history).unwrap().len(), 1);
+}
+
+#[test]
+fn fetch_counts_only_downloaded_netcdf_files_even_when_publishing_into_existing_history() {
+    let (fixture, _) = PendingFixture::new("fetch-counts");
+    let staged = fixture.0.join("stage");
+    let history = fixture.0.join("history");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::create_dir_all(&history).unwrap();
+    std::fs::write(staged.join("new.nc"), b"abc").unwrap();
+    std::fs::write(history.join("old.nc"), b"1234").unwrap();
+    std::fs::write(history.join("notes.txt"), b"ignored").unwrap();
+    std::fs::create_dir(history.join("directory.nc")).unwrap();
+    let download = history_snapshot(&staged).unwrap();
+    publish_partial_history(&staged, &history, &fixture.0.join("backup")).unwrap();
+    let published = history_snapshot(&history).unwrap();
+    assert_eq!((download.files, download.bytes), (1, 3));
+    assert_eq!((published.files, published.bytes), (2, 7));
+    assert_eq!(published.inventory, history_inventory(&history).unwrap());
 }
 
 #[cfg(unix)]
@@ -3107,4 +3215,18 @@ fn remote_read_rejects_record_identity_drift_before_ssh() {
         .to_string();
         assert!(err.contains(needle), "for {flag}, got: {err}");
     }
+}
+
+#[test]
+fn remote_only_inventory_does_not_advertise_cleanup_before_local_checks() {
+    let mut result = json!({"engines": [
+        {"id": "source", "can_clean": true, "protected_reasons": []},
+        {"id": "busy", "can_clean": false, "protected_reasons": ["active job"]}
+    ]});
+    mark_remote_inventory(&mut result).unwrap();
+    assert_eq!(result["local_versions_checked"], false);
+    for item in result["engines"].as_array().unwrap() {
+        assert!(item.get("can_clean").is_none());
+    }
+    assert_eq!(result["engines"][1]["protected_reasons"][0], "active job");
 }

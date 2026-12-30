@@ -18,6 +18,8 @@ use colm_numeric::Contract;
 /// 一个 patch 本步的冠层截留水量（`material_precip` 的实参）。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PrecipInput {
+    /// 与宿主的 DEF_VEG_SNOW 一致。
+    pub vegetation_snow: bool,
     pub deltim: f64,
     pub forc_rain: f64,
     pub forc_snow: f64,
@@ -166,6 +168,42 @@ pub fn material_precip(
                 pools.ldew_snow = release;
                 rain_old = 0.0;
                 snow_old = canopy_old_water;
+            }
+        }
+
+        // 关闭植被积雪时，各 PFT 按叶温释放，汇总后的某一相可能超过该相旧水量。
+        if !input.vegetation_snow
+            && canopy_old_water > TRC_TINY
+            && (xsc_rain_water > rain_old || xsc_snow_water > snow_old)
+        {
+            let total = xsc_rain_water + xsc_snow_water;
+            let (rain, snow) = if total > canopy_old_water {
+                let rain = canopy_old_water * (xsc_rain_water / total);
+                (rain, canopy_old_water - rain)
+            } else {
+                (xsc_rain_water, xsc_snow_water)
+            };
+            let mut released = pools.ldew_rain + pools.ldew_snow;
+            if input.ldew_rain.max(0.0) + input.ldew_snow.max(0.0) <= TRC_WATER_MIN_FOR_RATIO
+                && total >= canopy_old_water - TRC_WATER_MIN_FOR_RATIO
+            {
+                released += pools.canopy_solid;
+                pools.canopy_solid = 0.0;
+            }
+            if snow > snow_old {
+                snow_old = snow;
+                rain_old = canopy_old_water - snow;
+            } else {
+                rain_old = rain;
+                snow_old = canopy_old_water - rain;
+            }
+            // 先算较小一相，避免微量释放的相减消差。
+            if rain_old <= snow_old {
+                pools.ldew_rain = released * (rain_old / canopy_old_water);
+                pools.ldew_snow = released - pools.ldew_rain;
+            } else {
+                pools.ldew_snow = released * (snow_old / canopy_old_water);
+                pools.ldew_rain = released - pools.ldew_snow;
             }
         }
 

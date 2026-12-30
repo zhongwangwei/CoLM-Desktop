@@ -2,10 +2,13 @@
 """Execute full vendor UrbanVegFlux with fixed, physical longwave interface inputs.
 
 Four cases cover C3/C4, foliage wetness, irrigation, partial roofs and vegetation
-snow. Active numerical dependencies are actual vendor procedures. These are flux
-procedure references, not a city-site or full UrbanTHERMAL validation.
+snow. A fifth case checks dry, fully impervious ground. Active numerical
+dependencies are actual vendor procedures. These are flux procedure references,
+not a city-site or full UrbanTHERMAL validation.
 """
 
+import argparse
+import math
 from pathlib import Path
 import re
 import platform
@@ -161,12 +164,12 @@ extra.remove(
 )  # Vendor leaves this output undefined when DEF_VEG_SNOW is false.
 outputs = common + extra
 locals_ = [n for n in common + extra if n not in inputs]
-program = (
+declarations = (
     "program reference\nuse MOD_Urban_Flux\nimplicit none\ninteger::i,j\nreal(r8)::"
     + ",".join(inputs + locals_)
-    + ",fcover(0:5),Ainv(5,5),B(5),B1(5),dBdT(5),SkyVF(5),VegVF(5),froofs(4)\n"
+    + ",fcover(0:5),Ainv(5,5),B(5),B1(5),dBdT(5),SkyVF(5),VegVF(5),froofs(5)\n"
 )
-program += "froofs=(/.12_r8,.35_r8,.6_r8,.35_r8/)\ndo i=1,4\n"
+program = declarations + "froofs=(/.12_r8,.35_r8,.6_r8,.35_r8,.12_r8/)\ndo i=1,5\n"
 program += (
     "\n".join(f"{n}=" + f"{x:.17e}".replace("e", "d") for n, x in zip(inputs, values))
     + "\n"
@@ -194,7 +197,7 @@ radiation = [
     if not line.startswith("#")
 ]
 assert len(radiation) == 4 and all(len(row) == 57 for row in radiation)
-for case, row in enumerate(radiation, 1):
+for case, row in enumerate([*radiation, radiation[0]], 1):
     program += f"if (i=={case}) then\n"
     for n, value in enumerate(row[:25]):
         program += (
@@ -209,6 +212,15 @@ for case, row in enumerate(radiation, 1):
     for j, value in enumerate(row[51:]):
         program += f"fcover({j})=" + f"{value:.17e}".replace("e", "d") + "\n"
     program += "endif\n"
+program += """
+if (i==5) then
+ fcover(3)=fcover(3)+fcover(4)
+ fcover(4)=0._r8
+ wliq_gimpsno=0._r8
+ wice_gimpsno=0._r8
+ qm=0.8_r8*qgimp
+endif
+"""
 signature = sub[: sub.index(")") + 1]
 signature = re.sub(r"!.*", "", signature)
 signature = re.sub(r"&|\n", "", signature)
@@ -224,8 +236,9 @@ program += (
     + ",".join(outputs)
     + "\nenddo\nend program\n"
 )
-all_rows = []
-for fused in [True, False]:
+
+
+def run_reference(program, fused):
     with tempfile.TemporaryDirectory(prefix="colm-urbanveg-reference-") as directory:
         tmp = Path(directory)
         units = [
@@ -286,11 +299,115 @@ for fused in [True, False]:
             cwd=tmp,
             check=True,
         )
-        output = subprocess.check_output([str(tmp / "reference")], text=True, cwd=tmp)
+        return subprocess.check_output([str(tmp / "reference")], text=True, cwd=tmp)
+
+
+def replay_preston(output_dir):
+    """Replay immutable caller inputs. Only the expected_* fields are refreshed."""
+    driver = (
+        declarations
+        + """
+use_forcing: block
+use MOD_UserSpecifiedForcing, only: HEIGHT_mode
+real(r8) :: es, esdt, qs, qsdt
+HEIGHT_mode = 'absolute'
+DEF_VEG_SNOW = .true.
+"""
+    )
+    # extkn and sigf are inactive in UrbanVegFlux. Initialize all
+    # uncaptured outputs before reusing the driver for the next call.
+    bindings = {n.lower(): n for n in inputs + locals_}
+    for i in range(6):
+        bindings[f"fcover_{i}"] = f"fcover({i})"
+    for i in range(5):
+        for a in ("b", "b1", "dbdt", "sky_vf", "veg_vf"):
+            bindings[f"{a}_{i}"] = f"{a.replace('_', '')}({i + 1})"
+        for j in range(5):
+            bindings[f"ainv_{i}_{j}"] = f"ainv({i + 1},{j + 1})"
+    uncaptured = set(locals_ + ["fwet_snow", "extkn", "sigf", "etr_deficit", "dheatl"])
+    uncaptured.difference_update(["lwsun", "lwsha", "lgimp", "lgper", "lveg"])
+    # In these captures both surfaces have no snow layers, nurb=3 and the
+    # namelist switches and stomatal overrides equal the module defaults.
+    files = sorted((root / "oracle/fixtures").glob("urban_au_preston_*step*.csv"))
+    records = []
+    for path in files:
+        for block in path.read_text().strip().split("\n\n"):
+            data = dict(
+                line.split(",")
+                for line in block.splitlines()
+                if not line.startswith("#")
+            )
+            enabled = "absolute_heights vegetation_snow surface_standard c3c4"
+            disabled = "roof_snow impervious_snow use_medlyn use_wue respcp_present"
+            assert all(data[k] == "3ff0000000000000" for k in enabled.split())
+            assert all(data[k] == "0000000000000000" for k in disabled.split())
+            assert data["nurb"] == "4008000000000000"
+            overrides = [x for k, x in data.items() if k.endswith("_override")]
+            assert overrides == ["bff0000000000000"] * 5
+            for key, name in bindings.items():
+                bits = data.get(key, "0000000000000000")
+                assert key in data or name in uncaptured
+                assert re.fullmatch("[0-9a-f]{16}", bits)
+                driver += f"{name}=transfer(int(z'{bits}',8),0._r8)\n"
+            driver += f"call UrbanVegFlux({args})\n"
+            keys = [k for k in data if k.startswith("expected_")]
+            if path.name.endswith("_first_step.csv"):
+                assert keys == ["expected_qstar", "expected_rst", "expected_qref"]
+                driver += "call qsadv(tref,psrf,es,esdt,qs,qsdt)\nqref=qref/qs\n"
+            else:
+                assert len(keys) == 51
+            names = [k.removeprefix("expected_").removeprefix("state_") for k in keys]
+            assert set(names) <= set(outputs + ["fwet_snow"])
+            driver += f"write(*,'({len(keys)}(Z16.16,1X))') {','.join(names)}\n"
+            records.append((path, block, keys))
+    assert len(records) == 11
+    driver += "end block use_forcing\nend program\n"
+    lines = run_reference(driver, False).splitlines()
+    assert len(lines) == len(records)
+    result = {}
+    for (path, block, keys), line in zip(records, lines):
+        bits = line.lower().split()
+        assert len(bits) == len(keys) and all(
+            re.fullmatch("[0-9a-f]{16}", x) for x in bits
+        )
+        fields = dict(zip(keys, bits))
+        updated, count = re.subn(
+            r"(?m)^(expected_\w+),[0-9a-f]{16}$",
+            lambda m: m[1] + "," + fields[m[1]],
+            block,
+        )
+        assert count == len(keys)
+        result.setdefault(path, []).append(updated)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for path, blocks in result.items():
+        output = "\n\n".join(blocks) + "\n"
+        with (output_dir / path.name).open("x", encoding="utf-8") as file:
+            file.write(output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--preston-output",
+        type=Path,
+        help="replay non-FMA AU-Preston captures to a separate directory on Linux x86_64",
+    )
+    options = parser.parse_args()
+    if options.preston_output:
+        if platform.system() != "Linux" or platform.machine() != "x86_64":
+            parser.error("bitwise AU-Preston fixtures require Linux x86_64")
+        replay_preston(options.preston_output)
+        raise SystemExit(0)
+
+all_rows = []
+for fused in [True, False]:
+    output = run_reference(program, fused)
     rows = [
         list(map(float, line.split())) for line in output.splitlines() if line.strip()
     ]
-    assert len(rows) == 4 and all(len(row) == len(outputs) for row in rows)
+    assert len(rows) == 5 and all(len(row) == len(outputs) for row in rows)
+    dry = rows.pop()
+    assert all(math.isfinite(value) for value in dry), "dry impervious ground"
     all_rows.extend(
         ("fused" if fused else "unfused", case, row) for case, row in enumerate(rows)
     )
@@ -310,5 +427,5 @@ for (mode, case, actual), pinned in zip(all_rows, expected):
             reference,
         )
 print(
-    f"UrbanVegFlux: 4 full-procedure cases / {len(outputs) * 4} outputs per contraction mode PASS"
+    f"UrbanVegFlux: dry impervious ground and 4 full-procedure cases / {len(outputs) * 4} outputs per contraction mode PASS"
 )

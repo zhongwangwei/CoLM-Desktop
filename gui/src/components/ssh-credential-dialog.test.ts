@@ -186,6 +186,11 @@ test('submit clears secret; failed submit keeps request retryable; cancel sends 
     },
   };
   const render = () => h.render('CredentialPrompt', props);
+  // Empty input disables submit and prevents sending an invalid empty credential.
+  assert.equal(find(render(), 'form').children[2].children[1].props.disabled, true);
+  find(render(), 'form').props.onSubmit({ preventDefault() {} });
+  await tick();
+  assert.equal(h.calls.length, 0);
   find(render(), 'Input').props.onChange({ target: { value: 'secret' } });
   h.fail(true);
   find(render(), 'form').props.onSubmit({ preventDefault() {} });

@@ -1338,7 +1338,19 @@ pub(crate) fn advance_patch_timed(
             let sub = template.with_timestep(template.physics.timestep_seconds / substeps as f64);
             let mut last = None;
             let mut methane_mean = colm_core::methane::driver::LakeSubstepMean::default();
+            // 每个干湖或水体子步独立检查质量守恒，交给河道的径流则覆盖整个主步。
+            let mut runoff = state
+                .material
+                .as_ref()
+                .map(|track| vec![0.0; track.state.step.len()]);
             for isub in 1..=substeps {
+                if isub > 1 {
+                    if let (Some(total), Some(track)) = (&mut runoff, &state.material) {
+                        for (sum, step) in total.iter_mut().zip(&track.state.step) {
+                            *sum += step.rnof_step;
+                        }
+                    }
+                }
                 let previous_snow_water_equivalent_mm = state.snow.water_equivalent_kg_m2;
                 let mut input = baseflow_scaled(sub.snow_input(binding), baseflow_scale);
                 if let Some(snicar) = input.snicar.as_mut() {
@@ -1449,6 +1461,11 @@ pub(crate) fn advance_patch_timed(
                     )?;
                 }
                 last = Some(PatchOutput::Lake(Box::new(output)));
+            }
+            if let (Some(total), Some(track)) = (runoff, &mut state.material) {
+                for (sum, step) in total.into_iter().zip(&mut track.state.step) {
+                    step.rnof_step += sum;
+                }
             }
             update_non_soil_bgc(state)?;
             return last.context("a lake step runs at least one WATERBODY substep");

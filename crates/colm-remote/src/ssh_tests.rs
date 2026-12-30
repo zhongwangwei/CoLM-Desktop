@@ -58,6 +58,9 @@ fn staged_source_upload_retries_partial_transfers_without_local_cat() {
             (
                 "ssh",
                 r#"#!/bin/bash
+if [[ "${!#}" == *"tar -czf -"* ]]; then
+  head -c 200000 /dev/zero >&2
+fi
 if [[ "${!#}" == *"tar -xzf -"* && -n "$COLM_MUTATE_SOURCE_TARBALL" ]]; then
   printf changed > "$COLM_MUTATE_SOURCE_TARBALL"
 fi
@@ -67,6 +70,15 @@ exec /bin/bash -c "${!#}"
             (
                 "cat",
                 "#!/bin/bash\necho local-cat-forbidden >&2; exit 99\n",
+            ),
+            (
+                "tar",
+                r#"#!/bin/bash
+if [[ "$*" == *"--null"* ]]; then
+  head -c 200000 /dev/zero >&2
+fi
+PATH=/usr/bin:/bin exec tar "$@"
+"#,
             ),
             // Production Linux supplies flock; tests run sequentially on macOS too.
             ("flock", "#!/bin/bash\nexit 0\n"),
@@ -115,6 +127,26 @@ exec /bin/bash -c "${!#}"
     pack();
     let server = root.join("server").to_string_lossy().into_owned();
     let ssh = Ssh::new("stub-only").unwrap();
+    let transfer = root.join("transfer");
+    let remote = root.join("remote");
+    let output = root.join("downloaded");
+    std::fs::create_dir(&transfer).unwrap();
+    let names = vec!["-notes".to_owned(), "two names".to_owned()];
+    for name in &names {
+        std::fs::write(transfer.join(name), name).unwrap();
+    }
+    ssh.upload_list(&transfer, &names, remote.to_str().unwrap())
+        .unwrap();
+    ssh.download(remote.to_str().unwrap(), &names, &output)
+        .unwrap();
+    for name in &names {
+        assert_eq!(std::fs::read_to_string(output.join(name)).unwrap(), *name);
+    }
+    std::os::unix::fs::symlink("-notes", remote.join("alias")).unwrap();
+    assert!(ssh
+        .download(remote.to_str().unwrap(), &["alias".into()], &output)
+        .is_err());
+    assert!(!output.join("alias").is_symlink());
     let snapshot = engine::snapshot(&Source::Tarball(tarball.clone())).unwrap();
     let dest = std::path::PathBuf::from(engine::engine_dir(&server, &snapshot.id)).join("src");
     std::fs::create_dir_all(&dest).unwrap();
@@ -231,6 +263,13 @@ fn the_servers_environment_script_runs_first_without_touching_stdout() {
         "cat <<'COLM_TEST_EOF'\nheredoc ok\nCOLM_TEST_EOF\necho \"$COLM_TEST_TOOL\"",
     );
     assert_eq!(stdout, "heredoc ok\nconda\n");
+    // CRLF line endings from Windows editors are normalized before running in bash.
+    let (stdout, stderr) = run(
+        Some("echo crlf-loaded\r\nexport COLM_TEST_TOOL=conda_crlf\r\n"),
+        "echo \"tool=$COLM_TEST_TOOL\"",
+    );
+    assert_eq!(stdout, "tool=conda_crlf\n");
+    assert!(stderr.contains("crlf-loaded"));
     // Nothing configured: the script goes out unchanged.
     for env in [None, Some(""), Some("  \n")] {
         assert_eq!(with_env_script(env, "echo hi\n"), "echo hi\n");
@@ -292,5 +331,75 @@ fn shared_ssh_command_allows_gui_reply_time_without_changing_batch_timeout() {
     );
     assert!(command
         .get_args()
-        .any(|arg| arg == "ServerAliveInterval=30"));
+        .any(|arg| arg == "ServerAliveInterval=15"));
+    assert!(command.get_args().any(|arg| arg == "ServerAliveCountMax=2"));
+    #[cfg(unix)]
+    {
+        let paths: Vec<_> = command
+            .get_args()
+            .filter_map(|arg| arg.to_str()?.strip_prefix("ControlPath="))
+            .collect();
+        assert_eq!(paths.len(), 1);
+        if matches!(mode.as_str(), "password" | "key-password" | "key") {
+            assert_eq!(paths, ["none"]);
+        } else {
+            assert!(paths[0].ends_with("/%C") || paths[0] == "none");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn control_socket_fits_macos_and_uses_a_private_directory() {
+    use std::os::unix::fs::MetadataExt;
+
+    let cmd = Ssh::new("stub-only").unwrap().command().unwrap();
+    let path = cmd
+        .get_args()
+        .find_map(|arg| arg.to_str()?.strip_prefix("ControlPath="))
+        .unwrap();
+    let dir = path.strip_suffix("/%C").unwrap();
+    // OpenSSH appends a temporary suffix before publishing the 40-byte %C hash.
+    assert!(dir.len() + 1 + 40 + 17 < 104);
+    let meta = std::fs::symlink_metadata(dir).unwrap();
+    assert!(meta.is_dir());
+    assert_eq!(meta.mode() & 0o077, 0);
+    assert_eq!(meta.uid(), current_uid().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn downloaded_files_cannot_follow_existing_links() {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("colm-unpack-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let out = root.join("out");
+    let outside = root.join("outside");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o600);
+    header.set_size(2);
+    tar.append_data(&mut header, "data/sub/file", &b"ok"[..])
+        .unwrap();
+    let bytes = tar.into_inner().unwrap().finish().unwrap();
+    let extract = || unpack_download(&bytes[..], &["data".into()], &out);
+    symlink(&outside, out.join("data")).unwrap();
+    assert!(extract().is_err());
+    assert!(!outside.join("sub").exists());
+    std::fs::remove_file(out.join("data")).unwrap();
+    std::fs::create_dir_all(out.join("data/sub")).unwrap();
+    let file = out.join("data/sub/file");
+    symlink(outside.join("file"), &file).unwrap();
+    assert!(extract().is_err());
+    assert!(!outside.join("file").exists());
+    std::fs::remove_file(&file).unwrap();
+    assert!(unpack_download(&bytes[..], &["unrelated".into()], &out).is_err());
+    extract().unwrap();
+    assert_eq!(std::fs::read(file).unwrap(), b"ok");
+    std::fs::remove_dir_all(root).unwrap();
 }

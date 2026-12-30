@@ -2429,7 +2429,7 @@ pub(crate) struct VerifiedStudyMember {
     pub(crate) member: study::spec::MemberPlan,
     pub(crate) objective: Option<f64>,
     pub(crate) evidence: Value,
-    pub(crate) lock: Option<study::runner::StudyRunLock>,
+    pub(crate) lock: study::runner::StudyRunLock,
 }
 
 // 研究锁不实现 Debug（里面有心跳线程句柄）；错误路径的 unwrap_err/assert 需要这个类型可打印。
@@ -2554,7 +2554,7 @@ fn verified_study_member_local_inner(
         member,
         objective,
         evidence,
-        lock: Some(lock),
+        lock,
     })
 }
 
@@ -2705,7 +2705,7 @@ fn verified_study_member_remote(
         member,
         objective,
         evidence,
-        lock: Some(lock),
+        lock,
     })
 }
 

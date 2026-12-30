@@ -134,7 +134,7 @@ export const SERVER_PRESETS: ServerPreset[] = [
     fields: {
       scheduler: 'slurm',
       partition: 'first',
-      cores_per_node: 48,
+      cores_per_node: 64,
       rawdata_dir: '/shr03/CoLMrawdata',
       runtime_dir: '/shr03/CoLMruntime',
       forcing_dir: '/shr03/CoLM_Forcing/JRA3Q',
@@ -146,8 +146,8 @@ export const SERVER_PRESETS: ServerPreset[] = [
         'Submit new jobs from land02. Enter land02 or an SSH alias that points to it, then check the connection.',
       ],
       [
-        '默认分区为 first。提交前可在连接检查结果中查看当前每作业节点上限和节点规格。未指定内存时，应用按核申请内存。',
-        'The default partition is first. Check the current node limit and node sizes before submitting. The app requests memory per core when memory is unspecified.',
+        '默认分区为 first（单作业最多 1 节点，每节点 64–120 核 / 986 GB）；另有 old（48 核）与 h3c（96 核）分区。提交前可在连接检查结果中查看当前节点规格。未指定内存时，应用按核申请内存。',
+        'The default partition is first (up to 1 node per job, 64–120 cores / 986 GB per node); old (48 cores) and h3c (96 cores) are also available. Check the connection probe for current node sizes before submitting. The app requests memory per core when memory is unspecified.',
       ],
       [
         '默认数据目录是课题组共享的 /shr03 下的 CoLMrawdata、CoLMruntime 与 CoLM_Forcing。',
@@ -235,6 +235,12 @@ export function applyServerPreset(server: Server, preset: ServerPreset): Server 
   return prefillServerPaths(next, preset);
 }
 
+// Tauri trims the fields; colm-cli then normalizes separators and drops trailing slashes.
+function mappingPrefix(path: string) {
+  const value = path.trim().replaceAll('\\', '/');
+  return value.length > 1 ? value.replace(/\/+$/, '') || '/' : value;
+}
+
 export function replaceServer(servers: Server[], original: string | null, next: Server) {
   if (!next.host.trim() || next.host.startsWith('-') || /\s/.test(next.host))
     throw new Error(
@@ -242,6 +248,11 @@ export function replaceServer(servers: Server[], original: string | null, next: 
     );
   if (servers.some((s) => s.host === next.host && s.host !== original))
     throw new Error(bilingual('这个 SSH 主机已经添加过了', 'Duplicate SSH host'));
+  const sources = next.maps.map((map) => mappingPrefix(map.local));
+  if (new Set(sources).size !== sources.length)
+    throw new Error(
+      bilingual('路径对应中的本机路径不能重复。', 'Each local path can only be mapped once.'),
+    );
   if (original && !servers.some((s) => s.host === original))
     throw new Error(
       bilingual('这台服务器已被删除，请刷新后再保存', 'Server was removed; reload before saving'),
@@ -339,6 +350,8 @@ export function partitionLabel(partition: Partition, en = false): string {
 
 export type ResourceCheck = {
   configuration: string;
+  // 自动补齐路径后的配置签名。仅沿用连接和引擎检查，路径仍需复核。
+  prefilled?: string;
   checked_at: string;
   probe?: {
     hostname?: string;
@@ -363,7 +376,8 @@ type CheckState = { state: 'pending' | 'success' | 'warning' | 'error'; label: s
 export function resourceCheckSummary(server: Server, check?: ResourceCheck, en = false) {
   const t = (zh: string, english: string) => (en ? english : zh);
   const pending: CheckState = { state: 'pending', label: t('尚未检查', 'Not checked') };
-  if (!check || check.configuration !== JSON.stringify(server))
+  const signature = JSON.stringify(server);
+  if (!check || (check.configuration !== signature && check.prefilled !== signature))
     return { ssh: pending, engine: pending, mapping: pending, directory: pending, checkedAt: null };
   const ssh: CheckState = check.probe_error
     ? { state: 'error', label: t('连接检查失败', 'Connection check failed') }
@@ -408,13 +422,15 @@ export function resourceCheckSummary(server: Server, check?: ResourceCheck, en =
               : t('未找到可用快照', 'No available snapshot'),
           }
         : pending;
+  if (check.prefilled === signature)
+    return { ssh, engine, directory: pending, mapping: pending, checkedAt };
   const maps = Array.isArray(check.probe?.maps) ? check.probe.maps : [];
   const matched = server.maps.filter((map) =>
     maps.some(
       (checked) =>
         checked &&
-        checked.local === map.local &&
-        checked.remote === map.remote &&
+        checked.local === mappingPrefix(map.local) &&
+        checked.remote === mappingPrefix(map.remote) &&
         checked.local_exists === true &&
         checked.remote_exists === true,
     ),

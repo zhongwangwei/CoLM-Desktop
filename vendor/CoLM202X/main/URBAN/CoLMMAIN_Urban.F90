@@ -1052,14 +1052,14 @@
 !----------------------------------------------------------------------
 ! [5] Urban hydrology
 !----------------------------------------------------------------------
-      IF (fveg > 0) THEN
+      IF (fveg > 0 .and. fgper > 0) THEN
          ! convert to unit area
          etrgper = (etr-etr_deficit)/(1-froof)/fgper
       ELSE
          etrgper = 0.
       ENDIF
 
-      pgper_rain = pgper_rain  + wst_irrig*etr_deficit/(1-froof)/fgper
+      IF (fgper > 0) pgper_rain = pgper_rain  + wst_irrig*etr_deficit/(1-froof)/fgper
       urb_irrig  = etr_deficit + wst_irrig*etr_deficit
 
       CALL UrbanHydrology ( &

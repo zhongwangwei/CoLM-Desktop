@@ -144,6 +144,10 @@ impl SpatialRuntime {
         self.catchment.as_ref()
     }
 
+    pub fn catchment_mut(&mut self) -> Option<&mut crate::catchment::runtime::CatchmentRuntime> {
+        self.catchment.as_mut()
+    }
+
     /// 接上强迫降尺度（`patches` 与映射的 set 一一对应）。
     pub fn with_downscaling(
         mut self,

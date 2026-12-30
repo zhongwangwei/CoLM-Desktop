@@ -118,6 +118,13 @@ function pageCallback(name: string, context: Record<string, unknown>) {
       node.getText(source).includes('prefilledFor.current === key')
     )
       body = node.arguments[0].getText(source);
+    if (
+      name === 'closeHiddenWriteBack' &&
+      ts.isCallExpression(node) &&
+      node.expression.getText(source) === 'useEffect' &&
+      node.getText(source).includes('cancelWriteBack()')
+    )
+      body = node.arguments[0].getText(source);
     if (ts.isFunctionDeclaration(node) && node.name?.text === name) body = node.getText(source);
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === name && node.initializer)
       body = node.initializer.getText(source);
@@ -3794,4 +3801,34 @@ it('a failure before freezing still reports the recoverable draft', async () => 
     notes.some((note) => /保留可恢复草稿/.test(note.message)),
     '冻结前失败时草稿仍在，提示可恢复是正确的',
   );
+});
+
+it('leaving a write-back preview discards only a new draft after pending work completes', async () => {
+  for (const created of [true, false]) {
+    const h = writeBackContext({});
+    const ctx = {
+      ...h.context,
+      writing: { draft: { id: 'new-draft' }, created },
+      useCallback: (fn: unknown) => fn,
+    };
+    const cancelWriteBack = pageCallback('cancelWriteBack', ctx);
+    await pageCallback('closeHiddenWriteBack', {
+      active: false,
+      writing: ctx.writing,
+      busy: true,
+      cancelWriteBack,
+    })();
+    assert.equal(h.calls.length, 0);
+    await pageCallback('closeHiddenWriteBack', {
+      active: false,
+      writing: ctx.writing,
+      busy: false,
+      cancelWriteBack,
+    })();
+    assert.deepEqual(h.written, [null]);
+    assert.deepEqual(
+      h.calls,
+      created ? [['model_delete_draft', { id: 'new-draft', deleteWorkspace: false }]] : [],
+    );
+  }
 });

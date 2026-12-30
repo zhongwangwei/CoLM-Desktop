@@ -1696,6 +1696,7 @@ fn crop_common_restart_keeps_each_cft_on_its_own_patch_axis() {
     let run = SinglePointColdStartRun {
         namelist: directory.join("case.nml"),
         static_run: SinglePointStaticRun {
+            interception_scheme_8: false,
             use_bgc: true,
             urban_only: false,
             compression_level: 1,
@@ -1818,6 +1819,7 @@ fn crop_common_restart_keeps_each_cft_on_its_own_patch_axis() {
         &[-10.0; 10],
         &[0.01; 10],
         2.0,
+        false,
         3.0,
         0.5,
         &SnowState {

@@ -100,21 +100,72 @@ fn relative_case_paths_leave_namelist_values_and_siblings_intact() {
     let current = current.display();
     let text = format!("name='.' x=.true. y=.false. z=1800. f='forcing.nml' dir='{current}/out' other='{current}-old/out'");
     assert_eq!(
-        rebase_paths(&text, &prefixes, "copy"),
+        rebase_paths(&text, &prefixes, "copy").unwrap(),
         text.replace(&format!("'{current}/out'"), "'copy/out'")
     );
     let prefixes = case_prefixes(Path::new("src")).unwrap();
     let text = "name='src' f='src.nml'";
-    assert_eq!(rebase_paths(text, &prefixes, "copy"), text);
+    assert_eq!(rebase_paths(text, &prefixes, "copy").unwrap(), text);
+}
+
+#[test]
+fn copied_solute_lists_distinguish_drive_prefixes_from_single_letter_keys() {
+    let raw = "&nl_colm\n DEF_SOLUTE_PARAM_FILES = 'C:/work/case/a.nml; B:/x.nml; CL:C:/work/case/b.nml; C:/work/case-old/c.nml'\n/\n";
+    let mapped = rebase_paths(raw, &["C:/work/case".into()], "D:/copy").unwrap();
+    assert!(
+        mapped.contains("D:/copy/a.nml,B:/x.nml,CL:D:/copy/b.nml,C:/work/case-old/c.nml"),
+        "{mapped}"
+    );
+    let unix = rebase_paths(raw, &["/work/case".into()], "/copy").unwrap();
+    assert!(unix.contains("C:/copy/a.nml,B:/x.nml"), "{unix}");
+}
+
+#[test]
+fn copied_solute_lists_do_not_depend_on_the_original_case() {
+    let root = temp("copy-solutes");
+    let case = reference_case(&root);
+    let copy = root.join("copy");
+    let src = case.display();
+    std::fs::write(case.join("case.nml"), format!(
+        "&nl_colm\n def_solute_param_files = 'NO3:{src}/input.txt; null; CL:{src}/input.txt; {src}-old/external' ! keep\n/\n"
+    )).unwrap();
+    std::fs::write(
+        case.join("other.nml"),
+        format!("&nl_colm\n DEF_SOLUTE_PARAM_FILES = \"{src}/input.txt,{src}/input.txt\"\n/\n"),
+    )
+    .unwrap();
+    copy_case(&case, &copy).unwrap();
+    std::fs::rename(&case, root.join("moved")).unwrap();
+    let dst = crate::layout::git_spelling(&copy.canonicalize().unwrap().to_string_lossy());
+    let keyed = std::fs::read_to_string(copy.join("case.nml")).unwrap();
+    assert!(
+        keyed.contains(&format!(
+            "NO3:{dst}/input.txt,null,CL:{dst}/input.txt,{src}-old/external"
+        )),
+        "{keyed}"
+    );
+    assert!(keyed.contains("! keep"));
+    let list = std::fs::read_to_string(copy.join("other.nml")).unwrap();
+    assert!(
+        list.contains(&format!("{dst}/input.txt,{dst}/input.txt")),
+        "{list}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(copy.join("input.txt")).unwrap(),
+        "data"
+    );
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn a_case_copy_writes_its_output_into_itself() {
     let root = temp("copy");
     let case = reference_case(&root);
+    std::fs::create_dir(case.join("runs")).unwrap();
     let copy = root.join("copy");
     copy_case(&case, &copy).unwrap();
     assert!(copy.join("input.txt").is_file());
+    assert!(!copy.join("runs").exists());
     assert!(
         !copy.join("out").exists() && !copy.join("stages.json").exists(),
         "outputs and fingerprints are not copied"
@@ -499,11 +550,23 @@ fn the_case_copy_can_write_history_every_step() {
             && after.contains("DEF_CASE_NAME = 'REF'"),
         "{after}"
     );
-    // 没有这一项就报错，而不是悄悄不改。
+    // 缺省时插入，兼容大小写与双引号。
     let bare = reference_case(&root.join("bare"));
     let bare_copy = root.join("bare-copy");
     copy_case(&bare, &bare_copy).unwrap();
-    assert!(set_history_every_step(&bare_copy).is_err());
+    set_history_every_step(&bare_copy).unwrap();
+    let path = bare_copy.join("case.nml");
+    assert!(std::fs::read_to_string(&path).unwrap().contains("TIMESTEP"));
+    std::fs::write(
+        &path,
+        "&nl_colm\n def_case_name = \"REF\"\n def_hist_freq = \"DAILY\" ! keep\n/\n",
+    )
+    .unwrap();
+    assert_eq!(case_name(&bare_copy).unwrap(), "REF");
+    set_history_every_step(&bare_copy).unwrap();
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("def_hist_freq = 'TIMESTEP' ! keep"));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -559,4 +622,31 @@ fn checks_refuse_binaries_built_on_an_older_commit() {
     let err = parity_check(&mut ws, &case, "default", &Options::default(), None).unwrap_err();
     assert!(err.to_string().contains("commit or revert"), "{err}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_case_copy_refuses_linked_inputs() {
+    let root = temp("copy-links");
+    let case = reference_case(&root);
+    std::os::unix::fs::symlink(".", case.join("loop")).unwrap();
+    let error = copy_case(&case, &root.join("copy")).unwrap_err();
+    assert!(error.to_string().contains("regular"), "{error}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn concurrent_runs_reserve_distinct_directories() {
+    let root = temp("reserve-runs");
+    let ws = workspace(&root);
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| new_run_dir(&ws).unwrap()))
+            .collect();
+        let paths: std::collections::HashSet<_> =
+            runs.into_iter().map(|run| run.join().unwrap()).collect();
+        assert_eq!(paths.len(), 8);
+    });
+    let _ = std::fs::remove_dir_all(root);
 }

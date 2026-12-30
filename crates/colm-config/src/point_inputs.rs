@@ -18,7 +18,12 @@ pub struct PointInputs {
 /// untouched so an experiment changing site_file never inherits inferred coordinates.
 pub fn prepare_point_inputs(
     loaded: &mut LoadedConfig,
-    inspect: impl Fn(Option<&str>, Option<&str>) -> Result<PointInputs, String>,
+    inspect: impl Fn(
+        Option<&str>,
+        Option<&str>,
+        crate::EngineKind,
+        Option<&[String; 8]>,
+    ) -> Result<PointInputs, String>,
 ) -> Result<()> {
     let defaults = |cfg: &ColmConfig| -> Result<BTreeMap<String, Value>> {
         let mut patch = BTreeMap::new();
@@ -44,15 +49,38 @@ pub fn prepare_point_inputs(
             f.custom.is_some()
                 || f.preset.as_deref().is_some_and(|p| !p.trim().is_empty())
                 || f.file.as_deref().is_some_and(|p| !p.trim().is_empty())
-                || f.overrides
-                    .keys()
-                    .any(|key| key.eq_ignore_ascii_case("DEF_forcing%vname"))
+                || f.overrides.keys().any(|key| {
+                    key.split('(')
+                        .next()
+                        .is_some_and(|k| k.trim().eq_ignore_ascii_case("DEF_forcing%vname"))
+                })
         });
-        let met = local(super::point_met_file(cfg).filter(|_| !explicit_forcing))?;
+        // Use the rendered file so directory, prefix, dataset and variable overrides
+        // all take effect before checking the direct Fortran reader.
+        let mut mapping = None;
+        let met = if cfg.execution.engine == crate::EngineKind::Fortran && cfg.forcing.is_some() {
+            let text = super::render_forcing_nml(cfg)?.context("missing POINT forcing")?;
+            let doc = colm_namelist::parse(&text)?;
+            let met = local(crate::export::extract_point_met_file(&doc).as_deref())?;
+            if explicit_forcing && met.is_some() {
+                let names = crate::export::point_strings::<8>(&doc, "DEF_forcing%vname")
+                    .context("POINT requires eight DEF_forcing%vname entries")?;
+                mapping = Some(names.map(str::to_owned));
+            }
+            met
+        } else {
+            local(super::point_met_file(cfg).filter(|_| !explicit_forcing))?
+        };
         if site.is_none() && met.is_none() {
             return Ok(patch);
         }
-        let inputs = inspect(site.as_deref(), met.as_deref()).map_err(anyhow::Error::msg)?;
+        let inputs = inspect(
+            site.as_deref(),
+            met.as_deref(),
+            cfg.execution.engine,
+            mapping.as_ref(),
+        )
+        .map_err(anyhow::Error::msg)?;
         if site.is_some() {
             let (lon, lat) = inputs
                 .coordinates
@@ -64,7 +92,7 @@ pub fn prepare_point_inputs(
                 patch.insert("case.single_point.lat".into(), lat.into());
             }
         }
-        if met.is_some() {
+        if met.is_some() && !explicit_forcing {
             let names = inputs
                 .variables
                 .context("missing POINT forcing variables")?;
@@ -102,6 +130,21 @@ mod tests {
     use crate::{init_template, parse_config_str, render_forcing_nml, validate_config};
 
     #[test]
+    fn point_file_uses_the_last_assignment_to_the_first_prefix() {
+        for assignments in [
+            "DEF_forcing%fprefix(1) = 'unused.nc'\nDEF_forcing%fprefix = 'used.nc' 'other.nc'",
+            "DEF_forcing%fprefix = 'unused.nc'\nDEF_forcing%fprefix(1) = 'used.nc'",
+        ] {
+            let text = format!("&nl_colm_forcing\nDEF_dir_forcing = 'dir/'\nDEF_forcing%dataset = 'POINT'\n{assignments}\n/");
+            let doc = colm_namelist::parse(&text).unwrap();
+            assert_eq!(
+                crate::export::extract_point_met_file(&doc).as_deref(),
+                Some("dir/used.nc")
+            );
+        }
+    }
+
+    #[test]
     fn template_leaves_a_full_production_year_and_warns_if_removed() {
         let mut loaded = parse_config_str(&init_template(CaseKind::SinglePoint)).unwrap();
         assert_eq!(loaded.config.time.run.start, "2010-01-01");
@@ -113,6 +156,60 @@ mod tests {
         loaded.config.time.run.end = "2012-01-01".into();
         loaded.config.time.run.end_sec = Some(1800);
         assert!(validate_config(&loaded, false).warnings.is_empty());
+    }
+
+    #[test]
+    fn point_interpolation_uses_effective_indexed_wind_names_and_honors_overrides() {
+        let mut cfg = parse_config_str(
+            r#"
+api_version: colm/v1
+name: wind
+paths: {root: ./run}
+case:
+  kind: single_point
+  single_point: {met_file: met.nc}
+time: {run: {start: 2010-01-01, end: 2011-12-31}}
+execution: {engine: fortran}
+forcing:
+  overrides:
+    DEF_forcing%vname(3): PSurf
+    DEF_forcing%vname(4): Rainf
+    DEF_forcing%vname(5): Wind_E
+    DEF_forcing%vname(6): Wind_N
+"#,
+        )
+        .unwrap()
+        .config;
+        let tints = |cfg: &ColmConfig| {
+            let text = render_forcing_nml(cfg).unwrap().unwrap();
+            let doc = colm_namelist::parse(&text).unwrap();
+            crate::export::point_strings::<8>(&doc, "DEF_forcing%tintalgo")
+                .unwrap()
+                .map(str::to_owned)
+        };
+        assert_eq!(&tints(&cfg)[4..6], ["linear", "linear"]);
+        cfg.forcing
+            .as_mut()
+            .unwrap()
+            .overrides
+            .insert("DEF_forcing%tintalgo(5)".into(), "nearest".into());
+        assert_eq!(&tints(&cfg)[4..6], ["nearest", "linear"]);
+        let overrides = &mut cfg.forcing.as_mut().unwrap().overrides;
+        overrides.remove("DEF_forcing%tintalgo(5)");
+        overrides.insert("DEF_forcing%vname(5)".into(), "NULL".into());
+        overrides.insert("DEF_forcing%vname(6)".into(), "Wind".into());
+        assert_eq!(&tints(&cfg)[4..6], ["NULL", "linear"]);
+        let overrides = &mut cfg.forcing.as_mut().unwrap().overrides;
+        overrides.insert("DEF_forcing%vname(5)".into(), "Wind".into());
+        overrides.insert("DEF_forcing%vname(6)".into(), "NULL".into());
+        assert_eq!(&tints(&cfg)[4..6], ["linear", "NULL"]);
+        cfg.forcing.as_mut().unwrap().overrides.insert(
+            "DEF_FORCING%TINTALGO".into(),
+            serde_json::json!([
+                "linear", "linear", "linear", "nearest", "nearest", "NULL", "coszen", "linear"
+            ]),
+        );
+        assert_eq!(&tints(&cfg)[4..6], ["nearest", "NULL"]);
     }
 
     #[test]
@@ -131,7 +228,7 @@ time:
   run: {{ start: 2010-01-01, end: 2011-12-31 }}
 experiments:
   - id: vector
-    overrides: {{}}
+    overrides: {{ execution.engine: fortran }}
   - id: explicit
     overrides:
       case.single_point.lat: 10
@@ -139,7 +236,9 @@ experiments:
 "#
         );
         let mut loaded = parse_config_str(&yaml).unwrap();
-        prepare_point_inputs(&mut loaded, |site, met| {
+        prepare_point_inputs(&mut loaded, |site, met, engine, mapping| {
+            assert!(mapping.is_none());
+            assert_eq!(engine, crate::EngineKind::Fortran);
             assert_eq!(site, Some(file.as_ref()));
             assert_eq!(met, Some(file.as_ref()));
             Ok(PointInputs {
@@ -169,6 +268,9 @@ experiments:
         }
         loaded.config.execution.host = Some("remote".into());
         loaded.config.experiments.clear();
-        prepare_point_inputs(&mut loaded, |_, _| panic!("remote files are not local")).unwrap();
+        prepare_point_inputs(&mut loaded, |_, _, _, _| {
+            panic!("remote files are not local")
+        })
+        .unwrap();
     }
 }

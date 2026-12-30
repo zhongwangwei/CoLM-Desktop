@@ -26,3 +26,19 @@ fn free_text_flags_accept_values_starting_with_dashes() {
         "{error}"
     );
 }
+
+#[test]
+fn explicit_false_is_not_a_request_to_enable_a_flag() {
+    let opts = Opts::parse(&[
+        "--force=false".into(),
+        "--crop=0".into(),
+        "--offline".into(),
+        "0".into(),
+        "--json".into(),
+        "0".into(),
+    ])
+    .unwrap();
+    for name in ["--force", "--offline", "--json", "--crop"] {
+        assert!(!opts.enabled(name).unwrap());
+    }
+}

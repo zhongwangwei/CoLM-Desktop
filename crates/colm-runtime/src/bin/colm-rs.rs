@@ -389,6 +389,7 @@ fn run() -> Result<()> {
             .bgc
             .is_some_and(|switches| switches.crop),
         river_lake_flow: false,
+        catchment: false,
     };
     let urban_flags = templates
         .iter()
@@ -1916,18 +1917,21 @@ fn run_spatial_segment(
             )?);
         }
     }
+    let basin_restart = || {
+        colm_runtime::catchment::runtime::basin_restart_path(
+            &segment.input,
+            name,
+            &start_label,
+            year,
+        )
+    };
     let (mut history_grid, river_writer, history_vector, mut runtime) = if catchment {
         let history_grid = history_grid.take().map(std::sync::Arc::new);
         let landdata = out.join("landdata");
         let mesh = PathBuf::from(string_field(document, "DEF_CatchmentMesh_data")?);
         let neighbours = PathBuf::from(string_field(document, "DEF_ElementNeighbour_file")?);
         let runtime_dir = PathBuf::from(string_field(document, "DEF_dir_runtime")?);
-        let basin_restart = colm_runtime::catchment::runtime::basin_restart_path(
-            &segment.input,
-            name,
-            &start_label,
-            year,
-        );
+        let basin_restart = basin_restart();
         let catchment = colm_runtime::catchment::runtime::CatchmentRuntime::load(
             &colm_runtime::catchment::runtime::CatchmentSetup {
                 landdata: &landdata,
@@ -2706,6 +2710,7 @@ fn run_spatial_segment(
             bgc: physics.bgc.is_some(),
             crop: physics.bgc.is_some_and(|switches| switches.crop),
             river_lake_flow: !catchment,
+            catchment,
         },
         time_step_seconds: config.timestep_seconds,
         window: history
@@ -2761,6 +2766,17 @@ fn run_spatial_segment(
         }
     }
     if open_window {
+        if let Some(lateral) = runtime.catchment_mut() {
+            let steps = restored
+                .first()
+                .context("empty catchment history window")?
+                .steps;
+            ensure!(
+                steps > 0 && restored.iter().all(|window| window.steps == steps),
+                "catchment blocks disagree on the open history window"
+            );
+            lateral.restore_history(&basin_restart(), steps)?;
+        }
         history
             .as_mut()
             .context("the restart carries an open history window, but this run writes no history")?
@@ -4544,23 +4560,21 @@ fn lulcc_transition(
     );
     // 2. SAT，逐块（单元不跨块，按块配对与上游按 worker 配对等价）。
     // 回卷没有从后一年到起始年的转移矩阵（mksrfdata 只写上一年到本年的），一律 SAT。
-    let mec = (!times.rewind && integer_field(document, "DEF_LULCC_SCHEME")? == 2)
-        .then(|| -> Result<_> {
-            Ok(colm_init::lulcc_mec::MecOptions {
-                plant_hydraulics: logical_field(document, "DEF_USE_PLANTHYDRAULICS")?,
-                ozone_stress: logical_field(document, "DEF_USE_OZONESTRESS")?,
-                // `MOD_Namelist` 在 van Genuchten 下强开变饱和流，用生效值。
-                variably_saturated_flow: case.physics.variably_saturated_flow,
-                vegetation_snow: case.physics.vegetation_snow,
-                // 用已按 schema 解析好的值（缺省是 Fortran 字面量 `1.0_r8`）。
-                snow_cover_exponent: case.physics.snow_cover_exponent,
-                campbell_soil: case.physics.hydraulic_model == colm_core::HydraulicModel::Campbell,
-            })
-        })
-        .transpose()?;
+    let mec = (!times.rewind && integer_field(document, "DEF_LULCC_SCHEME")? == 2).then_some(
+        colm_init::lulcc_mec::MecOptions {
+            plant_hydraulics: case.physics.plant_hydraulics,
+            ozone_stress: case.physics.ozone.is_some(),
+            // `MOD_Namelist` 在 van Genuchten 下强开变饱和流，用生效值。
+            variably_saturated_flow: case.physics.variably_saturated_flow,
+            vegetation_snow: case.physics.vegetation_snow,
+            // 用已按 schema 解析好的值（缺省是 Fortran 字面量 `1.0_r8`）。
+            snow_cover_exponent: case.physics.snow_cover_exponent,
+            campbell_soil: case.physics.hydraulic_model == colm_core::HydraulicModel::Campbell,
+        },
+    );
     let options = colm_init::lulcc::SatOptions {
-        plant_hydraulics: logical_field(document, "DEF_USE_PLANTHYDRAULICS")?,
-        ozone_stress: logical_field(document, "DEF_USE_OZONESTRESS")?,
+        plant_hydraulics: case.physics.plant_hydraulics,
+        ozone_stress: case.physics.ozone.is_some(),
         irrigation: false,
     };
     let const_path = |year: i64, block: &str| {
@@ -4599,6 +4613,7 @@ fn lulcc_transition(
             bgc: false,
             crop: false,
             river_lake_flow: true,
+            catchment: false,
         },
         // 过渡这一步历史区间已关（`window: None`），步数恒为 0，完整性判据用不到。
         time_step_seconds: 0.0,

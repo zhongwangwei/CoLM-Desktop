@@ -43,8 +43,12 @@ export const NAV_WIDTH_NARROW = 208;
 export const NAV_WIDTH_RAIL = 64;
 /** 低于它用窄侧栏；和原 @media (max-width: 1240px) 对齐。 */
 export const NARROW_VIEWPORT = 1240;
+export const COMPACT_VIEWPORT = 960;
 /** 助手从分栏改成覆盖式抽屉的窗口宽度上限。 */
 export const ASSISTANT_DRAWER_BELOW = 1100;
+// 抽屉是临时浮层，打开和关闭都不改宽窗口记住的分栏偏好。
+export const assistantOpenKey = (width: number) =>
+  width <= ASSISTANT_DRAWER_BELOW ? 'assistantDrawerOpen' : 'assistantOpen';
 export const ASSISTANT_MIN_WIDTH = 280;
 export const ASSISTANT_MAX_WIDTH = 960;
 export const ASSISTANT_DEFAULT_WIDTH = 320;
@@ -57,7 +61,8 @@ export function shellLayout(input: ShellLayoutInput): ShellLayout {
   const viewport = Number.isFinite(input.viewportWidth)
     ? Math.max(0, Math.round(input.viewportWidth))
     : 0;
-  const nav: ShellNav = input.navCollapsed === true ? 'rail' : 'full';
+  const collapsed = input.navCollapsed ?? (viewport > 0 && viewport < COMPACT_VIEWPORT);
+  const nav: ShellNav = collapsed ? 'rail' : 'full';
   const sidebarWidth =
     nav === 'rail'
       ? NAV_WIDTH_RAIL
@@ -81,7 +86,7 @@ export function shellLayout(input: ShellLayoutInput): ShellLayout {
   const clamped = clamp(Math.round(requested), ASSISTANT_MIN_WIDTH, ASSISTANT_MAX_WIDTH);
   if (viewport <= ASSISTANT_DRAWER_BELOW) {
     // 抽屉覆盖在主区上，不占列；宽度也不能大过窗口，否则右侧内容被推出屏幕。
-    const drawerWidth = Math.min(clamped, Math.max(ASSISTANT_MIN_WIDTH, viewport - NAV_WIDTH_RAIL));
+    const drawerWidth = Math.min(clamped, Math.max(0, viewport - NAV_WIDTH_RAIL));
     return {
       nav,
       assistant: 'drawer',
@@ -111,8 +116,14 @@ export function shellLayout(input: ShellLayoutInput): ShellLayout {
  * 这里不抢：否则关掉确认框会连带收起后面的助手抽屉。
  */
 export function drawerEscapeCloses(
-  event: { key: string; defaultPrevented?: boolean },
+  event: { key: string; defaultPrevented?: boolean; isComposing?: boolean; keyCode?: number },
   drawerOpen: boolean,
 ): boolean {
-  return drawerOpen && event.key === 'Escape' && event.defaultPrevented !== true;
+  return (
+    drawerOpen &&
+    event.key === 'Escape' &&
+    !event.defaultPrevented &&
+    !event.isComposing &&
+    event.keyCode !== 229
+  );
 }

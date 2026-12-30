@@ -128,8 +128,11 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
             let dlon = get_f64("DEF_GRIDBASED_lon_res", &mut consumed).unwrap_or(0.5);
             let dlat = get_f64("DEF_GRIDBASED_lat_res", &mut consumed).unwrap_or(0.5);
             let mesh_file = get_str("DEF_file_mesh", &mut consumed).filter(|s| !s.is_empty());
-            consumed.push("def_hist_lon_res".to_owned());
-            consumed.push("def_hist_lat_res".to_owned());
+            for (key, resolution) in [("DEF_HIST_lon_res", dlon), ("DEF_HIST_lat_res", dlat)] {
+                if doc.get(key).and_then(NmlValue::as_f64) == Some(resolution) {
+                    consumed.push(key.to_ascii_lowercase());
+                }
+            }
             latlon = Some(LatLonConfig {
                 domain: domain.unwrap_or(DomainBounds {
                     south: -90.0,
@@ -304,7 +307,12 @@ pub fn export_case(case_dir: &Path) -> Result<String> {
         let path = case_dir.join("history.nml");
         if path.is_file() {
             let history = colm_namelist::parse(&std::fs::read_to_string(path)?)?;
-            let keys = history.paths();
+            let mut seen = std::collections::BTreeSet::new();
+            let keys: Vec<_> = history
+                .paths()
+                .into_iter()
+                .filter(|k| seen.insert(k.to_ascii_lowercase()))
+                .collect();
             if !keys.is_empty()
                 && keys.iter().all(|key| {
                     key.get(.."DEF_hist_vars%".len())
@@ -458,7 +466,36 @@ fn read_land_cover_from_desktop_meta(val: &JsonValue) -> Option<LandCoverKind> {
     }
 }
 
-fn extract_point_met_file(fdoc: &colm_namelist::Document) -> Option<String> {
+// Fortran applies whole-array and indexed assignments in document order.
+pub(crate) fn point_strings<'a, const N: usize>(
+    doc: &'a colm_namelist::Document,
+    field: &str,
+) -> Option<[&'a str; N]> {
+    use colm_namelist::{document::Item, Segment, Value};
+    let key = colm_namelist::Path::parse(field).ok()?;
+    let mut names = [""; N];
+    for item in &doc.items {
+        let Item::Entry(entry) = item else { continue };
+        let start = match entry.path.segments.strip_prefix(key.segments.as_slice()) {
+            Some([]) => 0,
+            Some([Segment::Index(i)]) => i.checked_sub(1)?,
+            _ => continue,
+        };
+        let values = match &entry.value {
+            Value::List(values) => values.as_slice(),
+            value => std::slice::from_ref(value),
+        };
+        for (slot, value) in names.iter_mut().skip(start).zip(values) {
+            let Value::Str(name) = value else {
+                return None;
+            };
+            *slot = name.trim();
+        }
+    }
+    (!names.contains(&"")).then_some(names)
+}
+
+pub(crate) fn extract_point_met_file(fdoc: &colm_namelist::Document) -> Option<String> {
     let dataset = match fdoc.get("DEF_forcing%dataset") {
         Some(NmlValue::Str(s)) => s.trim(),
         _ => return None,
@@ -470,22 +507,9 @@ fn extract_point_met_file(fdoc: &colm_namelist::Document) -> Option<String> {
         Some(NmlValue::Str(s)) => s.trim(),
         _ => return None,
     };
-    let fname = match fdoc
-        .get("DEF_forcing%fprefix(1)")
-        .or_else(|| fdoc.get("DEF_forcing%fprefix"))
-    {
-        Some(NmlValue::Str(s)) => s.trim().to_owned(),
-        Some(NmlValue::List(items)) => match items.first() {
-            Some(NmlValue::Str(s)) => s.trim().to_owned(),
-            _ => return None,
-        },
-        _ => return None,
-    };
-    if fname.is_empty() {
-        return None;
-    }
+    let [fname] = point_strings(fdoc, "DEF_forcing%fprefix")?;
     let joined = if dir.is_empty() {
-        fname
+        fname.to_owned()
     } else if dir.ends_with('/') || dir.ends_with('\\') {
         format!("{dir}{fname}")
     } else {

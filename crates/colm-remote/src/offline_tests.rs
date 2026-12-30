@@ -361,7 +361,7 @@ mod shell {
         let home = scratch("rust-shadow");
         std::fs::create_dir_all(home.join(".local/share/colm/toolchain/rust/bin")).unwrap();
         let shell = format!(
-            "cargo() {{ :; }}\nrustc() {{ echo \"$HOME\"; }}\ncurl() {{ :; }}\n{}",
+            "cargo() {{ :; }}\nrustc() {{ if [ \"$1\" = --version ]; then echo 'rustc 1.97.1 (test)'; else echo \"$HOME\"; fi; }}\ncurl() {{ :; }}\n{}",
             state_script(home.to_str().unwrap(), "abc", None)
         );
         let output = run(&shell, &home);
@@ -388,7 +388,7 @@ mod shell {
         let script = format!(
             r#"flock() {{ :; }}
 cargo() {{ :; }}
-rustc() {{ echo "$HOME"; }}
+rustc() {{ if [ "$1" = --version ]; then echo 'rustc 1.97.1 (test)'; else echo "$HOME"; fi; }}
 cmake() {{ echo 'cmake version 4.4.4'; }}
 {}"#,
             install_script(base.to_str().unwrap(), stage.to_str().unwrap(), true, false)

@@ -20,7 +20,8 @@ export const navigation = [
 
 export function navigationTarget(
   item: (typeof navigation)[number],
-  state: Pick<AppState, 'root' | 'projectView'>,
+  state: Pick<AppState, 'root' | 'projectView'> &
+    Partial<Pick<AppState, 'route' | 'simulationReturn'>>,
 ): {
   route: Route;
   tab?: AppState['caseTab'];
@@ -30,6 +31,11 @@ export function navigationTarget(
   // 侧栏的"研究"总是回研究首页：已经在研究页时页面不会重新挂载，要靠这个标记让它收起工作台；
   // 从草稿带来的"要写回的草稿"也只属于那次进入，侧栏进来时要清掉。
   if (item.id === 'research') return { route: 'research', researchHome: true };
+  if (item.id === 'simulation') {
+    if (state.route === 'resources' && state.simulationReturn)
+      return { route: state.simulationReturn.route, tab: 'settings' };
+    if (state.route === 'new-case') return { route: 'new-case' };
+  }
   if (item.id === 'project' && state.projectView?.root === state.root)
     return { route: 'project', projectView: { ...state.projectView, home: true } };
   if (

@@ -466,9 +466,9 @@ fn update_groundwater_with_resolver(
                 }
                 water_table_depth_m = input.interface_depth_m[layer + 1];
             }
-            if recharge > 0.0 {
-                water_table_depth_m =
-                    (water_table_depth_m - recharge / 1000.0 / lower_specific_yield).max(0.0);
+            // Drawdown beyond the last layer uses the same yield as a deep water table.
+            if recharge < 0.0 {
+                water_table_depth_m -= recharge / 1000.0 / lower_specific_yield;
             }
         }
     }

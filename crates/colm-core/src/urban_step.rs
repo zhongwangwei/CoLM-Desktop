@@ -543,12 +543,14 @@ pub fn urban_step(
 
     // 城市灌溉（`:1055-1063`）
     let etr_deficit = thermal.etr_deficit;
-    let etrgper = if fveg > 0.0 {
+    let etrgper = if fveg > 0.0 && fgper > 0.0 {
         ((thermal.etr - etr_deficit) / one_minus_froof) / fgper
     } else {
         0.0
     };
-    pgper_rain += (etr_deficit / one_minus_froof) / fgper;
+    if fgper > 0.0 {
+        pgper_rain += (etr_deficit / one_minus_froof) / fgper;
+    }
     // `urb_irrig = etr_deficit + wst_irrig*etr_deficit`，`wst_irrig = 1` 折成 `*2`
     let urb_irrig = etr_deficit * 2.0;
 

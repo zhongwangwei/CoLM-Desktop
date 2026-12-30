@@ -432,7 +432,11 @@ CONTAINS
       ! weighted qg
       ! NOTE: IF fwet_gimp=1, same as pervious ground
       fwetfac = fgimp*fwet_gimp + fgper
-      qg = (qgimp*fgimp*fwet_gimp + qgper*fgper) / fwetfac
+      IF (fwetfac > 0.) THEN
+         qg = (qgimp*fgimp*fwet_gimp + qgper*fgper) / fwetfac
+      ELSE
+         qg = qgimp
+      ENDIF
 
 
 !-----------------------------------------------------------------------
@@ -735,7 +739,11 @@ CONTAINS
          ! weighted qg
          ! NOTE: IF fwet_gimp=1, same as previous
          fwetfac = fgimp*fwet_gimp + fgper
-         qg = (qgimp*fgimp*fwet_gimp + qgper*fgper) / fwetfac
+         IF (fwetfac > 0.) THEN
+            qg = (qgimp*fgimp*fwet_gimp + qgper*fgper) / fwetfac
+         ELSE
+            qg = qgimp
+         ENDIF
 
          fgw(2) = fg*fwetfac
 
@@ -1397,7 +1405,11 @@ CONTAINS
       ! weighted qg
       ! NOTE: IF fwet_gimp=1, same as previous
       fwetfac = fgimp*fwet_gimp + fgper
-      qg = (qgimp*fgimp*fwet_gimp + qgper*fgper) / fwetfac
+      IF (fwetfac > 0.) THEN
+         qg = (qgimp*fgimp*fwet_gimp + qgper*fgper) / fwetfac
+      ELSE
+         qg = qgimp
+      ENDIF
 
 
 !-----------------------------------------------------------------------
@@ -2189,7 +2201,11 @@ ENDIF
          ! weighted qg
          ! NOTE: IF fwet_gimp=1, same as previous
          fwetfac = fgimp*fwet_gimp + fgper
-         qg = (qgimp*fgimp*fwet_gimp + qgper*fgper) / fwetfac
+         IF (fwetfac > 0.) THEN
+            qg = (qgimp*fgimp*fwet_gimp + qgper*fgper) / fwetfac
+         ELSE
+            qg = qgimp
+         ENDIF
 
          fgw(2) = fg*fwetfac
 

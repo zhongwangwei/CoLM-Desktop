@@ -1179,6 +1179,7 @@ export default function PreparationPage({ onBack }: { onBack?: () => void } = {}
           ...(produced.met ? { met: produced.met } : {}),
         },
         sites: [],
+        multiSiteEnabled: false,
         ownData: true,
       },
     });

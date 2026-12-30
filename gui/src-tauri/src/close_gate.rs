@@ -74,7 +74,7 @@ impl CloseGate {
 
 /// 前端对关窗请求的答复：`close` 为真时停掉一切再关窗，为假时留着窗口（用户点了"取消"）。
 #[tauri::command]
-pub fn app_close(
+pub async fn app_close(
     app: tauri::AppHandle,
     close: bool,
     preparing: Option<bool>,
@@ -89,7 +89,10 @@ pub fn app_close(
         return Ok(());
     }
     gate.confirmed.store(true, Ordering::SeqCst);
-    crate::stop_everything(&app, "closing");
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::stop_everything(&handle, "closing"))
+        .await
+        .map_err(|e| e.to_string())?;
     app.exit(0);
     Ok(())
 }

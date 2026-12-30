@@ -1,4 +1,4 @@
-import { loadPercent, myJobsText, type ServerLoad } from './server-load';
+import { loadPercent, myJobsText, unmatchedPartitionQueues, type ServerLoad } from './server-load';
 import { plainError } from '../../lib/bilingual';
 
 function Meter({ value, label }: { value: number; label: string }) {
@@ -156,6 +156,14 @@ export default function ServerLoadPanel({
                       </tr>
                     );
                   })}
+                  {unmatchedPartitionQueues(load).map((queue) => (
+                    <tr key={`queue:${queue.name}`}>
+                      <td>{queue.name}</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>{`${queue.pending} / ${queue.running}`}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

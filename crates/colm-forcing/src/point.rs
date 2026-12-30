@@ -599,7 +599,7 @@ pub struct ObservationHeights {
     pub humidity_m: Option<f64>,
 }
 
-/// 只读强迫文件里的三个观测高度；缺哪个就是 `None`。
+/// 分量高度优先，缺项使用 Urban-PLUMBER 共用塔高，两者都缺才返回 `None`。
 ///
 /// 单独开一次文件是有意的：调用方（算例配置）要在**打开整条序列之前**就知道这三个数，
 /// 而 `load_point_forcing` 会把整条序列读进内存。
@@ -629,11 +629,71 @@ pub fn observation_heights(path: impl AsRef<Path>) -> Result<ObservationHeights>
         );
         Ok(Some(value))
     };
-    Ok(ObservationHeights {
+    let mut heights = ObservationHeights {
         wind_m: scalar("reference_height_v")?,
         temperature_m: scalar("reference_height_t")?,
         humidity_m: scalar("reference_height_q")?,
-    })
+    };
+    if heights.wind_m.is_none() || heights.temperature_m.is_none() || heights.humidity_m.is_none() {
+        let tower = scalar("measurement_height_above_ground")?;
+        heights.wind_m = heights.wind_m.or(tower);
+        heights.temperature_m = heights.temperature_m.or(tower);
+        heights.humidity_m = heights.humidity_m.or(tower);
+    }
+    Ok(heights)
+}
+
+/// Check direct Fortran reads before writing a POINT namelist. Legacy standard
+/// variables without units keep their established CoLM interpretation.
+pub fn validate_fortran_units(file: &netcdf::File, slots: &crate::Resolved) -> Result<()> {
+    validate_fortran_mapping(file, slots.names())
+}
+
+/// Check the exact variables read by Fortran, including custom namelist aliases.
+pub fn validate_fortran_mapping(file: &netcdf::File, names: [&str; 8]) -> Result<()> {
+    let check = |index, name: &str| -> Result<()> {
+        let variable = file
+            .variable(name)
+            .with_context(|| format!("no variable {name}"))?;
+        let actual = if variable.attribute("units").is_some() {
+            units(file, name)?
+        } else {
+            String::new()
+        };
+        ensure!(
+            crate::units::direct_point_units(index, name, actual.trim())
+                && variable.attribute("scale_factor").is_none()
+                && variable.attribute("add_offset").is_none(),
+            "Fortran POINT reads {name} ({actual:?}) directly as {} ({}). Convert the file with forcing-convert first or use the Rust engine.",
+            crate::SLOTS[index - 1].meaning, canonical_units(index)
+        );
+        Ok(())
+    };
+    // MOD_Forcing accepts scalar speed in either wind slot and only skips uppercase NULL.
+    match [names[4], names[5]] {
+        ["NULL", "NULL"] => bail!("Fortran POINT requires wind in slot 5 or 6"),
+        ["NULL", speed] | [speed, "NULL"] => {
+            crate::tabular::validate_wind_slots([(6, speed)].into_iter())?;
+            crate::slots::check_scalar_wind(file, speed)?;
+        }
+        [east, north] => crate::tabular::validate_wind_slots([(5, east), (6, north)].into_iter())?,
+    }
+    for (slot, name) in crate::SLOTS.iter().zip(names) {
+        if name == "NULL" {
+            ensure!(
+                matches!(slot.index, 5 | 6),
+                "Fortran POINT requires slot {} ({})",
+                slot.index,
+                slot.meaning
+            );
+        } else {
+            check(slot.index, name)?;
+        }
+    }
+    if names[3] == "Rainf" && file.variable("Snowf").is_some() {
+        check(4, "Snowf")?;
+    }
+    Ok(())
 }
 
 fn units(file: &netcdf::File, name: &str) -> Result<String> {

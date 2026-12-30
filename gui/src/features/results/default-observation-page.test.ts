@@ -1,3 +1,4 @@
+import { fetchSummary } from './ResultFetchNotice';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -200,11 +201,18 @@ test('a server run is read in place, and fetching takes only that run', async ()
   assert.ok(catalog && fetchBody);
   const calls: { command: string; args: unknown }[] = [];
   const noop = () => {};
-  const fetching: boolean[] = [];
+  const fetching: (string | boolean)[] = [];
+  const messages: string[] = [];
   const context = (runs: unknown[]) => ({
     cache: { current: new Map<string, unknown>() },
     automaticEvaluation: { current: '' },
-    setFetching: (value: boolean) => fetching.push(value),
+    setFetching: (value: string | boolean) => fetching.push(value),
+    update: noop,
+    notify: (text: string) => messages.push(text),
+    en: false,
+    fetchSummary,
+    chooseResultDestination: async (_en: boolean, all: boolean) => all,
+    tr: (zh: string) => zh,
     setRunsLoading: noop,
     setRunsError: noop,
     epoch: { current: 0 },
@@ -216,7 +224,9 @@ test('a server run is read in place, and fetching takes only that run', async ()
     runs,
     invokeJson: async (command: string, args: unknown) => {
       calls.push({ command, args });
-      return command === 'model_case_runs' ? [] : { variables: [] };
+      return command === 'model_case_runs'
+        ? []
+        : { variables: [], run_case: '/case/runs/r1', partial: true, downloaded_files: 2 };
     },
     overviewVariable: () => '',
     setError: noop,
@@ -253,7 +263,13 @@ test('a server run is read in place, and fetching takes only that run', async ()
   assert.deepEqual(calls, [
     {
       command: 'remote_fetch',
-      args: { case: '/case/runs/r1', host: null, all: false, overwriteNewer: false },
+      args: {
+        case: '/case/runs/r1',
+        host: null,
+        all: false,
+        overwriteNewer: false,
+        saveCopy: false,
+      },
     },
     { command: 'model_case_runs', args: { dir: '/case' } },
   ]);
@@ -265,11 +281,19 @@ test('a server run is read in place, and fetching takes only that run', async ()
   assert.deepEqual(calls, [
     {
       command: 'remote_fetch',
-      args: { case: '/case/runs/r1', host: null, all: true, overwriteNewer: true },
+      args: { case: '/case/runs/r1', host: null, all: true, overwriteNewer: true, saveCopy: true },
     },
     { command: 'model_case_runs', args: { dir: '/case' } },
   ]);
   assert.deepEqual(runs, []);
+  calls.length = 0;
+  const cancelled = execute(fetchBody, {
+    ...context([remote]),
+    task: (fn: (current: () => boolean) => Promise<unknown>) => fn(() => true),
+    chooseResultDestination: async () => null,
+  });
+  await cancelled(false);
+  assert.equal(calls.length, 0, 'cancelling the location dialog never starts a fetch');
   const waiting: ((rows: unknown[]) => void)[] = [];
   const writes: unknown[] = [];
   const raceContext = {
@@ -277,7 +301,7 @@ test('a server run is read in place, and fetching takes only that run', async ()
     task: (fn: (current: () => boolean) => Promise<unknown>) => fn(() => true),
     invokeJson: async (command: string) =>
       command === 'remote_fetch'
-        ? null
+        ? { run_case: '/case/runs/r1', partial: false }
         : new Promise<unknown[]>((resolve) => waiting.push(resolve)),
     setRuns: (rows: unknown[]) => writes.push(rows),
   };
@@ -294,7 +318,30 @@ test('a server run is read in place, and fetching takes only that run', async ()
   await fresh;
   assert.deepEqual(writes, [[{ run_case: '/case/fresh' }]]);
   // 按钮只在真取回时写"正在取回…"，每次结束都复原。
-  assert.deepEqual(fetching, [true, false, true, false, true, false, true, false]);
+  assert.deepEqual(fetching, [
+    'selected',
+    false,
+    'all',
+    false,
+    'selected',
+    false,
+    'selected',
+    false,
+  ]);
+  assert.match(messages[0], /部分历史已取回本机.*2 个 NetCDF/);
+  const beforeCancel = messages.length;
+  const picker = execute(fetchBody, {
+    ...context([remote]),
+    task: (fn: (current: () => boolean) => Promise<unknown>) => fn(() => true),
+    invokeJson: async (command: string) => {
+      assert.equal(command, 'remote_fetch');
+      return null;
+    },
+    update: () => assert.fail('cancel must preserve the last receipt'),
+  });
+  await picker(true);
+  assert.equal(messages.length, beforeCancel, 'closing the system picker never announces success');
+  assert.equal(fetching.at(-1), false);
 });
 
 test('a late initial run list cannot replace completed results or a manually chosen run', async () => {

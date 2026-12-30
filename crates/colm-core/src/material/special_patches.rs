@@ -428,13 +428,24 @@ fn account_material(
     wa: f64,
     scv: f64,
     top_slot: usize,
-) {
-    state.step[itrc].rnof_step = 0.0;
+) -> Result<()> {
     let r_init = material.init_water_ratio();
     let fixed_signature = material.can_use_fixed_signature()
         && !frac.physics.fractionation_active(material)
         && !runtime_forced;
     let storage_beg = state.step[itrc].storage_beg;
+    let pools = &state.pools[itrc];
+    if material.is_isotope() && pools.leaf_iso_storage != 0.0 {
+        let held = pools.subsurface_residue
+            + pools.surface_residue
+            + solid_inventory(pools, box_water.held_lb);
+        if box_water.water_end <= TRC_WATER_MIN_FOR_RATIO || storage_beg - held < 0.0 {
+            bail!("special patch leaf isotope anomaly has no safe receiving water inventory");
+        }
+        if fixed_signature {
+            bail!("special patch leaf isotope anomaly requires a mixed signature");
+        }
+    }
     let fluxes = if fixed_signature {
         fixed_box(r_init, box_water)
     } else {
@@ -465,7 +476,7 @@ fn account_material(
         EvapKind::Sublimation,
     );
     if fluxes.trc_rnof > 0.0 {
-        state.step[itrc].rnof_step = fluxes.trc_rnof;
+        state.step[itrc].rnof_step += fluxes.trc_rnof;
         state.acc[itrc].rsur += fluxes.trc_rnof;
         state.acc[itrc].rnof += fluxes.trc_rnof;
     }
@@ -483,6 +494,14 @@ fn account_material(
         scv,
         fluxes.r_final,
     );
+    // 混合箱初始储量已包括叶水同位素异常，转移后只记一次。
+    if material.is_isotope() {
+        pools.leaf_iso_storage = 0.0;
+        pools.leaf_water_moles = 0.0;
+        pools.leaf_delta_e = material.init_delta;
+        pools.leaf_delta_b = material.init_delta;
+        pools.leaf_peclet = 1.0;
+    }
     release_surface_residue(
         material,
         pools,
@@ -490,6 +509,7 @@ fn account_material(
         top_slot,
         wliq_soisno[top_slot],
     );
+    Ok(())
 }
 
 /// `material_glacier_patch` 的实参与它读的模块量。
@@ -646,7 +666,7 @@ pub fn material_glacier_patch(
             0.0,
             input.scv,
             top_slot,
-        );
+        )?;
     }
 
     material_apply_reactive_processes(set, state, snl_trc, dt);
@@ -851,7 +871,7 @@ pub fn material_waterbody_patch(
             input.wa,
             input.scv,
             top_slot,
-        );
+        )?;
     }
 
     material_apply_reactive_processes(set, state, maxsnl, dt);

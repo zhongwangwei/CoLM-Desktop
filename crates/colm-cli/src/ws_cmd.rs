@@ -228,7 +228,7 @@ pub(super) fn dispatch(command: &str, opts: &Opts) -> Result<()> {
         }
         "ws-read" => {
             let from = number(opts, "--from")?.unwrap_or(1);
-            let to = number(opts, "--to")?.unwrap_or(from + code::MAX_READ_LINES - 1);
+            let to = number(opts, "--to")?.unwrap_or(from.saturating_add(code::MAX_READ_LINES - 1));
             print(json!(code::read_lines_in(
                 &source_root(opts)?,
                 &opts.need_str("--path")?,

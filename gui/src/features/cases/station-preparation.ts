@@ -528,7 +528,8 @@ function usesEra5(report: GapReport, adaptive: boolean) {
 export function reusableStations(results: Result[], era5: string, adaptive: boolean) {
   const donor = era5.trim();
   return results.filter((r) => {
-    if (!r.met) return !!r.site;
+    // Check-only reports describe the source, independently of the donor.
+    if (!r.met) return !!r.site || (!!r.report && !r.error && !r.donor);
     if (r.donor) return r.donor === donor;
     return !donor || (r.report && !usesEra5(r.report, adaptive));
   });

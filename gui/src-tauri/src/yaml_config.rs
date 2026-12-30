@@ -160,12 +160,23 @@ pub async fn import_yaml_config() -> Result<ImportYamlResult, String> {
 }
 
 fn prepare_point_inputs(loaded: &mut colm_config::LoadedConfig) -> Result<(), String> {
-    colm_config::render::prepare_point_inputs(loaded, |site, met| {
-        let mut args = vec!["config".into(), "point-inputs".into()];
+    colm_config::render::prepare_point_inputs(loaded, |site, met, engine, mapping| {
+        let mut args = vec![
+            "config".into(),
+            "point-inputs".into(),
+            "--engine".into(),
+            engine.as_str().into(),
+        ];
         for (key, path) in [("--site", site), ("--met", met)] {
             if let Some(path) = path {
                 args.extend([key.to_owned(), path.to_owned()]);
             }
+        }
+        if let Some(names) = mapping {
+            args.extend([
+                "--vnames-json".into(),
+                serde_json::to_string(names).map_err(|e| e.to_string())?,
+            ]);
         }
         let json = crate::sidecar::capture(&args)?;
         serde_json::from_str(&json).map_err(|e| format!("colm-cli config point-inputs: {e}"))

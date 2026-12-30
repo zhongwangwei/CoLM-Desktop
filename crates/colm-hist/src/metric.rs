@@ -65,7 +65,7 @@ pub fn compute(pairs: &[Pair]) -> Option<Metrics> {
     } else {
         cov / (sm_ss.sqrt() * so_ss.sqrt())
     };
-    let beta = mm / om;
+    let beta = if om == 0.0 { f64::NAN } else { mm / om };
     let alpha = if so_ss == 0.0 {
         f64::NAN
     } else {
@@ -81,7 +81,7 @@ pub fn compute(pairs: &[Pair]) -> Option<Metrics> {
     let obs_sd = (so_ss / (nf - 1.0)).sqrt();
     let beta_warning = if mm * om < 0.0 {
         Some(BetaWarning::OppositeSign)
-    } else if om.abs() < 0.1 * obs_sd {
+    } else if om == 0.0 || om.abs() < 0.1 * obs_sd {
         Some(BetaWarning::NearZeroMean)
     } else {
         None

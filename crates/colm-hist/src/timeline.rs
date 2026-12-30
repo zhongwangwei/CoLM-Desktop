@@ -96,9 +96,7 @@ pub struct RecordInterval {
 /// 从 history 标签反推输出频率。
 ///
 /// 判据：对候选频率 F，除最后一条外的每条标签加固定位移后必须落在 F 的
-/// 自然边界上；最后一条可能是运行结束写出的不满整周期记录，不约束。四个
-/// 非 TIMESTEP 频率的标签相位互不重叠（HOURLY 在 :30、DAILY 在 12:00、
-/// MONTHLY 在月中、YEARLY 在年中），所以通常最多命中一个。
+/// 自然边界上；最后一条可能是运行结束写出的不满整周期记录，不约束。相位重叠时用相邻记录的间隔区分。
 ///
 /// TIMESTEP 对边界没有约束，标签无法把它和个别相位的 HOURLY 区分开
 /// （例如 step=3600、从 :30 开始的 TIMESTEP，标签与 HOURLY 相同）。因此
@@ -149,7 +147,13 @@ pub fn classify_frequency(
                 declared: Some(HistoryFrequency::Timestep),
             });
         }
-        if labels_match(declared_frequency, labels_minutes) {
+        // 年中标签也能落在每日中午。相位与间隔同时指向更长周期时，不能只信声明。
+        // 反过来，末段过短（如一年零一天）并不能推翻相位相符的年度声明。
+        if labels_match(declared_frequency, labels_minutes)
+            && !candidates.iter().any(|candidate| {
+                candidate.label_shift_minutes() > declared_frequency.label_shift_minutes()
+            })
+        {
             return Ok(FrequencyResolution {
                 frequency: declared_frequency,
                 declared: Some(declared_frequency),

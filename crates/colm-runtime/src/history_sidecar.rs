@@ -36,7 +36,9 @@ pub enum Requires {
     Bgc,
     /// `DEF_USE_BGC` 且内核带 `CROP` 宏。
     BgcCrop,
-    /// 只在 Rust 引擎拒绝的宏（`CatchLateralFlow`、`HYPERSPECTRAL`、`DataAssimilation`…）下存在。
+    /// `CatchLateralFlow`。
+    Catchment,
+    /// 只在 Rust 引擎拒绝的宏（`HYPERSPECTRAL`、`DataAssimilation`…）下存在。
     Unsupported,
 }
 
@@ -75,7 +77,8 @@ impl ManifestEntry {
     fn allocated(&self, config: &SidecarConfig) -> bool {
         match self.requires {
             Requires::Always => true,
-            Requires::Urban => config.urban_patches > 0,
+            Requires::Urban => config.urban_run && config.urban_patches > 0,
+            Requires::Catchment => config.catchment,
             Requires::PftOrPc => config.pft_or_pc,
             Requires::Bgc => config.bgc,
             Requires::BgcCrop => config.bgc && config.crop,
@@ -99,6 +102,7 @@ pub struct SidecarConfig {
     /// 内核编进了 `GridRiverLakeFlow`（空间构建）：旁车多一个 `hacc_river`（河道累加器
     /// 有值时为 1，另写河道旁车），读回时要求它与 `.river` 一起成套。
     pub river_lake_flow: bool,
+    pub catchment: bool,
 }
 
 impl Default for SidecarConfig {
@@ -112,6 +116,7 @@ impl Default for SidecarConfig {
             bgc: false,
             crop: false,
             river_lake_flow: false,
+            catchment: false,
         }
     }
 }
@@ -239,16 +244,21 @@ pub fn write_sidecar(
     config: &SidecarConfig,
     windows: &[HistoryWindow],
 ) -> Result<()> {
-    let urban = vec![config.urban_run; patches];
+    let urban = vec![config.urban_run && config.urban_patches > 0; patches];
     write_sidecar_with_river(path, patches, config, windows, false, &urban)
 }
 
-/// 本文件里城市 patch 的个数（`numurban`，旁车 `urban` 维的长度）。`urban` 为空时退回配置里的总数。
-fn urban_units(config: &SidecarConfig, urban: &[bool]) -> usize {
-    if urban.is_empty() {
-        config.urban_patches
-    } else {
-        urban.iter().filter(|&&is_urban| is_urban).count()
+/// 城市字段的分配与维度都以当前块为准，不能取整个 rank 的城市数。
+impl SidecarConfig {
+    fn for_block(&self, urban: &[bool]) -> Self {
+        Self {
+            urban_patches: if urban.is_empty() {
+                self.urban_patches
+            } else {
+                urban.iter().filter(|&&is_urban| is_urban).count()
+            },
+            ..*self
+        }
     }
 }
 
@@ -279,6 +289,7 @@ pub fn write_sidecar_uncommitted(
     river_required: bool,
     urban: &[bool],
 ) -> Result<()> {
+    let config = &config.for_block(urban);
     let window = windows
         .first()
         .context("the history sidecar needs at least one window")?;
@@ -289,8 +300,8 @@ pub fn write_sidecar_uncommitted(
     let mut file =
         netcdf::create(path).with_context(|| format!("cannot create {}", path.display()))?;
     file.add_dimension("patch", patches)?;
-    if config.urban_run {
-        file.add_dimension("urban", urban_units(config, urban))?;
+    if config.urban_run && config.urban_patches > 0 {
+        file.add_dimension("urban", config.urban_patches)?;
     }
     let per_patch = |value: f64| vec![value; patches];
     // 上游顺序：完成标记先写 0（最后才改 1），再频率与样本数。
@@ -532,6 +543,7 @@ pub fn read_sidecar(
     date: CalendarTime,
     time_step_seconds: f64,
 ) -> Result<Option<ReadWindow>> {
+    let config = &config.for_block(urban);
     let required = {
         let file =
             netcdf::open(primary).with_context(|| format!("cannot open {}", primary.display()))?;

@@ -8,6 +8,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+colm-ncchar = { path = "../colm-ncchar" }
 colm-numeric = { path = "../colm-numeric" }
 # 多进程预处理的 rank/size 解析（与 Rust 运行时共用启动器约定）。
 colm-spmd = { path = "../colm-spmd" }

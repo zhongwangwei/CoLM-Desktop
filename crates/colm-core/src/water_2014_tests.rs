@@ -531,3 +531,16 @@ fn a_static_wetland_with_vsf_sets_zero_subsurface_runoff() {
     assert_eq!(output.total_runoff_mm_s, output.surface_runoff_mm_s);
     assert_eq!(output.subsurface_runoff_mm_s, 0.0);
 }
+
+#[test]
+fn runoff_volumes_clip_only_accepted_roundoff() {
+    let mut column = state();
+    column.liquid_water_kg_m2[0] = -1e-18;
+    column.ice_water_kg_m2[1] = -1e-18;
+    validate(input(), &column).unwrap();
+    let (_, ice, liquid) = soil_volumes(input(), &column);
+    assert_eq!(liquid[0], 0.0);
+    assert_eq!(ice[1], 0.0);
+    column.liquid_water_kg_m2[0] = -1.0;
+    assert!(validate(input(), &column).is_err());
+}

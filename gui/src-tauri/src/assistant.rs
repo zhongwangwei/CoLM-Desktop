@@ -21,6 +21,7 @@ use crate::sidecar::{register_child, ChildOwner};
 #[derive(Default)]
 pub struct AssistantProcess {
     startup: Mutex<Option<String>>,
+    managed_failure: Mutex<Option<String>>,
     inner: Mutex<Option<(Child, ChildStdin)>>,
     ui_requests: Arc<Mutex<PendingUiRequests>>,
 }
@@ -158,7 +159,7 @@ pub(crate) fn reuse_managed_endpoint(
     None
 }
 
-/// 由当前设置和应用位置拼出托管节点启动配置（ensure_started 与保存设置共用）。
+/// 由当前设置和应用位置拼出托管节点启动配置（启动与保存设置共用）。
 fn managed_config(
     app: &tauri::AppHandle,
     settings: &AssistantSettings,
@@ -242,24 +243,45 @@ impl ManagedXerj {
         }
     }
 
-    /// 确保 managed 节点就绪并返回实际 endpoint（external 模式直接返回配置值）。
-    /// 同步阻塞（最多 ready_timeout），调用方放在 spawn_blocking 里。启动失败不阻断助手：
-    /// 调用方保留 retrieval enabled，让 agent 报 not_connected 并回退关键词检索。
-    pub(crate) fn ensure_started(
+    // The node may finish warming after chat proceeds without retrieval. Don't queue more
+    // launches behind it, or a retry could resurrect a node after the user stops it.
+    fn start_for_chat(
+        &self,
+        timeout: Duration,
+        start: impl FnOnce(&Self) -> Result<String, String> + Send + 'static,
+    ) -> Result<String, String> {
+        let node = self.clone();
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("xerj-warmup".into())
+            .spawn(move || {
+                let result = node
+                    .lifecycle
+                    .try_lock()
+                    .map_err(|error| match error {
+                        std::sync::TryLockError::WouldBlock => {
+                            "Xerj 节点正在启动或停止，请稍后重试".to_owned()
+                        }
+                        std::sync::TryLockError::Poisoned(_) => "Xerj 节点启动锁失效".to_owned(),
+                    })
+                    .and_then(|_guard| start(&node));
+                let _ = send.send(result);
+            })
+            .map_err(|e| format!("无法启动 Xerj 后台任务：{e}"))?;
+        receive.recv_timeout(timeout).map_err(|error| match error {
+            std::sync::mpsc::RecvTimeoutError::Timeout => {
+                "等待 Xerj 节点启动超时，后台仍在准备。请稍后查询状态。".to_owned()
+            }
+            std::sync::mpsc::RecvTimeoutError::Disconnected => "Xerj 启动任务中断".to_owned(),
+        })?
+    }
+
+    /// Both callers check managed mode and hold the lifecycle lock while starting the node.
+    fn ensure_started_locked(
         &self,
         app: &tauri::AppHandle,
         settings: &AssistantSettings,
     ) -> Result<String, String> {
-        if settings.retrieval.mode != "managed" {
-            // 切到 external 或关掉检索后，应用自己启动的节点不应继续占用端口/内存（A-01）。
-            self.stop();
-            return Ok(settings.retrieval.endpoint.clone());
-        }
-        // Opening the panel and sending a message may prepare the same node concurrently.
-        let _lifecycle = self
-            .lifecycle
-            .lock()
-            .map_err(|_| "Xerj 节点启动锁失效".to_string())?;
         let config = managed_config(app, settings)?;
         let config_key = crate::xerj_manager::managed_config_key(&config);
         {
@@ -1494,9 +1516,20 @@ pub fn assistant_docs_index(
     process: tauri::State<'_, AssistantProcess>,
     action: String,
 ) -> Result<(), String> {
-    validate_docs_index_action(&action)?;
+    request_docs_index(&process, &action)
+}
+
+fn request_docs_index(process: &AssistantProcess, action: &str) -> Result<(), String> {
+    validate_docs_index_action(action)?;
+    // A failed managed startup sends retrieval=None. The agent would report this as
+    // disabled, hiding the startup failure until the next successful configure.
+    let failure = process.managed_failure.lock().map_err(|e| e.to_string())?;
+    if let Some(error) = failure.as_ref() {
+        return Err(error.clone());
+    }
     let event = crate::history::start("assistant_docs_index", None, json!({"action": &action}))?;
-    let result = send(&process, &docs_index_message(&action));
+    let result = send(process, &docs_index_message(action));
+    drop(failure);
     finish_assistant_action(&event, result)
 }
 
@@ -1534,7 +1567,11 @@ pub async fn assistant_xerj_node(
             let settings_for_start = settings.clone();
             let app_for_start = app.clone();
             let result = tauri::async_runtime::spawn_blocking(move || {
-                node.ensure_started(&app_for_start, &settings_for_start)
+                let _guard = node
+                    .lifecycle
+                    .lock()
+                    .map_err(|_| "Xerj 节点启动锁失效".to_string())?;
+                node.ensure_started_locked(&app_for_start, &settings_for_start)
             })
             .await
             .map_err(|e| e.to_string())?;
@@ -1543,7 +1580,10 @@ pub async fn assistant_xerj_node(
             Ok(managed.status_value(&refreshed))
         }
         "stop" => {
-            managed.stop();
+            let node = managed.handle();
+            tauri::async_runtime::spawn_blocking(move || node.stop())
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(managed.status_value(&settings))
         }
         other => Err(format!(
@@ -1670,7 +1710,6 @@ pub fn assistant_resume(
 #[tauri::command]
 pub async fn assistant_set_key(
     app: tauri::AppHandle,
-    process: tauri::State<'_, AssistantProcess>,
     base_url: String,
     key: String,
 ) -> Result<(), String> {
@@ -1704,7 +1743,10 @@ pub async fn assistant_set_key(
     .map_err(|e| e.to_string())
     .and_then(|result| result);
     if result.is_ok() {
-        process.stop();
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || handle.state::<AssistantProcess>().stop())
+            .await
+            .map_err(|e| e.to_string())?;
         let _ = app.emit("assistant://event", json!({ "type": "exited" }).to_string());
     }
     finish_assistant_action(&event, result)
@@ -1728,11 +1770,7 @@ pub async fn assistant_has_key(app: tauri::AppHandle, base_url: String) -> Resul
 }
 
 #[tauri::command]
-pub async fn assistant_delete_key(
-    app: tauri::AppHandle,
-    process: tauri::State<'_, AssistantProcess>,
-    base_url: String,
-) -> Result<(), String> {
+pub async fn assistant_delete_key(app: tauri::AppHandle, base_url: String) -> Result<(), String> {
     validate_api_address(&base_url)?;
     let mut command = key_command(&app, "--delete-key", &base_url)?;
     let event = crate::history::start("assistant_key", None, json!({"action":"delete"}))?;
@@ -1748,7 +1786,10 @@ pub async fn assistant_delete_key(
     .map_err(|e| e.to_string())
     .and_then(|result| result);
     if result.is_ok() {
-        process.stop();
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || handle.state::<AssistantProcess>().stop())
+            .await
+            .map_err(|e| e.to_string())?;
         let _ = app.emit("assistant://event", json!({ "type": "exited" }).to_string());
     }
     finish_assistant_action(&event, result)
@@ -1858,6 +1899,25 @@ pub(crate) fn configure_message(
         "docs_root": docs_root,
         "model_context": model_context,
     })
+}
+
+fn apply_managed_start(configure: &mut Value, started: Result<String, String>) -> Option<Value> {
+    match started {
+        Ok(endpoint) => {
+            configure["retrieval"]["endpoint"] = json!(endpoint);
+            None
+        }
+        Err(error) => {
+            // 明确下发 None，避免用上次的外部节点或缺省端口创建句柄、读取 Key 和更新索引。
+            let retrieval = configure["retrieval"].take();
+            Some(json!({
+                "type":"docs_index_status", "startup_id":configure["startup_id"],
+                "backend":"xerj", "enabled":true, "state":"not_connected",
+                "endpoint":"", "index":retrieval["index"], "documents":0, "chunks":0,
+                "detail":error,
+            }))
+        }
+    }
 }
 
 // ---- U01：历史仓库状态与同步（本机 git 只读查询 + 用户显式同步） ----
@@ -2138,8 +2198,10 @@ pub async fn assistant_history_sync(
 /// U01：停止当前历史仓库查询/同步。登记在 sidecar 的 [`ChildOwner::HistorySync`] 下，按进程组
 /// 终止，和关窗时的 `cancel_detached_children` 走同一条路径。返回终止的进程数（0 = 没有在跑的）。
 #[tauri::command]
-pub fn assistant_history_cancel() -> Result<usize, String> {
-    crate::sidecar::cancel_history_sync_children()
+pub async fn assistant_history_cancel() -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(crate::sidecar::cancel_history_sync_children)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// 启动（或重新配置）助手。进程不在就起一个，并把它的每行输出作为 `assistant://event` 发给前端。
@@ -2158,25 +2220,25 @@ pub async fn assistant_start(
 ) -> Result<(), String> {
     let startup_id = normalize_request_id(startup_id)?;
     *process.startup.lock().map_err(|e| e.to_string())? = startup_id.clone();
-    let mut settings = load_assistant_settings(&app)?;
+    let settings = load_assistant_settings(&app)?;
     // 天河 LLM 底线与数据外发确认都在这里再校验一次（设置可能被手工改过或来自旧版本）。
     validate_for_start(&settings)?;
-    // managed 模式：先把应用自己的 Xerj 节点拉起来、把应用自管的 key 交给 agent，再把实际
-    // endpoint 写进 configure。失败不阻断助手：保留 enabled，让 agent 报 not_connected 并回退。
-    if settings.retrieval.enabled && settings.retrieval.mode == "managed" {
+    let managed_start = if settings.retrieval.enabled && settings.retrieval.mode == "managed" {
         let node = app.state::<ManagedXerj>().handle();
         let settings_for_start = settings.clone();
         let app_for_start = app.clone();
         let started = tauri::async_runtime::spawn_blocking(move || {
-            node.ensure_started(&app_for_start, &settings_for_start)
+            // Leave room for model context and the startup handshake within the GUI's 15s.
+            node.start_for_chat(Duration::from_secs(4), move |node| {
+                node.ensure_started_locked(&app_for_start, &settings_for_start)
+            })
         })
         .await
-        .map_err(|e| e.to_string())?;
-        match started {
-            Ok(endpoint) => settings.retrieval.endpoint = endpoint,
-            Err(error) => eprintln!("managed Xerj node is unavailable: {error}"),
-        }
-    }
+        .unwrap_or_else(|e| Err(e.to_string()));
+        Some(started)
+    } else {
+        None
+    };
     let model_context = match model_revision {
         Some(version) => Some(crate::model::assistant_context(version, case_dir.as_deref()).await?),
         None => None,
@@ -2308,7 +2370,17 @@ pub async fn assistant_start(
         model_context.as_ref(),
     );
     configure["startup_id"] = json!(startup_id);
-    send(&process, &configure)?;
+    let unavailable = managed_start.and_then(|result| apply_managed_start(&mut configure, result));
+    {
+        let mut failure = process.managed_failure.lock().map_err(|e| e.to_string())?;
+        send(&process, &configure)?;
+        *failure = unavailable
+            .as_ref()
+            .and_then(|value| value["detail"].as_str().map(str::to_owned));
+    }
+    if let Some(status) = unavailable {
+        let _ = app.emit("assistant://event", status.to_string());
+    }
     // 续接界面上正显示的那段历史（重启进程后也接得上）。
     match resume.filter(|id| !id.is_empty()) {
         Some(id) => send(
@@ -2364,6 +2436,18 @@ pub fn assistant_send(
     send(&process, &user_message_message(text, context, request_id))
 }
 
+fn begin_approval(
+    pending: &mut PendingUiRequests,
+    id: String,
+    start: impl FnOnce(&str) -> Result<colm_history::Event, String>,
+) -> Result<(u64, String, colm_history::Event), String> {
+    let std::collections::btree_map::Entry::Occupied(approval) = pending.approvals.entry(id) else {
+        return Err("unregistered or already answered approval request".into());
+    };
+    let event = start(approval.key())?;
+    Ok((pending.generation, approval.remove(), event))
+}
+
 #[tauri::command]
 pub fn assistant_approve(
     process: tauri::State<'_, AssistantProcess>,
@@ -2371,20 +2455,17 @@ pub fn assistant_approve(
     approve: bool,
     note: Option<String>,
     remember: Option<bool>,
-) -> Result<(), String> {
-    let (generation, original_id) = {
+) -> Result<UiResultDelivery, String> {
+    let (generation, original_id, event) = {
         let mut pending = process.ui_requests.lock().map_err(|e| e.to_string())?;
-        let original = pending
-            .approvals
-            .remove(&id)
-            .ok_or("unregistered or already answered approval request")?;
-        (pending.generation, original)
+        begin_approval(&mut pending, id, |id| {
+            crate::history::start(
+                "assistant_approval",
+                None,
+                json!({"request_id":id,"approve":approve,"remember":remember.unwrap_or(false)}),
+            )
+        })?
     };
-    let event = crate::history::start(
-        "assistant_approval",
-        None,
-        json!({"request_id":id,"approve":approve,"remember":remember.unwrap_or(false)}),
-    )?;
     let result = send_in_generation(
         &process,
         Some(generation),
@@ -2396,7 +2477,12 @@ pub fn assistant_approve(
             "remember": remember.unwrap_or(false),
         }),
     );
-    finish_assistant_action(&event, result)
+    // 发送失败也要记录；已发出的决定不得因记账失败而重新批准。
+    let audit = finish_assistant_action(&event, result.clone());
+    result?;
+    Ok(UiResultDelivery {
+        warning: audit.err(),
+    })
 }
 
 fn cancel_startup(process: &AssistantProcess, startup_id: Option<String>) -> Result<(), String> {

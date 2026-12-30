@@ -218,3 +218,15 @@ fn direct_vegetation_potential_rejects_zero_conductance() {
         }
     }
 }
+
+#[test]
+fn hydraulic_stress_accepts_resistance_scheme_six() {
+    let mut input = sample_input();
+    let mut state = PlantHydraulicState {
+        vegetation_water_potential_mm: [-25_000.0; VEGETATION_SEGMENTS],
+    };
+    input.soil_surface_resistance_scheme = 6;
+    plant_hydraulic_stress(input, &mut state).unwrap();
+    input.soil_surface_resistance_scheme = 7;
+    assert!(plant_hydraulic_stress(input, &mut state).is_err());
+}

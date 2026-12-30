@@ -110,3 +110,13 @@ fn constant_series_has_no_misleading_nan_metrics() {
     assert!(m.nse.is_nan());
     assert!(m.kge.is_nan());
 }
+
+#[test]
+fn observations_identically_zero_flag_the_undefined_ratio() {
+    for value in [0.0, 1.0] {
+        let m = compute(&[(value, 0.0), (value, 0.0)]).unwrap();
+        assert_eq!(m.beta_warning, Some(BetaWarning::NearZeroMean));
+        assert!(m.beta.is_nan());
+        assert_eq!(m.rmse, value);
+    }
+}

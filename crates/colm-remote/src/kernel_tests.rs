@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn kernel_listing_is_parsed_and_the_newest_full_one_is_chosen() {
-    let text = "@@default-aaaa1111\nfull=1\nmtime=1000\nmanifest={\"preset\":\"default\",\"platform\":\"Linux-x86_64\",\"colm_git_sha\":\"1d41ad09\",\"macros\":[\"LULC_IGBP\",\"SinglePoint\"]}\n\
+    let text = "@@default-aaaa1111\nfull=1\nmtime=1000\nmanifest={\"preset\":\"default\",\"platform\":\"Linux@@x86_64\",\"colm_git_sha\":\"1d41ad09\",\"macros\":[\"LULC_IGBP\",\"SinglePoint\"]}\n\
 @@default-bbbb2222\nfull=1\nmtime=2000\nmanifest={\"preset\":\"default\",\"macros\":[]}\n\
 @@latlon-cccc3333\nfull=1\nmtime=1500\nmanifest={\"preset\":\"latlon\",\"macros\":[\"GRIDBASED\",\"USEMPI\"]}\n\
 @@default-dddd4444\nfull=0\nmtime=3000\nmanifest={\"preset\":\"default\",\"macros\":[]}\n\
@@ -16,6 +16,7 @@ fn kernel_listing_is_parsed_and_the_newest_full_one_is_chosen() {
     assert_eq!(first.dir, "/data/colm/kernels/default-aaaa1111");
     assert_eq!(first.colm_git_sha, "1d41ad09");
     assert_eq!(first.macros, ["LULC_IGBP", "SinglePoint"]);
+    assert_eq!(first.platform, "Linux@@x86_64");
     assert!(first.full);
     // 只有清单的目录（full=0）不会被选；坏清单的预设为空，也不会被选。
     assert_eq!(

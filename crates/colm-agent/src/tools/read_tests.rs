@@ -191,6 +191,16 @@ fn parameters_are_explained_from_the_catalog() {
 #[test]
 fn docs_are_searched_line_by_line() {
     let root = temp("docs");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("b.txt"), root.join("linked.md")).unwrap();
+    let oversized = root.join("oversized.md");
+    std::fs::write(&oversized, "Vcmax").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&oversized)
+        .unwrap()
+        .set_len(retrieval::MAX_DOCUMENT_BYTES + 1)
+        .unwrap();
     std::fs::write(root.join("a.md"), "intro\nVcmax compensates\nend\n").unwrap();
     std::fs::write(root.join("b.txt"), "Vcmax in a non-markdown file\n").unwrap();
     let ctx = ToolContext {

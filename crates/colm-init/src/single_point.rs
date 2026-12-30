@@ -68,6 +68,7 @@ pub struct SinglePointStaticConfig<'a> {
     pub block_label: &'a str,
     pub land_cover: LandCoverScheme,
     pub hydraulic_model: HydraulicModel,
+    pub interception_scheme_8: bool,
     pub tuning: RestartTuning,
     pub use_bedrock: bool,
     /// `DEF_USE_Forcing_Downscaling`：把 srfdata 的站点地形因子写进常数重启。
@@ -101,6 +102,7 @@ impl<'a> SinglePointStaticConfig<'a> {
             block_label,
             land_cover,
             hydraulic_model,
+            interception_scheme_8: false,
             tuning: RestartTuning::default(),
             use_bedrock: false,
             use_regular_terrain: false,
@@ -150,6 +152,7 @@ pub struct SinglePointStaticRun {
     pub block_label: String,
     pub land_cover: LandCoverScheme,
     pub hydraulic_model: HydraulicModel,
+    pub interception_scheme_8: bool,
     pub use_bedrock: bool,
     /// `DEF_USE_Forcing_Downscaling`：常数重启写站点地形因子。
     pub use_regular_terrain: bool,
@@ -268,6 +271,7 @@ impl SinglePointStaticRun {
         );
         config.compression_level = self.compression_level;
         config.use_bedrock = self.use_bedrock;
+        config.interception_scheme_8 = self.interception_scheme_8;
         config.use_regular_terrain = self.use_regular_terrain;
         config.use_bgc = self.use_bgc;
         config.tuning = self.tuning;
@@ -352,6 +356,7 @@ pub fn single_point_static_run_from_namelist(
         block_label,
         land_cover,
         hydraulic_model,
+        interception_scheme_8: optional_i32(&document, "DEF_Interception_scheme")? == Some(8),
         use_bedrock,
         use_regular_terrain: optional_bool_or(&document, "DEF_USE_Forcing_Downscaling", false)?,
         tuning: RestartTuning::from_document(&document)?,
@@ -435,6 +440,9 @@ pub fn single_point_cold_start_run_from_namelist_with_subgrid(
         lai_start_year <= lai_end_year,
         "DEF_LAI_START_YEAR must not exceed DEF_LAI_END_YEAR"
     );
+    let variably_saturated_flow =
+        optional_bool_or(&document, "DEF_USE_VariablySaturatedFlow", true)?
+            || static_run.hydraulic_model == HydraulicModel::VanGenuchten;
     Ok(SinglePointColdStartRun {
         namelist: namelist.to_owned(),
         static_run,
@@ -451,7 +459,8 @@ pub fn single_point_cold_start_run_from_namelist_with_subgrid(
         lai_change_yearly: optional_bool_or(&document, "DEF_LAI_CHANGE_YEARLY", true)?,
         lai_start_year,
         lai_end_year,
-        dynamic_lake: optional_bool_or(&document, "DEF_USE_Dynamic_Lake", false)?,
+        dynamic_lake: optional_bool_or(&document, "DEF_USE_Dynamic_Lake", false)?
+            && variably_saturated_flow,
         // `MOD_Namelist.F90` 开城市模型时把植物水力与臭氧胁迫强制关掉（运行期 `physics.rs` 同一条），
         // 冷启动重启因此不写 `vegwp/gs0sun/gs0sha`。
         plant_hydraulics: optional_bool_or(&document, "DEF_USE_PLANTHYDRAULICS", true)?
@@ -480,17 +489,7 @@ pub fn single_point_cold_start_run_from_namelist_with_subgrid(
             "DEF_USE_WaterTableInit",
             "DEF_file_WaterTable",
         )?,
-        // 上游在 van Genuchten 土壤下强制 VSF 为真（`MOD_Namelist.F90:1766-1771`），与运行时
-        // `physics.rs` 的取法一致；冷启动据此选 `wa = 0, zwt = zi(nl)` 那一支（第 425 轮）。
-        variably_saturated_flow: optional_bool_or(
-            &document,
-            "DEF_USE_VariablySaturatedFlow",
-            true,
-        )? || !optional_bool_or(
-            &document,
-            "DEF_USE_Campbell_SOIL_MODEL",
-            false,
-        )?,
+        variably_saturated_flow,
         supercool_water: optional_bool_or(&document, "DEF_USE_SUPERCOOL_WATER", true)?
             && !urban_run,
         snow_cover_exponent: optional_f64_or(&document, "DEF_TUNING_SNOW_COVER_EXPONENT", 1.0)?,
@@ -744,14 +743,7 @@ fn write_single_point_constant_restarts_with_hyperspectral(
     }
 
     let document = read_run_namelist(run)?;
-    let interception_scheme_8 = document
-        .get("DEF_Interception_scheme")
-        .map(|value| match value {
-            colm_namelist::Value::Int(scheme) => Ok(*scheme == 8),
-            other => anyhow::bail!("DEF_Interception_scheme must be an integer, got {other}"),
-        })
-        .transpose()?
-        .unwrap_or(false);
+    let interception_scheme_8 = static_config.interception_scheme_8;
     let surface = static_config.read_surface(&run.static_run.surface)?;
     if patch_type(run.static_run.land_cover, surface.land_class)? != 0 {
         return Ok(SinglePointConstantRestartFiles {
@@ -1081,6 +1073,7 @@ fn write_single_point_constant_restart_from_surface(
     // `MOD_HtopReadin.F90:54-58`：方案 8 的单点直接用站点值 `ncd = SITE_ncd` 等。
     let canopy_structure = surface
         .canopy_structure_m
+        .filter(|_| config.interception_scheme_8)
         .map(|[ncd, ncw, bcw]| [vec![ncd; patches], vec![ncw; patches], vec![bcw; patches]]);
     let mask =
         vec![!config.urban_only || surface.land_class == urban_class(config.land_cover); patches];
@@ -1347,7 +1340,7 @@ fn write_single_point_scalar_cold_time_restarts(
     let conductivity = soil.field(SoilField::HydraulicConductivity).to_vec();
     let hydraulic_model = soil_hydraulic_models(&soil, config.hydraulic_model)?;
     let month = month_from_julian(run.date.year, run.date.julian_day)?;
-    let cold_soil = initial_soil_state(
+    let (cold_soil, observed_water_table) = initial_soil_state(
         run,
         surface,
         kind,
@@ -1608,6 +1601,7 @@ fn write_single_point_scalar_cold_time_restarts(
         &hydraulic.matric_potential_mm,
         &hydraulic.hydraulic_conductivity_mm_s,
         cold_soil.water_table_depth_m,
+        observed_water_table,
         cold_soil.aquifer_water_mm,
         cosine_zenith,
         &snow,
@@ -1713,7 +1707,7 @@ fn write_single_point_urban_cold_time_restarts(
     let conductivity = soil.field(SoilField::HydraulicConductivity).to_vec();
     let hydraulic_model = soil_hydraulic_models(&soil, config.hydraulic_model)?;
     let month = month_from_julian(run.date.year, run.date.julian_day)?;
-    let cold_soil = initial_soil_state(
+    let (cold_soil, observed_water_table) = initial_soil_state(
         run,
         surface,
         kind,
@@ -1899,6 +1893,7 @@ fn write_single_point_urban_cold_time_restarts(
         &hydraulic.matric_potential_mm,
         &hydraulic.hydraulic_conductivity_mm_s,
         cold_soil.water_table_depth_m,
+        observed_water_table,
         cold_soil.aquifer_water_mm,
         cosine_zenith,
         &snow,
@@ -2021,7 +2016,7 @@ fn write_single_point_pft_cold_time_restarts(
     let conductivity = soil.field(SoilField::HydraulicConductivity).to_vec();
     let hydraulic_model = soil_hydraulic_models(&soil, config.hydraulic_model)?;
     let month = month_from_julian(run.date.year, run.date.julian_day)?;
-    let cold_soil = initial_soil_state(
+    let (cold_soil, observed_water_table) = initial_soil_state(
         run,
         &surface,
         kind,
@@ -2599,6 +2594,7 @@ fn write_single_point_pft_cold_time_restarts(
         &hydraulic.matric_potential_mm,
         &hydraulic.hydraulic_conductivity_mm_s,
         cold_soil.water_table_depth_m,
+        observed_water_table,
         cold_soil.aquifer_water_mm,
         cosine_zenith,
         &snow,
@@ -3132,7 +3128,7 @@ fn initial_soil_state(
     node_depth_m: &[f64],
     thickness_m: &[f64],
     interface_m: &[f64],
-) -> Result<ColdSoilState> {
+) -> Result<(ColdSoilState, bool)> {
     let month = month_from_julian(run.date.year, run.date.julian_day)?;
     let profile = run
         .soil_initial_state
@@ -3162,7 +3158,8 @@ fn initial_soil_state(
     } else {
         None
     };
-    crate::resolve_cold_start_soil(ColdStartSoilInput {
+    let observed = profile.is_some() || (water_table_m.is_some() && patch_type <= 1);
+    let state = crate::resolve_cold_start_soil(ColdStartSoilInput {
         patch_type,
         porosity,
         residual_water,
@@ -3182,7 +3179,8 @@ fn initial_soil_state(
             valid: profile.valid,
         }),
         water_table_m,
-    })
+    })?;
+    Ok((state, observed))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3196,6 +3194,7 @@ fn write_cold_time_restart(
     matric_potential: &[f64],
     conductivity: &[f64],
     water_table_depth_m: f64,
+    observed_water_table: bool,
     aquifer_water_mm: f64,
     cosine_zenith: f64,
     snow: &crate::SnowState,
@@ -3331,7 +3330,7 @@ fn write_cold_time_restart(
     let plant_water = vec![-25_000.0; 4 * patch_count];
     // `MOD_Initialize.F90:1315-1318`：`zwt_stand = min(80, max(0, zwt + 1))`，但单点在这一行时 `zwt`
     // 只有读了初始土壤（或地下水位）才有值，否则还是分配时的 `spval`，夹出来是 0（纯 Fortran 实测）。
-    let standard_water_table_depth = if run.soil_initial_state.is_some() {
+    let standard_water_table_depth = if observed_water_table {
         vec![(water_table_depth_m + 1.0).clamp(0.0, 80.0); patch_count]
     } else {
         vec![0.0; patch_count]

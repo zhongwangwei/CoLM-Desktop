@@ -447,7 +447,9 @@ pub fn orbital_cosine_zenith(
     // calls and changes a few real-grid results by one ULP.
     let cosine_product =
         fortran_cos(latitude_radians) * fortran_cos(declination) * fortran_cos(angle);
-    fortran_sin(latitude_radians).contract(fortran_sin(declination), -cosine_product)
+    fortran_sin(latitude_radians)
+        .contract(fortran_sin(declination), -cosine_product)
+        .clamp(-1.0, 1.0)
 }
 
 /// Port of MOD_OrbCosazi.F90:orb_cosazi.
@@ -464,10 +466,15 @@ pub fn orbital_cosine_azimuth(
 ) -> f64 {
     let pi = 4.0 * fortran_atan(1.0);
     let declination = orbital_declination(calendar_day);
-    let cosine = (-fortran_cos(declination)
+    if cosine_zenith.abs() >= 1.0 {
+        return 0.0; // Vertical rays have no horizontal projection.
+    }
+    // Project onto the local south axis directly, including at the equator.
+    let cosine = (-fortran_sin(latitude_radians)
+        * fortran_cos(declination)
         * fortran_cos(calendar_day * 2.0 * pi + longitude_radians)
-        - cosine_zenith * fortran_cos(latitude_radians))
-        / (fortran_sin(latitude_radians) * (1.0 - cosine_zenith.powi(2)).sqrt());
+        - fortran_sin(declination) * fortran_cos(latitude_radians))
+        / (1.0 - cosine_zenith.powi(2)).sqrt();
     cosine.clamp(-1.0, 1.0)
 }
 

@@ -404,8 +404,9 @@ pub fn builtin_minerals() -> Vec<MineralSpec> {
             log10_k_co2: None,
             ea_co2_kj_mol: 0.0,
             n_co2: 0.0,
-            log10_keq_298: -0.68,
-            delta_h_eq_kj_mol: -54.15,
+            // USGS PHREEQC llnl.dat, Albite + 4 H+ (free Al3+, SiO2(aq)).
+            log10_keq_298: 2.7645,
+            delta_h_eq_kj_mol: -51.8523,
             affinity_law: AffinityLaw::Albite,
         },
         MineralSpec {
@@ -1087,6 +1088,43 @@ impl CdrConfig {
     /// Validate all numerical parameters and cross-field constraints.
     pub fn validate(&self) -> Result<()> {
         let _ = self.resolve_minerals()?;
+        let bgc = &self.bgc_coupling;
+        let river = &self.river;
+        for (name, value) in [
+            ("al_cap_mol_l", self.soil.al_cap_mol_l),
+            ("p_fert_gain_max", bgc.p_fert_gain_max),
+            ("river.default_bg_alk_mol_l", river.default_bg_alk_mol_l),
+            ("river.default_bg_dic_mol_l", river.default_bg_dic_mol_l),
+            ("river.default_bg_ca_mol_l", river.default_bg_ca_mol_l),
+            ("river.default_bg_mg_mol_l", river.default_bg_mg_mol_l),
+            ("river.k_calcite_mol_m2_s", river.k_calcite_mol_m2_s),
+            ("river.ocean_salinity_psu", river.ocean_salinity_psu),
+        ] {
+            ensure!(
+                value.is_finite() && value >= 0.0,
+                "{name} must be finite and nonnegative"
+            );
+        }
+        for (name, value) in [
+            ("soc_ph_slope", bgc.soc_ph_slope),
+            ("soc_ca_half_sat_mol_l", bgc.soc_ca_half_sat_mol_l),
+            ("river.n_calcite", river.n_calcite),
+        ] {
+            ensure!(
+                value.is_finite() && value > 0.0,
+                "{name} must be finite and positive"
+            );
+        }
+        ensure!(
+            (0.0..=14.0).contains(&bgc.soc_ph_50_lo)
+                && (bgc.soc_ph_50_lo..=14.0).contains(&bgc.soc_ph_50_hi)
+                && bgc.soc_ph_bounds.1.is_finite(),
+            "invalid SOC pH limits"
+        );
+        ensure!(
+            river.ocean_temp_c.is_finite(),
+            "river.ocean_temp_c must be finite"
+        );
         ensure!(
             !self.soil.enable_crop_organic_acid,
             "erw.soil.enable_crop_organic_acid is not yet implemented in the soil reaction kernel; set it to false"
@@ -1155,7 +1193,10 @@ impl CdrConfig {
             self.soil.moisture_exponent
         );
         ensure!(
-            self.soil.lab_ph_water_ratio > 0.0 && self.soil.lab_ph_cacl2_mol_l >= 0.0,
+            self.soil.lab_ph_water_ratio.is_finite()
+                && self.soil.lab_ph_water_ratio > 0.0
+                && self.soil.lab_ph_cacl2_mol_l.is_finite()
+                && self.soil.lab_ph_cacl2_mol_l >= 0.0,
             "lab soil pH parameters invalid: water_ratio={}, cacl2={}",
             self.soil.lab_ph_water_ratio,
             self.soil.lab_ph_cacl2_mol_l
@@ -1177,7 +1218,7 @@ impl CdrConfig {
             self.bgc_coupling.soc_ca_alpha_stab
         );
         ensure!(
-            self.river.omega_crit >= 1.0,
+            self.river.omega_crit.is_finite() && self.river.omega_crit >= 1.0,
             "river.omega_crit must be >= 1.0, got {}",
             self.river.omega_crit
         );
@@ -1249,6 +1290,14 @@ mod tests {
 
     #[test]
     fn invalid_configs_are_rejected() {
+        let mut invalid = CdrConfig::default();
+        invalid.soil.al_cap_mol_l = -1.0;
+        assert!(invalid.validate().is_err());
+        invalid.soil.al_cap_mol_l = 0.0;
+        invalid.river.k_calcite_mol_m2_s = f64::NAN;
+        assert!(invalid.validate().is_err());
+        let albite = find_mineral("Albite").unwrap();
+        assert_eq!(albite.log10_keq_298, 2.7645);
         let mut cfg = CdrConfig::default();
         assert!(cfg.validate().is_ok());
 

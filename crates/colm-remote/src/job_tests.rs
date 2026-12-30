@@ -911,6 +911,77 @@ fn a_bare_job_without_a_pid_is_unknown_not_gone() {
 
 #[cfg(unix)]
 #[test]
+fn a_missing_darwin_supervisor_does_not_prove_its_child_group_stopped() {
+    let sb = Sandbox::new("darwin-supervisor-gone");
+    let dir = sb.job_dir("station");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("scheduler"), "bare").unwrap();
+    for file in ["pid", "supervisor"] {
+        std::fs::write(dir.join(file), "99999999").unwrap();
+    }
+    let report = sb.report("station");
+    assert_eq!(report.status.state, State::Unknown);
+    assert!(!report.terminal);
+    assert!(!sb.run(&cancel_script(&sb.work(), "station")).2);
+    assert!(!dir.join("exit_code").exists());
+    std::fs::write(dir.join("exit_code"), "0").unwrap();
+    let finished = sb.report("station");
+    assert_eq!(finished.status.state, State::Finished { exit_code: 0 });
+    assert!(finished.terminal);
+}
+
+#[cfg(unix)]
+#[test]
+fn darwin_bare_jobs_cancel_only_their_own_group_and_keep_natural_exits() {
+    let sb = Sandbox::new("darwin-bare");
+    sb.stub("uname", "echo Darwin");
+    let run = |id, body| {
+        let script = submit_script(&sb.work(), id, body, &Spec::bare()).unwrap();
+        let (out, err, ok) = sb.run(&script);
+        assert!(ok, "{err}");
+        let dir = sb.job_dir(id);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pid")).unwrap().trim(),
+            out.trim()
+        );
+        dir
+    };
+    let wait = |id| {
+        for _ in 0..100 {
+            if sb.job_dir(id).join("exit_code").exists() {
+                return sb.report(id);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!(
+            "no exit for {id}: {:?}",
+            std::fs::read_to_string(sb.job_dir(id).join("log"))
+        );
+    };
+    let dir = run("active", "trap '' TERM; exec sleep 12");
+    assert_eq!(sb.status("active").state, State::Running);
+    let pid = std::fs::read(dir.join("pid")).unwrap();
+    std::fs::write(dir.join("pid"), "99999999").unwrap();
+    assert!(!sb.run(&cancel_script(&sb.work(), "active")).2);
+    assert!(!dir.join("cancel_requested").exists());
+    std::fs::write(dir.join("pid"), pid).unwrap();
+    let (_, err, ok) = sb.run(&cancel_script(&sb.work(), "active"));
+    assert!(ok, "{err}");
+    let report = wait("active");
+    assert!(report.terminal);
+    assert_eq!(ended(&report.status), Some("cancelled"));
+
+    let dir = run("finished", "exit 7");
+    assert_eq!(
+        wait("finished").status.state,
+        State::Finished { exit_code: 7 }
+    );
+    assert!(sb.run(&cancel_script(&sb.work(), "finished")).2);
+    assert!(!dir.join("cancelled").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn bare_query_tracks_surviving_group_members() {
     let sb = Sandbox::new("bare-group");
     let script = format!(
@@ -1419,6 +1490,19 @@ fn an_lsf_batch_is_packed_with_a_whole_node_per_job() {
 
 #[cfg(unix)]
 #[test]
+fn a_bare_batch_without_setsid_fails_before_claiming_the_job() {
+    let sb = pack_sandbox("pack-missing-setsid", "unused");
+    let (_, pack) = pack_spec();
+    let script = packed_submit_script(&sb.work(), "j-x", "true", &Spec::bare(), &pack).unwrap();
+    let (_, err, ok) = sb.run(&format!(
+        "command() {{ if [ \"$2\" = setsid ]; then return 1; fi; builtin command \"$@\"; }}\n{script}"
+    ));
+    assert!(!ok && err.contains("require setsid"), "{err}");
+    assert!(!sb.job_dir("j-x").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_machine_without_a_scheduler_runs_its_batch_in_one_background_carrier() {
     let sb = pack_sandbox("pack-bare", "unused");
     // Record how the carrier would be started instead of starting it.
@@ -1631,6 +1715,13 @@ fn a_pack_wrapper_result_survives_carrier_loss_without_forging_cancellation() {
         assert!(!sb.report("j-pack").terminal, "{invalid:?}");
     }
     std::fs::write(carrier.join("done/j-pack"), "143\n").unwrap();
+    std::fs::create_dir_all(carrier.join("term")).unwrap();
+    std::fs::write(carrier.join("term/j-pack"), "1").unwrap();
+    assert!(
+        !sb.report("j-pack").terminal,
+        "leader exit cannot confirm group termination"
+    );
+    std::fs::remove_file(carrier.join("term/j-pack")).unwrap();
     std::fs::write(claim.join("cancel"), "").unwrap();
     std::fs::write(dir.join("cancel_requested"), "").unwrap();
     let report = sb.report("j-pack");
@@ -1865,4 +1956,87 @@ fn operator_stop_reprobe_never_overwrites_an_existing_wrapper_result() {
         State::Finished { exit_code: 0 }
     );
     assert!(!dir.join("operator_stop").exists());
+}
+
+#[test]
+fn scheduler_fields_stay_single_arguments() {
+    for scheduler in [Scheduler::Slurm, Scheduler::Pbs, Scheduler::Lsf] {
+        let mut spec = slurm_spec();
+        spec.scheduler = scheduler;
+        assert!(job_script("/data/with spaces", "j", "true", &spec).is_err());
+        spec.name = "one\ntwo".into();
+        assert!(job_script("/data", "j", "true", &spec).is_err());
+    }
+    assert!(!confirm_stopped_script("/root", "../bad").contains("../bad"));
+}
+
+#[cfg(unix)]
+#[test]
+fn historical_queries_can_still_describe_an_active_job() {
+    let sb = Sandbox::new("active-in-history");
+    let dir = sb.job_dir("j-active");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("exit_code"), "").unwrap();
+    std::fs::write(dir.join("scheduler"), "slurm").unwrap();
+    std::fs::write(dir.join("sched_id"), "123").unwrap();
+    sb.stub("squeue", "exit 1");
+    for (reply, expected) in [("PENDING", State::Queued), ("RUNNING", State::Running)] {
+        sb.set("sacct_out", &format!("{reply}|0:0"));
+        assert_eq!(sb.status("j-active").state, expected);
+    }
+    assert!(sb.run(&cancel_script(&sb.work(), "j-active")).2);
+    assert_eq!(sb.read("cancelled").trim(), "123");
+    std::fs::write(dir.join("scheduler"), "pbs").unwrap();
+    for (reply, expected) in [("Q", State::Queued), ("R", State::Running)] {
+        sb.stub(
+            "qstat",
+            &format!("[ \"$1\" = -xf ] || exit 1; echo '    job_state = {reply}'"),
+        );
+        assert_eq!(sb.status("j-active").state, expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn packed_cancellation_holds_the_slot_until_the_group_exits() {
+    let sb = pack_sandbox("pack-survivor", "PartitionName=cpu Default=YES");
+    let (mut spec, pack) = pack_spec();
+    spec.resources.partition = None;
+    sb.stub("sinfo", "printf 'other 1 1 2\\ncpu* 1 4 8\\n'");
+    let script = packed_submit_script(&sb.work(), "j", "true", &spec, &pack).unwrap();
+    let (_, err, ok) = sb.run(&script);
+    assert!(ok, "{err}");
+    let pool = PathBuf::from(crate::pack::pool_dir(&sb.work(), "batch-1"));
+    assert_eq!(
+        std::fs::read_to_string(pool.join("slots")).unwrap().trim(),
+        "4"
+    );
+    let carrier = pool.join("carriers/c0");
+    let run = format!(
+        r#"cd {} || exit 1
+SLURM_SUBMIT_DIR=$PWD
+COLM_PACK_LINGER=2
+mkdir -p running pg term done ../../claimed/j
+echo 123 > running/j
+echo 123 > pg/j
+echo 143 > done/j
+echo 1 > term/j
+# Model a surviving group without sending a signal.
+kill() {{
+  case "$1" in
+  -0) [ ! -f escalated ];;
+  -KILL) [ -f running/j ] && [ ! -e "$JOBS/j/exit_code" ] || exit 2; touch escalated;;
+  *) exit 3;;
+  esac
+}}
+loops=0
+sleep() {{ loops=$((loops + 1)); [ "$loops" -lt 5 ] || exit 4; }}
+source ./script.sh
+"#,
+        quote(carrier.to_str().unwrap())
+    );
+    let (_, err, ok) = sb.run(&run);
+    assert!(ok, "{err}");
+    assert!(carrier.join("escalated").exists());
+    assert!(sb.job_dir("j").join("cancelled").exists());
 }

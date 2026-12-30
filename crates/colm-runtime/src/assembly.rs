@@ -1642,7 +1642,7 @@ fn assemble(
         patch_type: i32::try_from(patch_type).context("patchtype is outside the kernel's range")?,
         // 入参重启里没有 `rss` 时按 `spval` 处理 —— 与上游"起跑时是缺测值"一致。
         soil_surface_resistance_s_m: surface_diagnostics
-            .input_value("rss", patch)
+            .input_value("rss", OWN)
             .unwrap_or(colm_core::MISSING),
         // 默认 1.0；调用方（`colm-rs`）读过 `ParaOpt/*_baseflow.nc` 之后覆盖。
         baseflow_scale: 1.0,
@@ -3962,10 +3962,10 @@ impl UrbanTemplate {
         urban: &colm_core::UrbanPatchState,
         tree_area_index: Option<(f64, f64)>,
     ) -> Result<Vec<RestartOverride>> {
-        let mut values: Vec<(&str, Vec<f64>)> = Vec::new();
+        let mut values: Vec<(String, Vec<f64>)> = Vec::new();
         if let Some((lai, sai)) = tree_area_index {
-            values.push(("tree_lai", vec![lai]));
-            values.push(("tree_sai", vec![sai]));
+            values.push(("tree_lai".into(), vec![lai]));
+            values.push(("tree_sai".into(), vec![sai]));
         }
         let radiation = &urban.radiation;
         let flatten = |m: [[f64; 2]; 2]| vec![m[0][0], m[1][0], m[0][1], m[1][1]];
@@ -3987,7 +3987,7 @@ impl UrbanTemplate {
         ] {
             let snow = &surface.snow;
             values.push((
-                leak(format!("t_{suffix}sno")),
+                format!("t_{suffix}sno"),
                 column(
                     surface,
                     |s, i| s.snow.temperature_k[i],
@@ -3995,7 +3995,7 @@ impl UrbanTemplate {
                 ),
             ));
             values.push((
-                leak(format!("wliq_{suffix}sno")),
+                format!("wliq_{suffix}sno"),
                 column(
                     surface,
                     |s, i| s.snow.liquid_water_kg_m2[i],
@@ -4003,32 +4003,26 @@ impl UrbanTemplate {
                 ),
             ));
             values.push((
-                leak(format!("wice_{suffix}sno")),
+                format!("wice_{suffix}sno"),
                 column(
                     surface,
                     |s, i| s.snow.ice_water_kg_m2[i],
                     &surface.ice_water_kg_m2,
                 ),
             ));
-            values.push((leak(format!("z_sno_{suffix}")), snow.node_depth_m.clone()));
-            values.push((leak(format!("dz_sno_{suffix}")), snow.thickness_m.clone()));
-            values.push((
-                leak(format!("scv_{suffix}")),
-                vec![snow.water_equivalent_kg_m2],
-            ));
-            values.push((leak(format!("snowdp_{suffix}")), vec![snow.depth_m]));
-            values.push((
-                leak(format!("fsno_{suffix}")),
-                vec![snow.ground_snow_fraction],
-            ));
-            values.push((leak(format!("sag_{suffix}")), vec![snow.age]));
+            values.push((format!("z_sno_{suffix}"), snow.node_depth_m.clone()));
+            values.push((format!("dz_sno_{suffix}"), snow.thickness_m.clone()));
+            values.push((format!("scv_{suffix}"), vec![snow.water_equivalent_kg_m2]));
+            values.push((format!("snowdp_{suffix}"), vec![snow.depth_m]));
+            values.push((format!("fsno_{suffix}"), vec![snow.ground_snow_fraction]));
+            values.push((format!("sag_{suffix}"), vec![snow.age]));
         }
-        let mut wall = |name: &'static str, layers: &[f64]| {
+        let mut wall = |name: &str, layers: &[f64]| {
             let mut out = self.restart_values[name].1
                 [self.urban_index * (snow_slots + layers.len())..][..snow_slots]
                 .to_vec();
             out.extend_from_slice(layers);
-            values.push((name, out));
+            values.push((name.into(), out));
         };
         wall("t_wallsun", &urban.t_wallsun);
         wall("t_wallsha", &urban.t_wallsha);
@@ -4055,7 +4049,7 @@ impl UrbanTemplate {
             ("vehc", urban.vehc),
             ("meta", urban.meta),
         ] {
-            values.push((name, vec![value]));
+            values.push((name.into(), vec![value]));
         }
         for (name, matrix) in [
             ("sroof", radiation.roof_absorption),
@@ -4065,13 +4059,13 @@ impl UrbanTemplate {
             ("sgper", radiation.pervious_absorption),
             ("slake", radiation.lake_absorption),
         ] {
-            values.push((name, flatten(matrix)));
+            values.push((name.into(), flatten(matrix)));
         }
         let mut overrides = Vec::with_capacity(values.len());
         for (name, slice) in values {
             let (width, base) = self
                 .restart_values
-                .get(name)
+                .get(&name)
                 .with_context(|| format!("the urban restart has no {name}"))?;
             ensure!(
                 slice.len() == *width,
@@ -4109,9 +4103,4 @@ impl UrbanTemplate {
         }
         Ok(overrides)
     }
-}
-
-/// 覆盖名要 `&'static str`；这些名字只有几十个、只在写出时生成一次。
-fn leak(name: String) -> &'static str {
-    Box::leak(name.into_boxed_str())
 }

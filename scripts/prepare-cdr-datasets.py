@@ -44,6 +44,22 @@ def build_grid(res_deg: float) -> tuple[np.ndarray, np.ndarray]:
     return lat.astype(np.float64), lon.astype(np.float64)
 
 
+def nearest_cells(axis: np.ndarray, query: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Nearest source centres and a mask for the actual pixel footprint."""
+    if axis.ndim != 1 or not axis.size or not np.isfinite(axis).all():
+        raise ValueError("SoilGrids coordinates must be finite, nonempty 1-D arrays")
+    if axis.size == 1:
+        return np.zeros(query.shape, dtype=int), query == axis[0]
+    descending = axis[0] > axis[-1]
+    centres = axis[::-1] if descending else axis
+    spacing = np.diff(centres)
+    if not (spacing > 0).all():
+        raise ValueError("SoilGrids coordinates must be strictly monotonic")
+    inside = (query >= centres[0] - spacing[0] / 2) & (query <= centres[-1] + spacing[-1] / 2)
+    indices = np.searchsorted(centres[:-1] + spacing / 2, query)
+    return (axis.size - 1 - indices if descending else indices), inside
+
+
 def cmd_soilgrids_from_dir(args: argparse.Namespace) -> None:
     in_dir = Path(args.input_dir)
     out_path = Path(args.out)
@@ -56,7 +72,13 @@ def cmd_soilgrids_from_dir(args: argparse.Namespace) -> None:
     ph_out = np.full((ndepth, nlat, nlon), np.nan, dtype=np.float32)
     cec_out = np.full((ndepth, nlat, nlon), np.nan, dtype=np.float32)
 
-    sub_offsets = np.linspace(-0.25 * args.res, 0.25 * args.res, max(1, args.samples_per_cell))
+    if args.samples_per_cell < 1:
+        raise ValueError("--samples-per-cell must be positive")
+    sub_offsets = (
+        np.zeros(1)
+        if args.samples_per_cell == 1
+        else np.linspace(-0.25 * args.res, 0.25 * args.res, args.samples_per_cell)
+    )
 
     def aggregate_var(var_prefix: str, scale: float, out_arr: np.ndarray) -> None:
         for d_idx, (tag, _, _) in enumerate(HORIZONS):
@@ -74,24 +96,14 @@ def cmd_soilgrids_from_dir(args: argparse.Namespace) -> None:
                 sum_acc = np.zeros((nlat, nlon), dtype=np.float64)
                 cnt_acc = np.zeros((nlat, nlon), dtype=np.int32)
 
+                columns = [nearest_cells(src_lon, target_lon + dx) for dx in sub_offsets]
                 for dy in sub_offsets:
-                    q_lat = np.clip(target_lat + dy, -89.99, 89.99)
-                    # Find nearest latitude row index (supports ascending or descending).
-                    if src_lat[-1] >= src_lat[0]:
-                        lat_idx = np.clip(np.searchsorted(src_lat, q_lat), 0, len(src_lat) - 1)
-                    else:
-                        rev_lat = src_lat[::-1]
-                        lat_idx = (len(src_lat) - 1) - np.clip(
-                            np.searchsorted(rev_lat, q_lat), 0, len(src_lat) - 1
-                        )
-
+                    lat_idx, in_lat = nearest_cells(src_lat, target_lat + dy)
                     row_slice = np.asarray(band[lat_idx, :], dtype=np.float64)
-                    for dx in sub_offsets:
-                        q_lon = np.clip(target_lon + dx, -179.99, 179.99)
-                        lon_idx = np.clip(np.searchsorted(src_lon, q_lon), 0, len(src_lon) - 1)
-
+                    for lon_idx, in_lon in columns:
                         raw = row_slice[:, lon_idx]
-                        valid = np.isfinite(raw) & (raw != fill) & (raw >= 0.0)
+                        valid = in_lat[:, None] & in_lon[None, :]
+                        valid &= np.isfinite(raw) & (raw != fill) & (raw >= 0.0)
                         sum_acc += np.where(valid, raw * scale, 0.0)
                         cnt_acc += valid.astype(np.int32)
 
@@ -232,6 +244,13 @@ def parse_pos_float(text: str | None) -> float | None:
         return None
 
 
+def measurement(row: dict[str, str], name: str) -> float | None:
+    # A detection limit censors only its own analyte, not the rest of the sample.
+    if (row.get(f"{name}_vrc") or "").strip().startswith(("<", "≤")):
+        return None
+    return parse_pos_float(row.get(name))
+
+
 def cmd_glorich_to_grid(args: argparse.Namespace) -> None:
     zip_path = Path(args.zip)
     out_path = Path(args.out)
@@ -263,15 +282,13 @@ def cmd_glorich_to_grid(args: argparse.Namespace) -> None:
                 sid = (row.get("STAT_ID") or "").strip()
                 if sid not in stations:
                     continue
-                if (row.get("Alkalinity_vrc") or "").strip() == "<":
-                    continue
-                alk_ueq = parse_pos_float(row.get("Alkalinity"))
+                alk_ueq = measurement(row, "Alkalinity")
                 if alk_ueq is None:
-                    alk_ueq = parse_pos_float(row.get("HCO3"))
-                ca_umol = parse_pos_float(row.get("Ca"))
-                mg_umol = parse_pos_float(row.get("Mg"))
-                ph = parse_pos_float(row.get("pH"))
-                tw = parse_pos_float(row.get("Temp_water"))
+                    alk_ueq = measurement(row, "HCO3")
+                ca_umol = measurement(row, "Ca")
+                mg_umol = measurement(row, "Mg")
+                ph = measurement(row, "pH")
+                tw = measurement(row, "Temp_water")
                 if alk_ueq is not None and 5.0 <= alk_ueq <= 30000.0:
                     alk_mol = alk_ueq * 1.0e-6
                     st_alk[sid].append(alk_mol)

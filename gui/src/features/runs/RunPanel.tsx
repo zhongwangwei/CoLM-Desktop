@@ -1,3 +1,8 @@
+import ResultFetchNotice, {
+  chooseResultDestination,
+  fetchSummary,
+} from '../results/ResultFetchNotice';
+import type { ResultFetch } from '../../lib/types';
 import { bilingual } from '../../lib/bilingual';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useApp } from '../../lib/app-state';
@@ -7,7 +12,7 @@ import { checkInBatches, eachLimited, nextCheckBatch, runRemoteBatch } from './r
 import NamelistPreview from './NamelistPreview';
 import EngineProgress from '../cases/EngineProgress';
 import ServerLoadPanel from './ServerLoadPanel';
-import { serverLoadSummary, type ServerLoad } from './server-load';
+import { serverLoadSummary, startServerLoad, type ServerLoad } from './server-load';
 import type { BuildProgress } from '../cases/engine-progress';
 import { elapsedLabel } from '../cases/simulation-model';
 import type { CaseProfile, LastRun, RunState, Server, VersionRef } from '../../lib/types';
@@ -213,6 +218,7 @@ export default function RunPanel({
       error?: string;
     }>({}),
     [loadBusy, setLoadBusy] = useState(false);
+  const [fetchingJob, setFetchingJob] = useState('');
   const [stoppedJob, setStoppedJob] = useState('');
   // “更多选项与说明”是补充说明与指纹开关，默认收起；即使设置里开了“默认展开专家设置”
   // 也不该把这一块顶到运行按钮前面（用户 2026-11-08 反馈）。
@@ -286,10 +292,19 @@ export default function RunPanel({
   const view = restoreRunView(persisted, casePath),
     remotePermissions = remoteRunPermissions(remote);
   // 单个算例在服务器上跑时，进度区也说清服务器在做什么、算到哪一天、作业在哪：和批量页的站点行一样。
-  const remoteHost =
-    (remote as { record?: { host?: string }; host?: string } | null)?.record?.host ??
-    (remote as { host?: string } | null)?.host ??
-    persisted?.progress?.host;
+  const remoteJob = remote as {
+    record?: { host?: string; job?: string };
+    host?: string;
+    job?: string;
+  } | null;
+  const remoteHost = remoteJob?.record?.host ?? remoteJob?.host ?? persisted?.progress?.host;
+  const jobId = remoteJob?.record?.job ?? remoteJob?.job;
+  const fetching = !!jobId && fetchingJob === jobId;
+  const receipt =
+    jobId && state.lastResultFetch?.job === jobId && state.lastResultFetch.server === host
+      ? state.lastResultFetch
+      : undefined;
+  const fetchVars = servers.find((s) => s.host === host)?.fetch_vars?.trim();
   const remoteRun = host === remoteHost && persisted?.location === 'remote' && !!remote;
   const submittedPlan = submittedParallelPlan(
     persisted,
@@ -963,19 +978,43 @@ export default function RunPanel({
     // Automatic checks run in the background without disabling the panel.
     if (!quiet && !held) setMonitor(true);
     const expectedRunId = latest.current[target]?.run_id;
+    let downloaded = false;
     try {
-      let result = await invokeJson<Record<string, unknown>>(
+      let saveCopy = false;
+      if (command === 'remote_fetch') {
+        const choice = await chooseResultDestination(en, false);
+        if (
+          choice === null ||
+          !alive.current ||
+          currentHost.current !== host ||
+          currentCase.current !== target ||
+          latest.current[target]?.run_id !== expectedRunId ||
+          !matchesRemoteRun(latest.current[target], targetRemote)
+        )
+          return;
+        saveCopy = choice;
+        setFetchingJob(confirmedJob ?? (targetRemote as { job?: string }).job ?? '');
+      }
+      let result = await invokeJson<Record<string, unknown> | null>(
         command,
         command === 'remote_fetch'
-          ? { case: target, host: null, all: false, overwriteNewer: false }
+          ? { case: target, host: null, all: false, overwriteNewer: false, saveCopy }
           : command === 'remote_confirm_stopped'
             ? { case: target, job: confirmedJob, confirmed: true }
             : { case: target },
       );
+      if (!result) return;
       const fetchedCase =
         command === 'remote_fetch' && typeof result.run_case === 'string'
           ? result.run_case
           : undefined;
+      if (command === 'remote_fetch') {
+        const receipt = result as ResultFetch;
+        downloaded = true;
+        if (alive.current) setFetchingJob('');
+        update({ lastResultFetch: receipt });
+        notify(fetchSummary(receipt, en), !!receipt.save_error);
+      }
       if (!alive.current) return;
       if (command === 'remote_confirm_stopped') setStoppedJob('');
       if (
@@ -1072,9 +1111,20 @@ export default function RunPanel({
         });
         if (alive.current && currentCase.current === target) setRemote(null);
       }
+      if (downloaded) {
+        notify(
+          t(
+            '文件已取回，但刷新作业状态失败。',
+            'Files saved, but refreshing the job status failed. ',
+          ) + String(e),
+          true,
+        );
+        return;
+      }
       if (!quiet) notify(String(e), true);
       throw e;
     } finally {
+      if (command === 'remote_fetch' && !downloaded && alive.current) setFetchingJob('');
       if (!held) lock.current = false;
       if (alive.current && !quiet && !held) setMonitor(false);
     }
@@ -1157,15 +1207,6 @@ export default function RunPanel({
       setLastCheck({ at: Date.now(), text });
       notify(text, error);
     };
-    // 作业状态之外再看服务器忙不忙：和逐个核对作业同时读，不占提交锁。
-    const loading = refreshLoad();
-    const withLoad = async (text: string) => {
-      const load = await loading;
-      const partition = servers.find((server) => server.host === host)?.partition ?? '';
-      return load
-        ? `${text.replace(/[。.]$/, '')}${t('。服务器：', '. Server: ')}${serverLoadSummary(load, en, partition)}`
-        : text;
-    };
     if (lock.current || monitor || cancelLock.current) {
       const standing = runCountsText(
         (batchCases ?? [casePath]).map((dir) => latest.current[dir]),
@@ -1179,6 +1220,15 @@ export default function RunPanel({
       );
       return;
     }
+    // 作业状态之外再看服务器忙不忙：和逐个核对作业同时读，不占提交锁。
+    const loading = refreshLoad(true);
+    const withLoad = async (text: string) => {
+      const load = await loading;
+      const partition = servers.find((server) => server.host === host)?.partition ?? '';
+      return load
+        ? `${text.replace(/[。.]$/, '')}${t('。服务器：', '. Server: ')}${serverLoadSummary(load, en, partition)}`
+        : text;
+    };
     const open = batchCases ? openBatchRuns() : [];
     const targets = open.length ? open : [casePath];
     // Five stations at a time under one lock: one by one, 40 stations took minutes.
@@ -1540,32 +1590,37 @@ export default function RunPanel({
   }
   // 快速换服务器时，慢的那次回答不能盖掉当前服务器的，也不能提前收起"读取中"。
   const loadTarget = useRef(host);
-  const loadRequest = useRef(0);
+  const loadRequest = useRef<ReturnType<typeof startServerLoad> | null>(null);
   loadTarget.current = host;
   useEffect(() => {
     setLoadBusy(false);
     const request = loadRequest;
     return () => {
-      request.current++;
+      request.current?.cancel();
+      request.current = null;
     };
   }, [host]);
   /** Reads how busy the server is; returns the load so a status check can summarise it. */
-  async function refreshLoad(): Promise<ServerLoad | undefined> {
+  async function refreshLoad(interactive = false): Promise<ServerLoad | undefined> {
     const target = host;
     if (!target) return undefined;
-    const generation = ++loadRequest.current;
+    loadRequest.current?.cancel();
+    const generation = startServerLoad(invoke, target, interactive);
+    loadRequest.current = generation;
     const mine = () =>
       alive.current && loadTarget.current === target && loadRequest.current === generation;
     setLoadBusy(true);
     try {
-      const load = await invoke<ServerLoad>('remote_load', { host: target });
-      if (mine()) setServerLoad({ host: target, at: Date.now(), load });
-      return load;
+      const load = await generation.result;
+      if (!mine()) return undefined;
+      setServerLoad(load ? { host: target, at: Date.now(), load } : { host: target });
+      return load ?? undefined;
     } catch (error) {
       if (mine()) setServerLoad({ host: target, at: Date.now(), error: String(error) });
       return undefined;
     } finally {
       if (mine()) setLoadBusy(false);
+      if (loadRequest.current === generation) loadRequest.current = null;
     }
   }
 
@@ -2211,7 +2266,7 @@ export default function RunPanel({
           busy={loadBusy}
           partition={servers.find((server) => server.host === host)?.partition}
           en={en}
-          onRefresh={() => void refreshLoad()}
+          onRefresh={() => void refreshLoad(true)}
         />
       )}
       {!batchCases && (
@@ -2432,8 +2487,29 @@ export default function RunPanel({
                 label={t('取回结果', 'Fetch results')}
                 disabled={busy || monitor || cancelling || !remotePermissions.fetch}
                 run={() => remoteAction('remote_fetch')}
-              />
+              >
+                {fetching ? t('正在取回…', 'Fetching…') : t('取回结果', 'Fetch results')}
+              </ActionButton>
             </div>
+            {fetching ? (
+              <Notice>
+                {t(
+                  `正在从 ${host} 取回本次运行的 NetCDF 历史文件和日志，保存后会显示本机路径。`,
+                  `Fetching this run’s NetCDF history and logs from ${host}. The local path will appear here.`,
+                )}
+              </Notice>
+            ) : receipt ? (
+              <ResultFetchNotice key={receipt.run_case} receipt={receipt} en={en} />
+            ) : (
+              remotePermissions.fetch && (
+                <p className="muted text-sm">
+                  {t(
+                    `查看图表无需下载。“取回结果”会把本次运行的 NetCDF 历史文件${fetchVars ? `（变量 ${fetchVars}）` : ''}和已有日志保存到本机运行目录。`,
+                    `Charts work without downloading files. Fetch results saves this run’s NetCDF history${fetchVars ? ` (${fetchVars})` : ''} and available logs in the local run folder.`,
+                  )}
+                </p>
+              )
+            )}
             {remotePermissions.confirmStopped && (
               <Notice tone="warning">
                 <p>

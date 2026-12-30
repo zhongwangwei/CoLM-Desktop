@@ -1,7 +1,9 @@
 import {
+  Activity,
   Suspense,
   lazy,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -10,6 +12,8 @@ import {
 import {
   ASSISTANT_MAX_WIDTH,
   ASSISTANT_MIN_WIDTH,
+  COMPACT_VIEWPORT,
+  assistantOpenKey,
   drawerEscapeCloses,
   shellLayout,
 } from './lib/shell-layout';
@@ -190,6 +194,28 @@ export function AppShell({
   onCloseAssistant: () => void;
 }) {
   const tr = (zh: string, en: string) => shellText(language, zh, en);
+  const drawer = layout.assistant === 'drawer' && assistantOpen;
+  const hasPane = assistant != null;
+  const toggle = useRef<HTMLButtonElement>(null);
+  const pane = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLElement>(null);
+  const wasDrawer = useRef(false);
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (drawer && !wasDrawer.current && !pane.current?.contains(active)) {
+      pane.current?.focus({ preventScroll: true });
+    } else if (
+      wasDrawer.current &&
+      !assistantOpen &&
+      (!active || active === document.body || pane.current?.contains(active))
+    ) {
+      const source = opener.current;
+      if (source?.isConnected) source.focus({ preventScroll: true });
+      if (!source || document.activeElement !== source)
+        toggle.current?.focus({ preventScroll: true });
+    }
+    wasDrawer.current = drawer && hasPane;
+  }, [drawer, assistantOpen, hasPane]);
   const shellClass = [
     'desktop-shell',
     `shell-nav-${layout.nav}`,
@@ -205,6 +231,9 @@ export function AppShell({
     <>
       <div
         className={shellClass}
+        onFocusCapture={(event) => {
+          if (!drawer && !pane.current?.contains(event.target)) opener.current = event.target;
+        }}
         style={
           {
             '--sidebar-width': `${layout.sidebarWidth}px`,
@@ -230,7 +259,13 @@ export function AppShell({
                 ? tr('展开导航', 'Expand navigation')
                 : tr('收起导航', 'Collapse navigation')}
             </Button>
-            <Button variant="ghost" aria-pressed={assistantOpen} onClick={onToggleAssistant}>
+            <Button
+              ref={toggle}
+              variant="ghost"
+              aria-controls={hasPane ? 'assistant-pane' : undefined}
+              aria-pressed={assistantOpen}
+              onClick={onToggleAssistant}
+            >
               {tr('AI 助手', 'AI assistant')}
             </Button>
             <Button
@@ -242,14 +277,23 @@ export function AppShell({
             </Button>
           </div>
         </header>
-        <aside id="app-sidebar" className="sidebar" aria-label={tr('主导航', 'Main navigation')}>
+        <aside
+          id="app-sidebar"
+          className="sidebar"
+          aria-label={tr('主导航', 'Main navigation')}
+          inert={drawer}
+        >
           {sidebar}
         </aside>
-        <main className="main-pane">{main}</main>
+        <main className="main-pane" inert={drawer}>
+          {main}
+        </main>
         {layout.splitter ? splitter : null}
-        {assistant != null && (
+        {hasPane && (
           <aside
             id="assistant-pane"
+            ref={pane}
+            tabIndex={drawer ? -1 : undefined}
             className="assistant-pane"
             aria-label={tr('AI 助手', 'AI assistant')}
             hidden={!assistantOpen || layout.assistant === 'hidden'}
@@ -258,7 +302,7 @@ export function AppShell({
           </aside>
         )}
       </div>
-      {layout.assistant === 'drawer' && assistantOpen && (
+      {drawer && (
         // 覆盖式抽屉没有分栏列可让路：点主区任意处即可收起（键盘另有 Escape 与工具栏开关）。
         <button
           type="button"
@@ -278,15 +322,17 @@ export default function App() {
   const [assistantWidth, setAssistantWidth] = useState(
     () => Number(readStored('colm-ui-assistant-width')) || 320,
   );
-  // 收起导航是长期偏好。
-  const [navCollapsed, setNavCollapsed] = useState(() => readStored(NAV_RAIL_KEY) === 'true');
+  const [wideRail, setWideRail] = useState(() => readStored(NAV_RAIL_KEY) === 'true');
+  const [compactRail, setCompactRail] = useState<boolean>();
+  const compact = viewport < COMPACT_VIEWPORT;
+  const navCollapsed = compact ? compactRail : wideRail;
   const drag = useRef<{ id: number; x: number; width: number } | null>(null);
   useEffect(() => {
     writeStored('colm-ui-assistant-width', String(assistantWidth));
   }, [assistantWidth]);
   useEffect(() => {
-    writeStored(NAV_RAIL_KEY, navCollapsed ? 'true' : '');
-  }, [navCollapsed]);
+    writeStored(NAV_RAIL_KEY, wideRail ? 'true' : '');
+  }, [wideRail]);
   useEffect(() => {
     const resize = () => {
       setViewport(window.innerWidth);
@@ -351,26 +397,28 @@ export default function App() {
   };
   // 助手面板收起时保持挂载：否则正在跑的回答会被卸载 cleanup 取消，对话也随组件状态丢掉。
   // 第一次打开才加载，之后用 hidden 收起，和 researchKept 同一做法。
-  const [assistantMounted, setAssistantMounted] = useState(state.assistantOpen);
+  const openKey = assistantOpenKey(viewport);
+  const assistantOpen = state[openKey];
+  const [assistantMounted, setAssistantMounted] = useState(assistantOpen);
   useEffect(() => {
-    if (state.assistantOpen) setAssistantMounted(true);
-  }, [state.assistantOpen]);
+    if (assistantOpen) setAssistantMounted(true);
+  }, [assistantOpen]);
   // U-06：布局完全由纯函数按窗口宽度与两个开关算出（窄窗口助手改抽屉、可收起导航）。
   const layout = shellLayout({
     viewportWidth: viewport,
-    assistantOpen: state.assistantOpen,
+    assistantOpen,
     navCollapsed,
     assistantWidth,
   });
   // 抽屉打开时按 Escape 收起；对话框自己处理 Escape 时会 preventDefault，这里不抢。
   useEffect(() => {
-    if (layout.assistant !== 'drawer' || !state.assistantOpen) return;
+    if (layout.assistant !== 'drawer') return;
     const onKey = (event: KeyboardEvent) => {
-      if (drawerEscapeCloses(event, true)) update({ assistantOpen: false });
+      if (drawerEscapeCloses(event, true)) update({ assistantDrawerOpen: false });
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [layout.assistant, state.assistantOpen, update]);
+  }, [layout.assistant, update]);
   const en = state.language === 'en';
   const tr = (zh: string, english: string) => (en ? english : zh);
   const active = activeNavigation(state);
@@ -397,7 +445,7 @@ export default function App() {
     update({ projectView: view, projectCasesOpen: false });
     return true;
   };
-  const toggleAssistant = () => update({ assistantOpen: !state.assistantOpen });
+  const toggleAssistant = () => update({ [openKey]: !assistantOpen });
   usePageContract({
     title: 'CoLM Desktop',
     step: state.route,
@@ -409,14 +457,37 @@ export default function App() {
   // 研究页打开过一次就常驻：本机研究一跑几小时，离开研究页不能把它（和它的进度）一起卸掉。
   const [researchKept, setResearchKept] = useState(false);
   if (state.route === 'research' && !researchKept) setResearchKept(true);
+  // 资源配置是模拟中的一次往返。隐藏时暂停页面的订阅、轮询和助手动作，
+  // 返回时保留表单及步骤，同时让页面重新读取已保存的连接与路径。
+  const inResources = state.route === 'resources';
+  const simulation =
+    inResources && state.simulationReturn?.resourceHost !== undefined
+      ? state.simulationReturn.route
+      : state.route;
+  const setupScroll = useRef(0);
+  useLayoutEffect(() => {
+    const pane = document.querySelector<HTMLElement>('.main-pane');
+    if (!pane) return;
+    if (simulation !== 'case' && simulation !== 'new-case') {
+      setupScroll.current = 0;
+      return;
+    }
+    if (inResources) {
+      pane.scrollTop = 0;
+      return;
+    }
+    pane.scrollTop = setupScroll.current;
+    const remember = () => {
+      setupScroll.current = pane.scrollTop;
+    };
+    pane.addEventListener('scroll', remember);
+    return () => pane.removeEventListener('scroll', remember);
+  }, [simulation, inResources]);
   const content =
     state.route === 'project' ? (
       <ProjectPage />
-    ) : state.route === 'case' ? (
-      <CasesPage />
-    ) : state.route === 'new-case' ? (
-      <NewCasePage />
-    ) : state.route === 'preparation' ? (
+    ) : state.route === 'case' || state.route === 'new-case' ? null : state.route ===
+      'preparation' ? (
       <PreparationPage />
     ) : state.route === 'versions' ? (
       <VersionsPage />
@@ -475,6 +546,11 @@ export default function App() {
         )}
       </div>
       <Suspense fallback={<Notice>{tr('正在打开页面…', 'Opening page…')}</Notice>}>
+        {(simulation === 'case' || simulation === 'new-case') && (
+          <Activity mode={inResources ? 'hidden' : 'visible'}>
+            {simulation === 'case' ? <CasesPage /> : <NewCasePage />}
+          </Activity>
+        )}
         {content}
         {researchKept && (
           <div hidden={state.route !== 'research'}>
@@ -558,16 +634,16 @@ export default function App() {
       <AppShell
         layout={layout}
         language={state.language}
-        assistantOpen={state.assistantOpen}
-        navCollapsed={navCollapsed}
+        assistantOpen={assistantOpen}
+        navCollapsed={layout.nav === 'rail'}
         sidebar={sidebar}
         main={main}
         splitter={splitter}
         assistant={assistant}
-        onToggleNav={() => setNavCollapsed((value) => !value)}
+        onToggleNav={() => (compact ? setCompactRail : setWideRail)(layout.nav === 'full')}
         onToggleAssistant={toggleAssistant}
         onToggleLanguage={() => update({ language: en ? 'zh' : 'en' })}
-        onCloseAssistant={() => update({ assistantOpen: false })}
+        onCloseAssistant={() => update({ assistantDrawerOpen: false })}
       />
     </>
   );

@@ -15,6 +15,7 @@ pub(crate) struct Prepared {
     pub text: String,
     source: Option<(PathBuf, String)>,
     previous: Option<String>,
+    case: Option<(PathBuf, String)>,
 }
 
 fn read(dir: &Path) -> Result<(PathBuf, String, colm_namelist::Document), String> {
@@ -26,30 +27,49 @@ fn read(dir: &Path) -> Result<(PathBuf, String, colm_namelist::Document), String
     Ok((path, text, doc))
 }
 
-pub(super) fn forcing_path(dir: &Path, doc: &colm_namelist::Document) -> Result<PathBuf, String> {
+pub(crate) fn forcing_path(dir: &Path, doc: &colm_namelist::Document) -> Result<PathBuf, String> {
     let name = character(doc, "DEF_forcing_namelist");
     if name.trim().is_empty() || name.eq_ignore_ascii_case("null") {
         return Err("算例没有强迫场配置文件".into());
     }
     let mut path = Path::new(name.trim()).to_path_buf();
     if let Some((_, remote)) = crate::remote::server_case_owner(&dir.to_string_lossy())? {
-        if let Ok(relative) = path.strip_prefix(&remote) {
-            path = dir.join(relative);
-        } else if (path.is_absolute() && !path.starts_with(dir))
-            || path
-                .components()
-                .any(|part| matches!(part, std::path::Component::ParentDir))
-        {
-            return Err(format!(
-                "服务器共享强迫头文件未缓存：{}；请复制到服务器算例目录后重新导入并修改引用 / Remote forcing header is not cached; copy it into the server case directory, re-import, and update its reference: {}",
-                path.display(), path.display()
-            ));
-        }
+        return cached_forcing_path(dir, Path::new(&remote), &path);
     }
     if !path.is_absolute() {
         path = dir.join(path);
     }
     Ok(path)
+}
+
+pub(super) fn cached_forcing_path(
+    dir: &Path,
+    remote: &Path,
+    path: &Path,
+) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let relative = path
+        .strip_prefix(remote)
+        .or_else(|_| path.strip_prefix(dir))
+        .unwrap_or(path);
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(format!(
+                "服务器共享强迫头文件未缓存：{}；请复制到服务器算例目录后重新导入并修改引用 / Remote forcing header is not cached; copy it into the server case directory, re-import, and update its reference: {}",
+                path.display(), path.display()
+            ));
+    }
+    let mut local = dir.to_path_buf();
+    for component in relative.components() {
+        local.push(component);
+        if local.is_symlink() {
+            return Err("服务器强迫头文件缓存路径不能包含符号链接".into());
+        }
+    }
+    Ok(local)
 }
 
 #[derive(Debug, Serialize)]
@@ -180,6 +200,7 @@ pub(super) fn prepare(dirs: &[String], input: &ForcingInput) -> Result<Prepared,
         text,
         source,
         previous,
+        case: None,
     })
 }
 
@@ -189,14 +210,27 @@ impl Prepared {
         previous: String,
         text: String,
         case: (PathBuf, String),
-    ) -> Self {
-        Self {
-            path,
+    ) -> Result<Self, String> {
+        let dir = case.0.parent().ok_or("missing case directory")?;
+        let (target, owned) = super::forcing_target(dir, &path)?;
+        let (source, previous) = if owned {
+            (None, Some(previous))
+        } else {
+            let existing = match std::fs::read_to_string(&target) {
+                Ok(text) => Some(text),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.to_string()),
+            };
+            (Some((path, previous)), existing)
+        };
+        Ok(Self {
+            path: target,
             text,
-            previous: Some(previous),
-            source: Some(case),
-            reference: None,
-        }
+            previous,
+            source,
+            case: Some(case),
+            reference: (!owned).then(|| "forcing.nml".into()),
+        })
     }
 
     pub(super) fn unchanged(&self) -> Result<(), String> {
@@ -206,9 +240,11 @@ impl Prepared {
             Err(e) => return Err(e.to_string()),
         };
         if current != self.previous
-            || self.source.as_ref().is_some_and(|(path, text)| {
-                std::fs::read_to_string(path).as_ref().ok() != Some(text)
-            })
+            || self
+                .source
+                .iter()
+                .chain(&self.case)
+                .any(|(path, text)| std::fs::read_to_string(path).as_ref().ok() != Some(text))
         {
             return Err("强迫场配置在校验期间已改变，请重新加载后保存".into());
         }

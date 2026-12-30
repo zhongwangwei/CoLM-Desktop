@@ -82,6 +82,10 @@ fn should_emit_task_log(last: &mut Option<Instant>, now: Instant) -> bool {
 }
 
 impl StudyRunLock {
+    pub(crate) fn holds(&self, study: &Path) -> bool {
+        self.path == study.join("run.lock") && owns_run_lock(&self.path, &self.record)
+    }
+
     pub(crate) fn acquire(study_dir: &Path) -> Result<Self> {
         let _mutation = run_lock_mutation(study_dir)?;
         let path = study_dir.join("run.lock");
@@ -5835,8 +5839,9 @@ pub fn apply_preview(study_dir: &Path, member_id: &str) -> Result<Vec<ApplyPrevi
                 new: format!("trained network ({weights} weights)"),
             });
         }
-        for (field, value) in member
-            .parameters
+        for (field, value) in manifest
+            .spec
+            .member_namelist_values(&member.parameters)
             .iter()
             .filter(|(field, _)| !super::hybrid::is_weight_key(field))
         {

@@ -238,6 +238,8 @@ pub fn derive_urban_geometry(
         "urban-to-patch index exceeds the patch count"
     );
 
+    let mut roof_fraction = input.roof_fraction.to_vec();
+    let mut building_height_to_width = input.building_height_to_width.to_vec();
     let mut pervious_road_fraction = input.pervious_road_fraction.to_vec();
     let mut water_fraction = vec![0.0; urban_count];
     let mut tree_fraction = vec![0.0; urban_count];
@@ -262,17 +264,30 @@ pub fn derive_urban_geometry(
         } else {
             0.0
         };
-        tree_fraction[urban] = if config.trees_enabled {
-            let mut fraction = input.tree_percent[urban] / 100.0;
-            fraction = if water_fraction[urban] < 1.0 {
-                fraction / (1.0 - water_fraction[urban])
+        // Urban_readin expresses roof and tree cover relative to the non-water area.
+        let mut tree = input.tree_percent[urban] / 100.0;
+        let water = &mut water_fraction[urban];
+        let roof = &mut roof_fraction[urban];
+        if *water > 0.0 {
+            let remaining = 1.0 - *water - tree;
+            if remaining > 0.0 {
+                *roof = roof.min(remaining);
             } else {
-                0.0
-            };
-            fraction.min(1.0 - input.roof_fraction[urban])
+                *water = (1.0 - *roof) * *water / (*water + tree);
+                tree = 1.0 - *roof - *water;
+            }
+        }
+        let land = 1.0 - *water;
+        *roof = if land > 0.0 {
+            (*roof / land).min(0.9)
         } else {
             0.0
         };
+        building_height_to_width[urban] =
+            building_height_to_width[urban].min(input.roof_height_m[urban] / 10.0);
+        if config.trees_enabled && land > 0.0 {
+            tree_fraction[urban] = (tree / land).min(1.0 - *roof);
+        }
         patch_tree_fraction[input.urban_to_patch[urban]] = tree_fraction[urban];
 
         let top = input.tree_top_m[urban]
@@ -305,9 +320,9 @@ pub fn derive_urban_geometry(
     }
 
     Ok(UrbanState {
-        roof_fraction: input.roof_fraction.to_vec(),
+        roof_fraction,
         roof_height_m: input.roof_height_m.to_vec(),
-        building_height_to_width: input.building_height_to_width.to_vec(),
+        building_height_to_width,
         pervious_road_fraction,
         water_fraction,
         tree_fraction,

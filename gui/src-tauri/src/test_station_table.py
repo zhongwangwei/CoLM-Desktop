@@ -81,7 +81,7 @@ class StationTableTests(unittest.TestCase):
         data = prepare(parts[0], self.out, {"append_paths": [str(parts[1])]})
         self.assertEqual([r[0] for r in data["preview"][1:]], ["202407010000", "202407010100"])
 
-    def workbook(self, cell, mac=False, label="Tair", id_format="000"):
+    def workbook(self, cell, mac=False, label="Tair", id_format="000", clock_format=20):
         book = self.root / "test.xlsx"
         with ZipFile(book, "w") as z:
             z.writestr("xl/workbook.xml", f"""<workbook xmlns="x" xmlns:r="r">
@@ -94,7 +94,7 @@ class StationTableTests(unittest.TestCase):
               <numFmt numFmtId="160" formatCode="{id_format}"/>
               <numFmt numFmtId="161" formatCode="0.0%"/></numFmts><cellXfs>
               <xf numFmtId="0"/><xf numFmtId="22"/><xf numFmtId="160"/>
-              <xf numFmtId="10"/><xf numFmtId="161"/><xf numFmtId="20"/></cellXfs></styleSheet>""")
+              <xf numFmtId="10"/><xf numFmtId="161"/><xf numFmtId="{clock_format}"/></cellXfs></styleSheet>""")
             z.writestr("xl/sharedStrings.xml", '<sst xmlns="x"><si><t>site_id</t></si></sst>')
             z.writestr("xl/worksheets/2.xml", f"""<worksheet xmlns="x"><sheetData>
               <row r="1"><c r="A1" t="s"><v>0</v></c>
@@ -102,6 +102,14 @@ class StationTableTests(unittest.TestCase):
               <c r="C1" t="inlineStr"><is><t>{label}</t></is></c></row>
               <row r="2"><c r="A2" s="2"><v>1</v></c>{cell}</row></sheetData></worksheet>""")
         return book
+
+    def test_chinese_time_formats_and_empty_string_formula(self):
+        for fmt in (32, 33, 34, 35, 55, 56):
+            with self.subTest(fmt=fmt):
+                book = self.workbook('<c r="B2" s="5"><v>0.5</v></c><c r="C2" t="str"><f>""</f><v/></c>', clock_format=fmt)
+                result = prepare(book, self.out, {"sheet": "气象"})
+                self.assertEqual(result["preview"][1], ["001", "12:00:00", ""])
+                self.out.unlink()
 
     def test_ambiguous_aliases_are_selectable_except_for_join_keys(self):
         source = self.root / "met.csv"

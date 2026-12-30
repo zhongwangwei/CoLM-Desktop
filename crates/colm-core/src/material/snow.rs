@@ -91,6 +91,7 @@ pub struct NewSnowTop {
 /// 上游的 `ipatch`（只用于诊断输出）、`scv_bef`、`wetwat_val`（两者在例程里未被使用）不在此列。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NewSnowInput {
+    pub variably_saturated_flow: bool,
     pub patchtype: i32,
     /// `newsnow` 之后的 `snl`。
     pub snl: i32,
@@ -270,8 +271,12 @@ pub fn material_newsnow(
             // 无雪层：累积到 trc_scv，直到首层建起。
             pools.scv += pg_snow_ground;
             if input.patchtype == 2 && input.scv < TRC_TINY {
-                // 湿地暖地面：newsnow 把 scv 转进 wetwat 并清零。
-                pools.wetwat += pools.scv;
+                // 对齐宿主 add_new_snow，非 VSF 路径没有接收融雪的湿地水库。
+                if input.variably_saturated_flow {
+                    pools.wetwat += pools.scv;
+                } else {
+                    state.step[itrc].numerical_residual_step -= pools.scv;
+                }
                 pools.scv = 0.0;
             }
         }

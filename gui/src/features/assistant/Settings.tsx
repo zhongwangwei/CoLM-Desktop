@@ -19,6 +19,7 @@ import {
   retrievalSettingsProblem,
   retrievalStateText,
   selectProvider,
+  selectAssistantModel,
   rememberProfile,
   settingsForSave,
   thinkValue,
@@ -53,6 +54,7 @@ import {
   equalJson,
   sendingSummary,
   settingsDraftDirty,
+  profileLimitsProblem,
   mergeSettingsDraft,
   draftApiOptions,
 } from './settings-draft';
@@ -60,12 +62,14 @@ import {
 export default function AssistantSettings({
   settings,
   onSave,
+  onReconnect,
   disabled,
   onDirtyChange,
   docsIndex,
 }: {
   settings: Settings;
   onSave: (next: Settings) => Promise<void>;
+  onReconnect: () => Promise<void>;
   disabled: boolean;
   /** 把草稿是否有未保存修改报给面板：关闭/切走前据此决定要不要确认放弃（U-07）。 */
   onDirtyChange: (dirty: boolean) => void;
@@ -312,6 +316,7 @@ export default function AssistantSettings({
   useEffect(() => {
     let active = true;
     const sourceRequest = request;
+    setKey('');
     setHasKey(null);
     setModels(
       cachedAssistantModels(
@@ -337,7 +342,7 @@ export default function AssistantSettings({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.backend, draft.base_url]);
   // 必须放在最后：草稿比较依赖 draft/options，改完才报给面板（U-07）。onDirtyChange 是 setState，稳定。
-  const dirty = settingsDraftDirty(settings, draft, options);
+  const dirty = !!key || !!retrievalKey || settingsDraftDirty(settings, draft, options);
   useEffect(() => {
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
@@ -346,6 +351,7 @@ export default function AssistantSettings({
   // 新 effect 放在已有 effect 之后，避免打乱按出现顺序抽取的页面状态。
   useEffect(() => {
     let active = true;
+    setRetrievalKey('');
     setRetrievalHasKey(null);
     if (hasBackend() && draft.retrieval.mode !== 'managed')
       invoke<boolean>('assistant_has_key', { baseUrl: draft.retrieval.endpoint })
@@ -421,6 +427,13 @@ export default function AssistantSettings({
     setStatus('');
     setDraft((old) => ({ ...old, ...value }));
   }
+  function canSwitchService() {
+    const problem = key
+      ? t('请先登记或清空 Key 再切换服务。', 'Register or clear the key before switching services.')
+      : draft.backend === 'builtin' && profileLimitsProblem(draft, state.language);
+    if (problem) setStatus(problem);
+    return !problem;
+  }
   /** 改模型服务地址：旧的端点确认只对精确地址有效，必须清空 ack（改回也不自动恢复）。 */
   function patchServiceUrl(value: string) {
     patch({ ...withContextWindowCleared(draft, { base_url: value }), model_endpoint_ack: null });
@@ -431,6 +444,8 @@ export default function AssistantSettings({
   }
   /** 放弃草稿 = 把表单恢复成已保存设置；面板会据此清掉"有未保存修改"（U-07）。 */
   function discardDraft() {
+    setKey('');
+    setRetrievalKey('');
     setDraft(settings);
     setOptions(JSON.stringify(settings.api_options, null, 2));
     setStatus(t('已放弃未保存的修改。', 'Unsaved changes discarded.'));
@@ -505,6 +520,19 @@ export default function AssistantSettings({
   async function startXerjNode() {
     await xerjNodeAction('start');
     await xerjNodeAction('status');
+    if (settings.retrieval.enabled && settings.retrieval.mode === 'managed') await onReconnect();
+  }
+  async function ensureIndexConnection() {
+    if (settings.retrieval.mode !== 'managed') return;
+    if (
+      !docsIndex?.endpoint ||
+      docsIndex.state === 'not_connected' ||
+      !xerjNode?.running ||
+      docsIndex.endpoint !== xerjNode.endpoint
+    ) {
+      await onReconnect();
+      await xerjNodeAction('status');
+    }
   }
   /**
    * U01：读取仓库数据状态（只读）。读取失败保留上一次的显示并单独报错；
@@ -789,22 +817,20 @@ export default function AssistantSettings({
     // Xerj 的 Key 也是"输入框里有内容"= 还没登记；保存会重启助手，先让用户登记或清空。
     if (retrievalMode === 'external' && retrievalKey)
       throw new Error(t('请先登记或清空 Xerj Key。', 'Register or clear the Xerj key first.'));
-    // 这些值会直接进模型请求：只校验"正整数"会放过 10^15 之类的值，请求还没发就被服务端拒绝，
-    // 或在本地算出巨大的预算。上界必须与后端 validate_settings 一致（每会话轮数 100000、
-    // token 1000000000，见 gui/src-tauri/src/assistant.rs），否则前端"接受"的值保存时才报错（GUI 审查 A-06）。
-    const bounded = (value: number, min: number, max: number) =>
-      Number.isSafeInteger(value) && value >= min && value <= max;
+    const profileProblem = profileLimitsProblem(draft, state.language);
+    if (profileProblem) throw new Error(profileProblem);
     if (
-      !bounded(draft.max_output_tokens, 1, 1_000_000) ||
-      !bounded(draft.timeout_seconds, 1, 3_600) ||
-      !(draft.context_window === null || bounded(draft.context_window, 1024, 10_000_000)) ||
-      !bounded(draft.session_turn_limit, 0, 100_000) ||
-      !bounded(draft.session_token_limit, 0, 1_000_000_000)
+      !Number.isSafeInteger(draft.session_turn_limit) ||
+      draft.session_turn_limit < 0 ||
+      draft.session_turn_limit > 100_000 ||
+      !Number.isSafeInteger(draft.session_token_limit) ||
+      draft.session_token_limit < 0 ||
+      draft.session_token_limit > 1_000_000_000
     )
       throw new Error(
         t(
-          '输出上限须为 1–1000000 的整数；超时须为 1–3600 秒；上下文窗口须为 1024–10000000 的整数或留空；每会话轮数须为 0–100000 的整数；会话 token 上限须为 0–1000000000 的整数。',
-          'Output limit must be an integer from 1 to 1000000; timeout must be 1–3600 seconds; the context window must be an integer between 1024 and 10000000 or blank; turns per conversation must be 0–100000; session token limit must be 0–1000000000.',
+          '每会话轮数须为 0–100000 的整数，每会话 token 上限须为 0–1000000000 的整数。',
+          'Turns per conversation must be an integer from 0 to 100000. The session token limit must be an integer from 0 to 1000000000.',
         ),
       );
     // 检索关闭也校验格式：开/关之间切换不应因为存了非法值才发现。
@@ -972,15 +998,7 @@ export default function AssistantSettings({
           <Select
             value={draft.backend}
             onChange={(e) => {
-              if (key) {
-                setStatus(
-                  t(
-                    '请先登记或清空 Key 再切换服务。',
-                    'Register or clear the key before switching services.',
-                  ),
-                );
-                return;
-              }
+              if (!canSwitchService()) return;
               patch({ backend: e.target.value });
               setStatus('');
               setModels([]);
@@ -998,14 +1016,8 @@ export default function AssistantSettings({
               <Select
                 value={providerId(draft)}
                 onChange={(e) => {
+                  if (!canSwitchService()) return;
                   try {
-                    if (key)
-                      throw new Error(
-                        t(
-                          '请先登记或清空 Key 再切换服务。',
-                          'Register or clear the key before switching services.',
-                        ),
-                      );
                     const next = selectProvider(
                       { ...draft, api_options: parseApiOptions(options) },
                       e.target.value,
@@ -1084,11 +1096,7 @@ export default function AssistantSettings({
           <Input
             list="assistant-model-choices"
             value={model}
-            onChange={(e) =>
-              builtin
-                ? patch(withContextWindowCleared(draft, { model: e.target.value }))
-                : patch(withChoice(draft, { model: e.target.value }))
-            }
+            onChange={(e) => patch(selectAssistantModel(draft, e.target.value))}
           />
           <datalist id="assistant-model-choices">
             {models.map((item) => (
@@ -1194,8 +1202,8 @@ export default function AssistantSettings({
                 <Field
                   label={t('Xerj 二进制路径（可选）', 'Xerj binary path (optional)')}
                   hint={t(
-                    '留空则依次查找 COLM_XERJ_BINARY、应用资源目录、PATH。只接受固定 release v1.0.0-rc.100。',
-                    'Leave blank to look for COLM_XERJ_BINARY, the app resources directory, then PATH. Only the pinned release v1.0.0-rc.100 is accepted.',
+                    '留空则依次查找 COLM_XERJ_BINARY、应用资源目录、PATH。版本不匹配时会提示，仍可启动。',
+                    'Leave blank to look for COLM_XERJ_BINARY, the app resources directory, then PATH. A version mismatch triggers a warning but does not prevent startup.',
                   )}
                 >
                   <Input
@@ -1227,8 +1235,8 @@ export default function AssistantSettings({
                 </Field>
                 <p className="text-xs text-muted-foreground">
                   {t(
-                    '应用不会自动下载或升级 Xerj：版本不等于固定 release v1.0.0-rc.100 时只提示，需要人工替换二进制并重跑验收。',
-                    'The app never downloads or upgrades Xerj: if the version differs from the pinned release v1.0.0-rc.100 it only warns; replace the binary manually and re-run acceptance.',
+                    '应用不会自动下载或升级 Xerj。如版本与固定版本 v1.0.0-rc.100 不同，请手动替换二进制并重新验收。',
+                    'The app never downloads or upgrades Xerj. If the version differs from the pinned release v1.0.0-rc.100, replace the binary manually and repeat the acceptance checks.',
                   )}
                 </p>
                 <p className="text-xs text-muted-foreground">
@@ -1434,6 +1442,7 @@ export default function AssistantSettings({
               }
               onClick={() =>
                 void run(async () => {
+                  await ensureIndexConnection();
                   await invoke('assistant_docs_index', { action: 'refresh' });
                   setStatus(
                     t(
@@ -1454,6 +1463,7 @@ export default function AssistantSettings({
               }
               onClick={() =>
                 void run(async () => {
+                  await ensureIndexConnection();
                   await invoke('assistant_docs_index', { action: 'status' });
                   setStatus(t('已请求索引状态。', 'Index status requested.'));
                 })
@@ -1488,8 +1498,8 @@ export default function AssistantSettings({
                   type="number"
                   min={1}
                   max={1_000_000}
-                  value={draft.max_output_tokens}
-                  onChange={(e) => patch({ max_output_tokens: Number(e.target.value) })}
+                  value={Number.isNaN(draft.max_output_tokens) ? '' : draft.max_output_tokens}
+                  onChange={(e) => patch({ max_output_tokens: e.target.valueAsNumber })}
                 />
               </Field>
               <Field
@@ -1525,8 +1535,8 @@ export default function AssistantSettings({
                   type="number"
                   min={1}
                   max={3_600}
-                  value={draft.timeout_seconds}
-                  onChange={(e) => patch({ timeout_seconds: Number(e.target.value) })}
+                  value={Number.isNaN(draft.timeout_seconds) ? '' : draft.timeout_seconds}
+                  onChange={(e) => patch({ timeout_seconds: e.target.valueAsNumber })}
                 />
               </Field>
               <Field label={t('额外 API 选项（JSON）', 'Additional API options (JSON)')}>

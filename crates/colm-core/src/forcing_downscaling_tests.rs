@@ -94,12 +94,31 @@ fn full_downscaling_preserves_the_fortran_curve_and_missing_albedo_branch() {
     .unwrap();
     close(output.downward_longwave_w_m2, 279.864_623_540_246_5);
     close(output.downward_shortwave_w_m2, 250.0);
-    close(output.convective_precipitation_kg_m2_s, 0.0);
-    close(output.large_scale_precipitation_kg_m2_s, 0.0);
+    close(
+        output.convective_precipitation_kg_m2_s,
+        1.0e-4 / (1.0 - 0.27 * 0.7),
+    );
+    close(
+        output.large_scale_precipitation_kg_m2_s,
+        2.0e-4 / (1.0 - 0.27 * 0.7),
+    );
 }
 
 #[test]
 fn wind_and_flat_simple_forcing_match_the_fortran_edge_behavior() {
+    for (east, north) in [(-2.0, 1.0), (0.0, -3.0), (0.0, 0.0)] {
+        let (u, v) = downscale_wind(
+            east,
+            north,
+            &[0.0; SLOPE_TYPES],
+            &[0.0; SLOPE_TYPES],
+            &[0.25; SLOPE_TYPES],
+            0.0,
+        )
+        .unwrap();
+        close(u, east);
+        close(v, north);
+    }
     let full_slope = [0.1, -0.2, 0.0, 0.3];
     let full_aspect = [0.0, 1.0, 2.0, 3.0];
     let full_area = [0.2, 0.3, 0.1, 0.4];

@@ -1290,6 +1290,17 @@ fn flux_all_clamps_the_rainfall_surface_flux_to_the_infiltrating_capacity() {
         1.0e-15,
     );
     assert!(state.interface_flux_mm_s[0] < rainfall_flux_mm_s);
+    assert!(!state.has_wetting_front[0]);
+    flux_variable_saturated_flux_all(
+        VariableSaturatedFluxAllInput {
+            update_sublevel: true,
+            ..input
+        },
+        &mut state,
+    )
+    .unwrap();
+    assert!(state.has_wetting_front[0]);
+    assert_eq!(state.wetting_front_mm[0], 0.0);
 }
 
 /// Case 1 有湿润锋时是一个闭式的层内梯度式，直接手算就能钉死：

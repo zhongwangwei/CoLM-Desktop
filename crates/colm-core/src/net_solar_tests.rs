@@ -99,6 +99,10 @@ fn greenwich_local_noon_uses_fortran_rounding() {
     let mut radiation = state();
     let mut input = input();
     input.greenwich_time = true;
+    input.seconds_of_day = 0;
+    input.longitude_radians = -std::f64::consts::PI;
+    let at_date_line = net_solar(input, &mut radiation).unwrap();
+    assert_eq!(at_date_line.local_noon.direct_visible_w_m2, 100.0);
     input.seconds_of_day = 39_600;
     input.longitude_radians = std::f64::consts::PI / 12.0;
     let fluxes = net_solar(input, &mut radiation).unwrap();

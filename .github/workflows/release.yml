@@ -258,7 +258,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: kernels
-          key: kernels-v1-${{ matrix.label }}-${{ hashFiles('.kernel-toolchain') }}-${{ hashFiles('vendor/CoLM202X/**/*.F90', 'vendor/CoLM202X/**/*.f90', 'vendor/CoLM202X/**/*.F', 'vendor/CoLM202X/**/*.f', 'vendor/CoLM202X/**/*.c', 'vendor/CoLM202X/**/*.h', 'vendor/CoLM202X/**/*.inc', 'vendor/CoLM202X/**/*.sh', 'vendor/CoLM202X/**/*.mk', 'vendor/CoLM202X/**/Makefile*', 'vendor/CoLM202X/**/Makeoptions*', 'oracle/scripts/build_kernel.sh', 'oracle/scripts/kernel-presets.config', 'oracle/scripts/makeoptions/**') }}
+          key: kernels-v1-${{ matrix.label }}-${{ hashFiles('.kernel-toolchain') }}-${{ hashFiles('vendor/CoLM202X/**/*.F90', 'vendor/CoLM202X/**/*.f90', 'vendor/CoLM202X/**/*.F', 'vendor/CoLM202X/**/*.f', 'vendor/CoLM202X/**/*.c', 'vendor/CoLM202X/**/*.h', 'vendor/CoLM202X/**/*.inc', 'vendor/CoLM202X/**/*.sh', 'vendor/CoLM202X/**/*.bash', 'vendor/CoLM202X/**/*.mk', 'vendor/CoLM202X/**/Makefile*', 'vendor/CoLM202X/**/Makeoptions*', 'oracle/scripts/build_kernel.sh', 'oracle/scripts/kernel-presets.config', 'oracle/scripts/makeoptions/**') }}
 
       - name: Build release kernels (unix)
         if: runner.os != 'Windows' && steps.kernel-cache.outputs.cache-hit != 'true'

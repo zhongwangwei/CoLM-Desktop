@@ -178,6 +178,10 @@ impl Emitter {
     }
 
     fn emit(&self, event: Outbound) {
+        self.emit_with_guard(event, None);
+    }
+
+    fn emit_with_guard(&self, event: Outbound, busy: Option<BusyReset>) {
         let checkpoint = self
             .session
             .lock()
@@ -202,6 +206,9 @@ impl Emitter {
         };
         let line = self.event_line(&event);
         let mut out = std::io::stdout().lock();
+        // Finish auditing before accepting the next turn. Once the client
+        // can observe the terminal event the worker must already be idle.
+        drop(busy);
         let _ = writeln!(out, "{line}");
         if let Some(task) = task {
             let snapshot = Outbound::TaskState {
@@ -215,7 +222,19 @@ impl Emitter {
     /// 只把一行事件发给 GUI、不写审计：协议层直接拒绝的非法请求不能固化成
     /// 任务状态或失败结局（例如空/非法的 effects 核对 ids）。
     fn emit_unaudited(&self, event: Outbound) {
-        let line = self.event_line(&event);
+        Self::write_line(&self.event_line(&event));
+    }
+
+    // 只有尚未接受的请求带 request_id，界面可据此还原对应草稿而不误伤后续回合。
+    fn reject_turn(&self, request_id: Option<&str>, message: String) {
+        let mut event = json!(Outbound::Error { message });
+        if let Some(id) = request_id {
+            event["request_id"] = json!(id);
+        }
+        Self::write_line(&event.to_string());
+    }
+
+    fn write_line(line: &str) {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
@@ -240,6 +259,24 @@ fn cached_key(
     Ok(key)
 }
 
+fn search_key(key_file: &std::path::Path, base_url: &str, model_key: &str) -> Result<String> {
+    use colm_agent::secrets;
+    if let Some(key) = secrets::get_stored(key_file, DEEPSEEK_BASE_URL)? {
+        return Ok(key);
+    }
+    // Only reuse the model credential for the official HTTPS origin.
+    let normalized = secrets::normalized(base_url);
+    if normalized == DEEPSEEK_BASE_URL
+        || normalized
+            .strip_prefix(DEEPSEEK_BASE_URL)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+    {
+        Ok(model_key.to_owned())
+    } else {
+        Ok(String::new())
+    }
+}
+
 fn clear_previous_decisions(decisions: &Mutex<Receiver<(String, Decision)>>) {
     if let Ok(decisions) = decisions.lock() {
         while decisions.try_recv().is_ok() {}
@@ -247,6 +284,7 @@ fn clear_previous_decisions(decisions: &Mutex<Receiver<(String, Decision)>>) {
 }
 
 /// 等 GUI 回复审批（取消时也会收到拒绝）。
+#[derive(Clone)]
 struct ChannelApprover {
     decisions: Arc<Mutex<Receiver<(String, Decision)>>>,
     policy: ApprovalPolicy,
@@ -285,19 +323,37 @@ impl Approver for ChannelApprover {
     }
 
     fn decide(&mut self, request: &Outbound) -> Decision {
+        self.request(request, &mut |_| {}, &AtomicBool::new(false))
+    }
+
+    fn request(
+        &mut self,
+        request: &Outbound,
+        emit: &mut dyn FnMut(Outbound),
+        cancel: &AtomicBool,
+    ) -> Decision {
         let Outbound::ApprovalRequest { id, .. } = request else {
             return Decision::Deny(Some("not an approval request".into()));
         };
         let Ok(decisions) = self.decisions.lock() else {
             return Decision::Deny(None);
         };
-        loop {
-            match decisions.recv() {
+        // Serialize prompts before publishing them so a concurrent native
+        // approval cannot consume a bridge reply or the cancellation signal.
+        if cancel.load(Ordering::SeqCst) {
+            return Decision::Deny(None);
+        }
+        emit(request.clone());
+        while !cancel.load(Ordering::SeqCst) {
+            match decisions.recv_timeout(Duration::from_millis(200)) {
                 Ok((answered, decision)) if &answered == id || answered == "*" => return decision,
-                Ok(_) => continue,
-                Err(_) => return Decision::Deny(Some("the application closed".into())),
+                Ok(_) | Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Decision::Deny(Some("the application closed".into()))
+                }
             }
         }
+        Decision::Deny(None)
     }
 }
 
@@ -305,6 +361,7 @@ struct Settings {
     provider: ProviderConfig,
     context: ToolContext,
     retrieval_token: Arc<()>,
+    startup_id: Option<String>,
     approval: ApprovalPolicy,
     web_search: bool,
     ui: bool,
@@ -317,6 +374,15 @@ struct Settings {
 }
 
 impl Settings {
+    // A reused handle still owns the first configure's sink, but its progress belongs
+    // to the current startup. Retired handles must not publish into a new configuration.
+    fn docs_emitter(&self, token: &Arc<()>, emitter: &Emitter) -> Option<Emitter> {
+        Arc::ptr_eq(&self.retrieval_token, token).then(|| Emitter {
+            startup_id: self.startup_id.clone(),
+            ..emitter.clone()
+        })
+    }
+
     fn display_model(&self) -> String {
         display_model(self.backend, &self.provider.model, &self.external)
     }
@@ -424,9 +490,9 @@ fn emit_current_docs_status(
     status: &Value,
 ) {
     let current = settings.lock().unwrap();
-    if current
+    if let Some(emitter) = current
         .as_ref()
-        .is_some_and(|current| Arc::ptr_eq(&current.retrieval_token, token))
+        .and_then(|current| current.docs_emitter(token, emitter))
     {
         emitter.emit(docs_index_event(status));
     }
@@ -454,12 +520,12 @@ fn warm_docs_index(settings: &Arc<Mutex<Option<Settings>>>, emitter: &Emitter, f
             return;
         };
         let current = settings.lock().unwrap();
-        if !current
+        let Some(emitter) = current
             .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(&current.retrieval_token, &token))
-        {
+            .and_then(|current| current.docs_emitter(&token, &emitter))
+        else {
             return;
-        }
+        };
         match snapshot {
             Ok(snapshot) => {
                 if force {
@@ -485,7 +551,7 @@ fn warm_docs_index(settings: &Arc<Mutex<Option<Settings>>>, emitter: &Emitter, f
 struct ActiveTurn {
     registry: Arc<Registry>,
     context: ToolContext,
-    approver: Arc<Mutex<ChannelApprover>>,
+    approver: ChannelApprover,
     emitter: Emitter,
     cancel: Arc<AtomicBool>,
 }
@@ -539,13 +605,13 @@ impl BridgeHandler for AgentBridge {
             name: name.to_owned(),
             arguments: arguments.to_string(),
         };
-        let mut approver = turn.approver.lock().unwrap();
+        let mut approver = turn.approver.clone();
         let text = execute_tool(
             &turn.registry,
             &turn.context,
             &call,
             &mut |event| turn.emitter.emit(event),
-            &mut *approver,
+            &mut approver,
             &turn.cancel,
         );
         let is_error = text.starts_with("error:") || text.starts_with("the user declined");
@@ -586,38 +652,44 @@ fn claude_permission(arguments: &Value, turn: &ActiveTurn) -> String {
 /// 外部后端一轮的回调：事件发给界面，审批走面板（本会话点过“都允许”的同名动作直接放行）。
 struct PanelSink {
     emitter: Emitter,
-    approver: Arc<Mutex<ChannelApprover>>,
+    approver: ChannelApprover,
 }
 
 impl PanelSink {
-    fn decide(emitter: &Emitter, approver: &Mutex<ChannelApprover>, request: Outbound) -> Decision {
+    fn decide(emitter: &Emitter, approver: &ChannelApprover, mut request: Outbound) -> Decision {
         let Outbound::ApprovalRequest {
+            id,
             name,
             tier,
             explicit_only,
             ..
-        } = &request
+        } = &mut request
         else {
             return Decision::Deny(None);
         };
-        let (name, tier) = (name.clone(), *tier);
-        let mut approver = approver.lock().unwrap();
-        if emitter.cancel.load(Ordering::SeqCst) {
-            return Decision::Deny(Some("task checkpoint unavailable or cancelled".into()));
-        }
-        if !explicit_only && approver.preapproved(&name, tier) {
+        *explicit_only |= approver.recovery_requires_approval();
+        let (id, name, explicit_only) = (id.clone(), name.clone(), *explicit_only);
+        if !emitter.cancel.load(Ordering::SeqCst)
+            && !explicit_only
+            && approver.preapproved(&name, *tier)
+        {
             return Decision::Approve;
         }
-        emitter.emit(request.clone());
+        let mut approver = approver.clone();
+        let mut decision =
+            approver.request(&request, &mut |event| emitter.emit(event), &emitter.cancel);
         if emitter.cancel.load(Ordering::SeqCst) {
             return Decision::Deny(Some("task checkpoint unavailable or cancelled".into()));
         }
-        let decision = approver.decide(&request);
-        if emitter.cancel.load(Ordering::SeqCst) {
-            return Decision::Deny(Some("task checkpoint unavailable or cancelled".into()));
-        }
-        if !explicit_only && decision == Decision::ApproveForSession {
-            approver.remember(&name);
+        match decision {
+            Decision::ApproveForSession if explicit_only => decision = Decision::Approve,
+            Decision::ApproveForSession => approver.remember(&name),
+            Decision::Deny(_) => emitter.emit(Outbound::ToolOutcome {
+                id,
+                name,
+                effect: colm_agent::protocol::ToolEffect::NotStarted,
+            }),
+            Decision::Approve => {}
         }
         decision
     }
@@ -776,9 +848,8 @@ impl UiBridge for ChannelUi {
     }
 }
 
-fn experience_context(ctx: &ToolContext, history: &[Message]) -> Option<String> {
-    let store = ctx.experience.as_ref()?;
-    let query = history
+fn experience_query(history: &[Message]) -> String {
+    history
         .iter()
         .rev()
         .filter_map(|m| {
@@ -793,8 +864,12 @@ fn experience_context(ctx: &ToolContext, history: &[Message]) -> Option<String> 
         .join("\n")
         .chars()
         .take(8000)
-        .collect::<String>();
-    match store.context(ctx, &query, 5) {
+        .collect::<String>()
+}
+
+fn experience_context(ctx: &ToolContext, query: &str) -> Option<String> {
+    let store = ctx.experience.as_ref()?;
+    match store.context(ctx, query, 5) {
         Ok(mut value) => {
             value.as_object_mut().unwrap().remove("checked_at_unix_ms");
             Some(format!(
@@ -1150,6 +1225,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                         ..configure_network(effective_web_search)
                     },
                     retrieval_token,
+                    startup_id: emitter.startup_id.clone(),
                     approval,
                     web_search: effective_web_search,
                     ui,
@@ -1353,9 +1429,10 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                     }
                 };
                 if busy.swap(true, Ordering::SeqCst) {
-                    emitter.emit_unaudited(Outbound::Error {
-                        message: "still answering the previous message".into(),
-                    });
+                    emitter.reject_turn(
+                        request_id.as_deref(),
+                        "still answering the previous message".into(),
+                    );
                     continue;
                 }
                 let Some((
@@ -1385,9 +1462,10 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                 })
                 else {
                     busy.store(false, Ordering::SeqCst);
-                    emitter.emit_unaudited(Outbound::Error {
-                        message: "the assistant is not configured yet".into(),
-                    });
+                    emitter.reject_turn(
+                        request_id.as_deref(),
+                        "the assistant is not configured yet".into(),
+                    );
                     continue;
                 };
                 let (turns_completed, tokens_used) = {
@@ -1408,7 +1486,7 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                     session_token_limit,
                 ) {
                     busy.store(false, Ordering::SeqCst);
-                    emitter.emit_unaudited(Outbound::Error { message });
+                    emitter.reject_turn(request_id.as_deref(), message);
                     continue;
                 }
                 if backend == BackendKind::Builtin {
@@ -1416,30 +1494,26 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                         Ok(key) => provider.api_key = key,
                         Err(error) => {
                             busy.store(false, Ordering::SeqCst);
-                            emitter.emit_unaudited(Outbound::Error {
-                                message: format!("{error:#}"),
-                            });
+                            emitter.reject_turn(request_id.as_deref(), format!("{error:#}"));
                             continue;
                         }
                     }
                 }
                 // An idle cancellation must not become the next turn's approval decision.
                 clear_previous_decisions(&decision_rx);
-                // A3：所有拒绝分支（未配置、会话上限）都已过去，这一轮现在真正开始；
-                // 在任何模型请求/工具执行之前只发一次 turn_started，request_id 原样回显。
-                emitter.emit(Outbound::TurnStarted {
-                    request_id: request_id.clone(),
-                });
                 cancel.store(false, Ordering::SeqCst);
-                let reconciliation =
-                    session
-                        .lock()
-                        .unwrap()
-                        .task_snapshot(true)?
-                        .is_some_and(|task| {
-                            task.requires_reconciliation
-                                || matches!(task.state.as_str(), "interrupted" | "failed")
-                        });
+                let snapshot = session.lock().unwrap().task_snapshot(true);
+                let reconciliation = match snapshot {
+                    Ok(task) => task.is_some_and(|task| {
+                        task.requires_reconciliation
+                            || matches!(task.state.as_str(), "interrupted" | "failed")
+                    }),
+                    Err(error) => {
+                        busy.store(false, Ordering::SeqCst);
+                        emitter.reject_turn(request_id.as_deref(), format!("{error:#}"));
+                        continue;
+                    }
+                };
                 tool_context.cancel = Some(Arc::clone(&cancel));
                 tool_context.experience = data_dir.as_ref().map(|root| {
                     colm_agent::experience::Store::new(root, session.lock().unwrap().id.clone())
@@ -1464,14 +1538,10 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                         cancel: Arc::clone(&cancel),
                     })));
                 }
-                if web_search {
-                    let mut urls = allowed_hosts.lock().unwrap();
-                    urls.extend(web::hosts_in(&text));
-                }
                 let allowed_hosts = Arc::clone(&allowed_hosts);
-                let keys = Arc::clone(&keys);
                 let key_file = key_file.clone();
                 if backend != BackendKind::Builtin {
+                    emitter.emit(Outbound::TurnStarted { request_id });
                     let turn = ExternalTurn {
                         backend,
                         choice,
@@ -1494,24 +1564,25 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                         bridge: Arc::clone(&bridge),
                     };
                     worker = Some(std::thread::spawn(move || {
-                        let _busy = BusyReset(Arc::clone(&busy));
+                        let busy_guard = BusyReset(Arc::clone(&busy));
                         let emitter = turn.emitter.clone();
-                        if let Err(error) = turn.run() {
-                            emitter.emit(Outbound::Error {
-                                message: format!("{error:#}"),
-                            });
-                        }
+                        let event = turn.run().unwrap_or_else(|error| Outbound::Error {
+                            message: format!("{error:#}"),
+                        });
+                        emitter.emit_with_guard(event, Some(busy_guard));
                     }));
                     continue;
                 }
                 worker = Some(std::thread::spawn(move || {
-                    let _busy = BusyReset(Arc::clone(&busy));
-                    let result = (|| -> Result<()> {
+                    let busy_guard = BusyReset(Arc::clone(&busy));
+                    let mut started = false;
+                    let result = (|| -> Result<Outbound> {
                         if web_search {
                             // 搜索总用 DeepSeek 的 Key（会话模型可以是别家）；没存时搜索工具自己报错。
                             let search_key =
-                                cached_key(&keys, &key_file, DEEPSEEK_BASE_URL).unwrap_or_default();
-                            let mut access = web::WebAccess::deepseek(search_key, allowed_hosts);
+                                search_key(&key_file, &provider.base_url, &provider.api_key)?;
+                            let mut access =
+                                web::WebAccess::deepseek(search_key, Arc::clone(&allowed_hosts));
                             // 测试/e2e 用完整 URL 注入 mock；只接受本机回环，免得环境变量把 Key 发到任意主机。
                             if let Ok(url) = std::env::var("COLM_AGENT_SEARCH_URL") {
                                 if web::loopback_url(&url) {
@@ -1564,21 +1635,13 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                             &cancel,
                         );
                         let content = turn_content(&text, context.as_deref(), docs.as_ref());
-                        // 历史在会话锁外跑（运行时间长），结束后再写回。
-                        let (mut history, from) = {
-                            let mut session = session.lock().unwrap();
-                            session.push(Message::User { content })?;
-                            (session.history.clone(), session.history.len())
-                        };
-                        if let Some(docs) = docs {
-                            for event in docs.events {
-                                emitter.emit(event);
-                            }
-                        }
-                        if cancel.load(Ordering::SeqCst) {
-                            bail!("cancelled");
-                        }
-                        let memory = experience_context(&agent.context, &history);
+                        // 首次预算检查仅操作副本，避免超长输入占用后续回合的窗口和会话额度。
+                        let mut history = session.lock().unwrap().history.clone();
+                        let user = Message::User { content };
+                        history.push(user.clone());
+                        let from = history.len();
+                        let memory =
+                            experience_context(&agent.context, &experience_query(&history));
                         if let Some(memory) = &memory {
                             history.insert(
                                 1,
@@ -1587,12 +1650,35 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                                 },
                             );
                         }
-                        let outcome = agent.run_turn(
+                        let outcome = agent.run_turn_with_start(
                             &mut history,
                             &mut |event| emitter.emit(event),
                             &mut approver,
                             &cancel,
+                            || {
+                                session.lock().unwrap().push(user)?;
+                                started = true;
+                                emitter.emit(Outbound::TurnStarted {
+                                    request_id: request_id.clone(),
+                                });
+                                if web_search {
+                                    allowed_hosts.lock().unwrap().extend(web::hosts_in(&text));
+                                }
+                                if let Some(docs) = docs {
+                                    for event in docs.events {
+                                        emitter.emit(event);
+                                    }
+                                }
+                                if cancel.load(Ordering::SeqCst) {
+                                    bail!("cancelled");
+                                }
+                                Ok(())
+                            },
                         );
+                        if !started {
+                            outcome?;
+                            bail!("turn did not start");
+                        }
                         // provider 借用到此结束，才能取出失败轮已发生的模型请求用量。
                         drop(agent);
                         if memory.is_some() {
@@ -1622,18 +1708,24 @@ fn serve(data_dir: Option<PathBuf>, cli: PathBuf, key_file: PathBuf) -> Result<(
                             session_completion_tokens: totals.completion_tokens,
                             session_turns,
                         });
-                        emitter.emit(Outbound::TurnDone {
+                        Ok(Outbound::TurnDone {
                             content: outcome.content,
                             steps: outcome.steps,
                             limit_reached: outcome.limit_reached,
                             step_limit: outcome.step_limit,
-                        });
-                        Ok(())
+                        })
                     })();
-                    if let Err(error) = result {
-                        emitter.emit(Outbound::Error {
-                            message: format!("{error:#}"),
-                        });
+                    match result {
+                        Err(error) if !started => {
+                            drop(busy_guard);
+                            emitter.reject_turn(request_id.as_deref(), format!("{error:#}"));
+                        }
+                        result => {
+                            let event = result.unwrap_or_else(|error| Outbound::Error {
+                                message: format!("{error:#}"),
+                            });
+                            emitter.emit_with_guard(event, Some(busy_guard));
+                        }
                     }
                 }));
             }
@@ -1827,7 +1919,7 @@ struct ExternalTurn {
 }
 
 impl ExternalTurn {
-    fn run(mut self) -> Result<()> {
+    fn run(mut self) -> Result<Outbound> {
         // 联网交给外部后端自带的搜索（计入它的订阅），这里不挂 DeepSeek 的 web_search / fetch_url。
         let tool_context = self.tool_context;
         let docs = automatic_docs(
@@ -1859,7 +1951,8 @@ impl ExternalTurn {
         if self.cancel.load(Ordering::SeqCst) {
             bail!("cancelled");
         }
-        let memory = experience_context(&tool_context, &self.session.lock().unwrap().history);
+        let query = experience_query(&self.session.lock().unwrap().history);
+        let memory = experience_context(&tool_context, &query);
         let revision = tool_context
             .experience
             .as_ref()
@@ -1897,7 +1990,7 @@ impl ExternalTurn {
             )
         };
         let registry = Arc::new(self.registry);
-        let approver = Arc::new(Mutex::new(self.approver));
+        let approver = self.approver;
         *handler.listing.lock().unwrap() = Some((
             Arc::clone(&registry),
             self.backend == BackendKind::ClaudeCode,
@@ -1905,7 +1998,7 @@ impl ExternalTurn {
         *handler.active.lock().unwrap() = Some(ActiveTurn {
             registry,
             context: tool_context.clone(),
-            approver: Arc::clone(&approver),
+            approver: approver.clone(),
             emitter: self.emitter.clone(),
             cancel: Arc::clone(&self.cancel),
         });
@@ -2012,13 +2105,12 @@ impl ExternalTurn {
             session_completion_tokens: totals.completion_tokens,
             session_turns,
         });
-        self.emitter.emit(Outbound::TurnDone {
+        Ok(Outbound::TurnDone {
             content: outcome.content,
             steps: 1,
             limit_reached: false,
             step_limit: 0,
-        });
-        Ok(())
+        })
     }
 }
 
@@ -2273,6 +2365,7 @@ mod tests {
                 ..Default::default()
             },
             retrieval_token: Arc::new(()),
+            startup_id: None,
             approval: ApprovalPolicy::default(),
             web_search: false,
             ui: false,
@@ -2352,6 +2445,40 @@ mod tests {
             Some(&model)
         )
         .is_none());
+    }
+
+    #[test]
+    fn retrieval_reuse_routes_late_progress_to_the_current_startup() {
+        let previous = retrieval_test_settings(true);
+        let config = previous.context.retrieval.as_ref().unwrap().settings();
+        let (handle, token) = reusable_retrieval(
+            Some(&previous),
+            &config,
+            "test-key",
+            "project",
+            Some("documents"),
+            None,
+        )
+        .unwrap();
+        let mut current = retrieval_test_settings(true);
+        current.context.retrieval = Some(handle);
+        current.retrieval_token = token;
+        current.startup_id = Some("new".into());
+        let old = Emitter {
+            startup_id: Some("old".into()),
+            session: Arc::new(Mutex::new(Session::new(None, "test").unwrap())),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let emitter = current
+            .docs_emitter(&previous.retrieval_token, &old)
+            .unwrap();
+        for state in ["building", "ready"] {
+            let line = emitter.event_line(&docs_index_event(&json!({"state":state})));
+            let event: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(event["startup_id"], "new");
+            assert_eq!(event["state"], state);
+        }
+        assert!(current.docs_emitter(&Arc::new(()), &old).is_none());
     }
 
     #[test]
@@ -2557,12 +2684,12 @@ mod tests {
         *bridge.active.lock().unwrap() = Some(ActiveTurn {
             registry: Arc::new(Registry::with(vec![Box::new(Read)])),
             context: ToolContext::default(),
-            approver: Arc::new(Mutex::new(ChannelApprover {
+            approver: ChannelApprover {
                 decisions: Arc::new(Mutex::new(receiver)),
                 policy: ApprovalPolicy::Auto,
                 allowed: Arc::default(),
                 reconciliation: false,
-            })),
+            },
             emitter: Emitter {
                 startup_id: None,
                 session,
@@ -2613,8 +2740,8 @@ mod tests {
             },
         ];
         assert_eq!(
-            experience_context(&ctx, &history),
-            experience_context(&ctx, &history)
+            experience_context(&ctx, &experience_query(&history)),
+            experience_context(&ctx, &experience_query(&history))
         );
         let replay = external_history_context(&history);
         assert!(replay.contains("earlier question"));
@@ -2715,14 +2842,146 @@ mod tests {
         assert!(frontend_timeout_message().contains("Do not automatically repeat"));
     }
     #[test]
+    fn search_key_is_bound_to_the_official_origin_and_propagates_read_errors() {
+        let root = std::env::temp_dir().join(format!("colm-search-key-{}", random_hex(8)));
+        let path = root.join("keys.json");
+        for host in [
+            "https://other.test",
+            "https://other.test/deepseek",
+            "https://api.deepseek.com.invalid",
+            "https://api.deepseek.com:444/v1",
+            "http://api.deepseek.com",
+        ] {
+            assert_eq!(search_key(&path, host, "foreign").unwrap(), "");
+        }
+        assert_eq!(
+            search_key(&path, "https://api.deepseek.com:443/beta", "model").unwrap(),
+            "model"
+        );
+        colm_agent::secrets::set(&path, DEEPSEEK_BASE_URL, "stored").unwrap();
+        assert_eq!(
+            search_key(&path, "https://other.test", "foreign").unwrap(),
+            "stored"
+        );
+        assert_eq!(
+            search_key(&path, DEEPSEEK_BASE_URL, "model").unwrap(),
+            "stored"
+        );
+        std::fs::write(&path, "{").unwrap();
+        assert!(search_key(&path, DEEPSEEK_BASE_URL, "model").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn approval_publication_and_reply_share_the_channel_lock_and_cancel_stops_queued_prompts() {
+        let (sender, receiver) = mpsc::channel();
+        let mut approver = ChannelApprover {
+            decisions: Arc::new(Mutex::new(receiver)),
+            policy: ApprovalPolicy::Ask,
+            allowed: Arc::default(),
+            reconciliation: false,
+        };
+        let request = Outbound::ApprovalRequest {
+            id: "id".into(),
+            name: "shell".into(),
+            tier: Tier::Code,
+            summary: "run shell".into(),
+            arguments: "{}".into(),
+            explicit_only: false,
+        };
+        let cancel = AtomicBool::new(false);
+        let decisions = Arc::clone(&approver.decisions);
+        let mut emit = |event| {
+            assert_eq!(event, request);
+            assert!(decisions.try_lock().is_err());
+            sender.send(("id".into(), Decision::Approve)).unwrap();
+        };
+        assert_eq!(
+            approver.request(&request, &mut emit, &cancel),
+            Decision::Approve
+        );
+        cancel.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            approver.request(
+                &request,
+                &mut |_| panic!("published after cancellation"),
+                &cancel
+            ),
+            Decision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn native_recovery_limits_consent_and_records_denials() {
+        let root = std::env::temp_dir().join(format!("colm-permissions-{}", random_hex(8)));
+        let mut session = Session::new(Some(&root), "system").unwrap();
+        session
+            .push(Message::User {
+                content: "test".into(),
+            })
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let approver = ChannelApprover {
+            decisions: Arc::new(Mutex::new(rx)),
+            policy: ApprovalPolicy::Auto,
+            allowed: Arc::default(),
+            reconciliation: true,
+        };
+        let emitter = Emitter {
+            startup_id: None,
+            session: Arc::new(Mutex::new(session)),
+            cancel: Arc::default(),
+        };
+        let request = Outbound::ApprovalRequest {
+            id: "a".into(),
+            name: "shell".into(),
+            tier: Tier::Code,
+            summary: "run".into(),
+            arguments: "{}".into(),
+            explicit_only: false,
+        };
+        tx.send(("a".into(), Decision::ApproveForSession)).unwrap();
+        assert_eq!(
+            PanelSink::decide(&emitter, &approver, request.clone()),
+            Decision::Approve
+        );
+        assert!(approver.allowed.lock().unwrap().is_empty());
+        emitter.emit(Outbound::ToolCall {
+            id: "a".into(),
+            name: "shell".into(),
+            arguments: "{}".into(),
+            tier: Tier::Code,
+            summary: "run".into(),
+            preapproved: false,
+        });
+        tx.send(("a".into(), Decision::Deny(None))).unwrap();
+        assert_eq!(
+            PanelSink::decide(&emitter, &approver, request),
+            Decision::Deny(None)
+        );
+        let task = emitter
+            .session
+            .lock()
+            .unwrap()
+            .task_snapshot(true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            task.actions[0].effect,
+            colm_agent::protocol::ToolEffect::NotStarted
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn cancellation_overrides_remembered_native_approval() {
         let (_sender, receiver) = mpsc::channel();
-        let approver = Mutex::new(ChannelApprover {
+        let approver = ChannelApprover {
             decisions: Arc::new(Mutex::new(receiver)),
             policy: ApprovalPolicy::Auto,
             allowed: Arc::new(Mutex::new(BTreeSet::from(["shell".into()]))),
             reconciliation: false,
-        });
+        };
         let emitter = Emitter {
             startup_id: None,
             session: Arc::new(Mutex::new(Session::new(None, "test").unwrap())),

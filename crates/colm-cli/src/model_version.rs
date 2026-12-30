@@ -1425,7 +1425,7 @@ mod tests {
             ),
         };
         // A network attached without studies replaces the old network's provenance only.
-        declare_studies(&mut draft, &[], "network").unwrap();
+        declare_studies(&mut draft, &[], "network", None).unwrap();
         let kept: serde_json::Value =
             serde_json::from_str(draft.derived_from.as_deref().unwrap()).unwrap();
         let studies: Vec<&str> = kept["declared_training_studies"]
@@ -1442,7 +1442,7 @@ mod tests {
         );
         // Provenance this code did not write (a migrated case) is left alone.
         draft.derived_from = Some("case:abc".into());
-        declare_studies(&mut draft, &[], "network").unwrap();
+        declare_studies(&mut draft, &[], "network", None).unwrap();
         assert_eq!(draft.derived_from.as_deref(), Some("case:abc"));
     }
 
@@ -2225,7 +2225,7 @@ fn attach_network(store: &Registry, opts: &Opts) -> Result<serde_json::Value> {
             .into_iter()
             .map(|path| Ok(PathBuf::from(path).canonicalize()?))
             .collect::<Result<Vec<_>>>()?;
-        declare_studies(&mut draft, &studies, "network")?;
+        declare_studies(&mut draft, &studies, "network", None)?;
         let draft = store.save_draft(draft, expected)?;
         Ok(serde_json::json!({"draft":draft,"asset_root":staging}))
     })();
@@ -2241,7 +2241,12 @@ fn attach_network(store: &Registry, opts: &Opts) -> Result<serde_json::Value> {
 /// 每条研究记着用途（`network` / `parameters`）。原来整段覆盖：先挂了研究 A 训练的网络、再从研究 B
 /// 导入参数，A 的出处和时段就丢了。现在挂网络只换掉网络那几条（新网络与旧网络的研究无关），导入参数
 /// 只换掉同一个研究的那条；时段按留下的全部研究重算。没写用途的旧记录都是挂网络时写的。
-fn declare_studies(draft: &mut ModelDraft, studies: &[PathBuf], purpose: &str) -> Result<()> {
+fn declare_studies(
+    draft: &mut ModelDraft,
+    studies: &[PathBuf],
+    purpose: &str,
+    held: Option<&crate::study::runner::StudyRunLock>,
+) -> Result<()> {
     let previous = draft
         .derived_from
         .as_deref()
@@ -2270,7 +2275,15 @@ fn declare_studies(draft: &mut ModelDraft, studies: &[PathBuf], purpose: &str) -
         })
         .collect();
     for path in studies {
-        let _lock = crate::study::runner::StudyRunLock::acquire(path)?;
+        let _lock = if let Some(lock) = held {
+            ensure!(
+                lock.holds(path),
+                "Study lock lost before recording provenance"
+            );
+            None
+        } else {
+            Some(crate::study::runner::StudyRunLock::acquire(path)?)
+        };
         let manifest = crate::study::engine::status(path)?;
         crate::study::engine::verify_frozen_inputs(&manifest)?;
         evidence.push(serde_json::json!({"study":path,"use":purpose,"targets":manifest.spec.targets,"sites":manifest.spec.base_cases,"state":crate::study::runner::status_state(path)?}));
@@ -2571,6 +2584,7 @@ fn apply_study_parameters(draft: &mut ModelDraft, records: &[colm_model::Paramet
 /// 一次成员写回的全部输入。生产由 `verified_member` 取得（含研究锁与证据校验）；测试注入固定的
 /// Manifest+MemberPlan，不必复刻整个研究目录。
 struct StudyMemberImport<'a> {
+    lock: &'a crate::study::runner::StudyRunLock,
     study: &'a Path,
     manifest: &'a crate::study::spec::Manifest,
     member: &'a crate::study::spec::MemberPlan,
@@ -2658,11 +2672,11 @@ fn import_study_verified(
         lock,
     } = verified;
     // 研究锁要拿住到草稿保存完成：核验与写入之间本机不能再启动一次研究运行。
-    let _lock = lock;
     import_study_member(
         store,
         draft,
         &StudyMemberImport {
+            lock: &lock,
             study,
             manifest: &manifest,
             member: &member,
@@ -2743,10 +2757,10 @@ fn import_study_member(
         let studies = [import.study.to_path_buf()];
         // 联合训练两者都记：purpose 是去重键，同一份研究的 network 与 parameters 各一条。
         if kind.has_network() {
-            declare_studies(&mut draft, &studies, "network")?;
+            declare_studies(&mut draft, &studies, "network", Some(import.lock))?;
         }
         if kind.has_parameters() {
-            declare_studies(&mut draft, &studies, "parameters")?;
+            declare_studies(&mut draft, &studies, "parameters", Some(import.lock))?;
         }
         let draft = store.save_draft(draft, import.expected_generation)?;
         Ok(serde_json::json!({
@@ -4290,6 +4304,7 @@ mod study_import_tests {
                 &self.store,
                 self.draft.clone(),
                 &StudyMemberImport {
+                    lock: &crate::study::runner::StudyRunLock::acquire(&self.study)?,
                     study: &self.study,
                     manifest: &self.manifest,
                     member,
@@ -4681,7 +4696,7 @@ mod study_import_tests {
             evidence: serde_json::json!({
                 "location": {"kind": "server", "host": "server", "job": "study-1"}
             }),
-            lock: None,
+            lock: crate::study::runner::StudyRunLock::acquire(&fixture.study).unwrap(),
         };
         let value = import_study_verified(
             &fixture.store,

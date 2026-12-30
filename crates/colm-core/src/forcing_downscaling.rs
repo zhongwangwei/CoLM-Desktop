@@ -397,10 +397,10 @@ pub fn downscale_wind(
             .chain([eastward_wind_m_s, northward_wind_m_s, curvature]),
         "full wind-downscaling inputs",
     )?;
-    let wind_direction = if eastward_wind_m_s == 0.0 {
-        F77_PI / 2.0
+    let wind_direction = if eastward_wind_m_s == 0.0 && northward_wind_m_s == 0.0 {
+        0.0
     } else {
-        (northward_wind_m_s / eastward_wind_m_s).atan()
+        northward_wind_m_s.atan2(eastward_wind_m_s)
     };
     // `MOD_ForcingDownscaling.F90:395/486`：`ws_g = sqrt(forc_vs**2 + forc_us**2)`
     // —— **vs 在前**，所以被吸收的是 vs 那个平方（GIMPLE：`FMA(vs, vs, us*us)`）。
@@ -448,8 +448,8 @@ pub fn downscale_wind_simple(
         ]),
         "simple wind-downscaling inputs",
     )?;
-    let mut wind_direction = if eastward_wind_m_s == 0.0 {
-        F77_PI / 2.0
+    let mut wind_direction = if eastward_wind_m_s == 0.0 && northward_wind_m_s == 0.0 {
+        0.0
     } else {
         northward_wind_m_s.atan2(eastward_wind_m_s)
     };
@@ -771,10 +771,9 @@ fn downscale_precipitation(
             }
         }
         PrecipitationDownscaling::ListonElder => {
-            // GIMPLE：分母是 `FNMA(Δz, 0.27, 1.0)`。
-            precipitation
-                + precipitation * 0.27 * elevation_difference
-                    / (-f77(0.27)).contract(elevation_difference, 1.0)
+            // The Liston–Elder coefficient is per kilometre.
+            let dz_km = elevation_difference / 1000.0;
+            precipitation + precipitation * 0.27 * dz_km / (-f77(0.27)).contract(dz_km, 1.0)
         }
     };
     (

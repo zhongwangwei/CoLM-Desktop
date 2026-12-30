@@ -1365,3 +1365,17 @@ test('study import copy covers members, AI networks and the missing-best error',
   assert.match(source, /基准成员/);
   assert.match(source, /其余成员需要时请在命令行导入/);
 });
+
+test('parameter ranges compare Fortran literals numerically and retain the source spelling', async () => {
+  const records = ['1.5d-3', '0.2_r8', '1.0D-2'].map((value, index) => ({
+    parameter_id: 'pft:gradm',
+    raw_key: 'gradm',
+    value,
+    unit: null,
+    scope_instance: { kind: 'pft', scheme: null, index: index + 1 },
+  })) as unknown as ParameterOverride[];
+  const p = page(undefined, {}, records);
+  await p.mount();
+  await p.openDraft('custom');
+  assert.ok(p.elements.some((e) => e.type === 'code' && e.children.includes('1.5d-3 … 0.2_r8')));
+});

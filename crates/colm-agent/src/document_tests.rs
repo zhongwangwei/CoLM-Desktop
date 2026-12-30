@@ -172,3 +172,18 @@ fn noisy_converter_cannot_block_on_full_output_pipes() {
     .unwrap_err();
     assert!(error.to_string().contains("diagnostics"));
 }
+
+#[test]
+fn long_runs_of_unclosed_entities_are_literal() {
+    let prefix = "&".repeat(100_000);
+    assert_eq!(
+        decode_entities(&format!("{prefix}&amp;&#x4e2d;")),
+        format!("{prefix}&中")
+    );
+}
+
+#[test]
+fn entity_scan_can_end_inside_a_multibyte_character() {
+    assert_eq!(decode_entities("&amp;中文测"), "&中文测");
+    assert_eq!(decode_entities("&无分号中文"), "&无分号中文");
+}

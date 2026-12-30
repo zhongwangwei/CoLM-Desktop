@@ -325,12 +325,12 @@ CONTAINS
          ! Equation (33) and Table 1: chi range from January to December:
          ! [0.35,0.35,0.35,0.30,0.25,0.20,0.20,0.20,0.20,0.25,0.30,0.35] (1/km)
 
-         delta_prc_c = forc_prc_g *1.0*0.27*(forc_topo_c - forc_topo_g) &
-            /(1.0 - 0.27*(forc_topo_c - forc_topo_g))
+         delta_prc_c = forc_prc_g *1.0*0.27*((forc_topo_c - forc_topo_g)/1000.) &
+            /(1.0 - 0.27*((forc_topo_c - forc_topo_g)/1000.))
          forc_prc_c = forc_prc_g + delta_prc_c   ! large scale precipitation [mm/s]
 
-         delta_prl_c = forc_prl_g *1.0*0.27*(forc_topo_c - forc_topo_g) &
-            /(1.0 - 0.27*(forc_topo_c - forc_topo_g))
+         delta_prl_c = forc_prl_g *1.0*0.27*((forc_topo_c - forc_topo_g)/1000.) &
+            /(1.0 - 0.27*((forc_topo_c - forc_topo_g)/1000.))
          forc_prl_c = forc_prl_g + delta_prl_c   ! large scale precipitation [mm/s]
       ENDIF
 
@@ -385,10 +385,10 @@ CONTAINS
 !-----------------------------------------------------------------------------
 
       ! calculate wind direction
-      IF (forc_us_g == 0.) THEN
-         wind_dir  = PI/2
+      IF (forc_us_g == 0. .and. forc_vs_g == 0.) THEN
+         wind_dir  = 0.
       ELSE
-         wind_dir  = atan(forc_vs_g /forc_us_g)
+         wind_dir  = atan2(forc_vs_g, forc_us_g)
       ENDIF
 
       ! non-adjusted wind speed
@@ -465,8 +465,8 @@ CONTAINS
 !-----------------------------------------------------------------------------
 
       ! calculate wind direction
-      IF (forc_us_g == 0.) THEN
-         wind_dir  = PI/2
+      IF (forc_us_g == 0. .and. forc_vs_g == 0.) THEN
+         wind_dir  = 0.
       ELSE
          wind_dir  = atan2(forc_vs_g, forc_us_g)
       ENDIF

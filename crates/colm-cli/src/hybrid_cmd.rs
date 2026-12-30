@@ -41,19 +41,39 @@ fn parse_output(spec: &str) -> Result<OutputLine> {
     }
 }
 
-fn copy_into(case: &Path, source: &Path) -> Result<PathBuf> {
-    let name = source
-        .file_name()
-        .with_context(|| format!("{} has no file name", source.display()))?;
+fn copy_into(case: &Path, source: &Path, created: &mut Vec<PathBuf>) -> Result<PathBuf> {
+    let name = source.file_name().context("model has no file name")?;
     let models = case.join("models");
-    std::fs::create_dir_all(&models)
-        .with_context(|| format!("cannot create {}", models.display()))?;
-    let target = models.join(name);
-    if source.canonicalize().ok() != target.canonicalize().ok() {
-        std::fs::copy(source, &target)
-            .with_context(|| format!("cannot copy {} to {}", source.display(), target.display()))?;
+    std::fs::create_dir_all(&models)?;
+    ensure!(
+        !models.symlink_metadata()?.is_symlink(),
+        "models must not be a symbolic link"
+    );
+    // Never replace a weight or normalization file still referenced by the current config.
+    let mut input =
+        std::fs::File::open(source).with_context(|| format!("cannot open {}", source.display()))?;
+    for index in 0u64.. {
+        let mut filename = std::ffi::OsString::new();
+        if index > 0 {
+            filename.push(format!("{index}-"));
+        }
+        filename.push(name);
+        let target = models.join(&filename);
+        match std::fs::File::create_new(&target) {
+            Ok(mut file) => {
+                created.push(target);
+                std::io::copy(&mut input, &mut file)?;
+                return Ok(Path::new("models").join(filename));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !target.is_symlink() && source.canonicalize()? == target.canonicalize()? {
+                    return Ok(Path::new("models").join(filename));
+                }
+            }
+            Err(err) => return Err(err.into()),
+        }
     }
-    Ok(Path::new("models").join(name))
+    unreachable!()
 }
 
 pub(crate) fn toml_string(value: &str) -> String {
@@ -148,39 +168,40 @@ pub(super) fn cmd_hybrid_install(opts: &Opts) -> Result<()> {
     );
     let config = case.join("hybrid.toml");
     ensure!(
-        !config.exists() || opts.get("--force").is_some(),
+        !config.exists() || opts.enabled("--force")?,
         "{} already exists; pass --force 1 to replace it",
         config.display()
     );
-    let model_rel = copy_into(&case, &model)?;
-    let normalize_rel = opts
-        .get("--normalize")
-        .map(|path| copy_into(&case, Path::new(&path)))
-        .transpose()?;
-    let sha = colm_hybrid::sha256_hex(
-        &std::fs::read(case.join(&model_rel))
-            .with_context(|| format!("cannot read {}", model.display()))?,
-    );
-    let text = slot_toml(
-        &slot,
-        &model_rel,
-        &sha,
-        &features,
-        normalize_rel.as_deref(),
-        &outputs,
-        outside.as_deref(),
-    );
-    std::fs::write(&config, &text).with_context(|| format!("cannot write {}", config.display()))?;
-    // 按正式运行的规则读回：sha256、变换与范围；原生 MLP 再核对维度。ONNX 的维度由 hybrid-check 核对。
-    let loaded = colm_hybrid::HybridConfig::load(&config).inspect_err(|_| {
-        let _ = std::fs::remove_file(&config);
-    })?;
-    for slot in &loaded.slots {
-        if let Some(model) = slot.model.as_deref().filter(|m| colm_hybrid::is_mlp(m)) {
-            let mlp = colm_hybrid::Mlp::load(model)?;
-            if mlp.inputs() != slot.features.len() || mlp.outputs() != slot.outputs.len() {
-                let _ = std::fs::remove_file(&config);
-                bail!(
+    let pending = case.join(format!(".hybrid-{}.toml", std::process::id()));
+    let mut file = std::fs::File::create_new(&pending)?;
+    let mut created = Vec::new();
+    let result = (|| -> Result<()> {
+        let model_rel = copy_into(&case, &model, &mut created)?;
+        let normalize_rel = opts
+            .get("--normalize")
+            .map(|path| copy_into(&case, Path::new(&path), &mut created))
+            .transpose()?;
+        let sha = colm_hybrid::sha256_hex(
+            &std::fs::read(case.join(&model_rel))
+                .with_context(|| format!("cannot read {}", model.display()))?,
+        );
+        let text = slot_toml(
+            &slot,
+            &model_rel,
+            &sha,
+            &features,
+            normalize_rel.as_deref(),
+            &outputs,
+            outside.as_deref(),
+        );
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        drop(file);
+        let loaded = colm_hybrid::HybridConfig::load(&pending)?;
+        for slot in &loaded.slots {
+            if let Some(model) = slot.model.as_deref().filter(|m| colm_hybrid::is_mlp(m)) {
+                let mlp = colm_hybrid::Mlp::load(model)?;
+                if mlp.inputs() != slot.features.len() || mlp.outputs() != slot.outputs.len() {
+                    bail!(
                     "{} maps {} inputs to {} outputs, but {} features and {} outputs were given",
                     model.display(),
                     mlp.inputs(),
@@ -188,8 +209,18 @@ pub(super) fn cmd_hybrid_install(opts: &Opts) -> Result<()> {
                     slot.features.len(),
                     slot.outputs.len()
                 );
+                }
             }
         }
+        std::fs::rename(&pending, &config)?;
+        Ok(())
+    })();
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&pending);
+        for asset in created {
+            let _ = std::fs::remove_file(asset);
+        }
+        return Err(err);
     }
     println!("wrote {}", config.display());
     println!(

@@ -1570,7 +1570,8 @@ impl Tool for SearchDocs {
         } else {
             Vec::new()
         };
-        let Some(root) = root.filter(|root| root.is_dir()) else {
+        let Some(root) = root.filter(|root| root.symlink_metadata().is_ok_and(|m| m.is_dir()))
+        else {
             return Ok(json!({
                 "query":query,"matches":[],"knowledge_checks":{},"drafts":drafts,"scope":scope,"provenance":provenance,
                 "retrieval": retrieval_keyword_diagnostic(ctx),
@@ -1603,7 +1604,12 @@ impl Tool for SearchDocs {
             .collect();
         files.sort();
         'outer: for file in files {
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let Ok(bytes) = knowledge::read(&file, retrieval::MAX_DOCUMENT_BYTES) else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
             let lines: Vec<_> = text.lines().collect();
             let file_name = file
                 .file_name()

@@ -209,11 +209,16 @@ fn aqueous_diffusivity(
             alpha_vgm, n_vgm, ..
         } => {
             let m = 1.0 - 1.0 / n_vgm;
-            let saturation = (1.0 + (-alpha_vgm * matric_potential_m).lpow(n_vgm)).lpow(-m);
+            // psi is in metres, while alpha_vgm is supplied in inverse millimetres.
+            let alpha_per_m = 1000.0 * alpha_vgm;
+            let saturation = (1.0 + (-alpha_per_m * matric_potential_m).max(0.0).lpow(n_vgm))
+                .lpow(-m)
+                .clamp(1.0e-12, 1.0 - 1.0e-12);
+            let unsaturated = (1.0 - saturation.lpow(1.0 / m)).max(1.0e-12);
             -conductivity_m_s * (m - 1.0)
-                / (alpha_vgm * m * (input.porosity - input.residual_water))
+                / (alpha_per_m * m * (input.porosity - input.residual_water))
                 * saturation.lpow(-1.0 / m)
-                * (1.0 - saturation.lpow(1.0 / m)).lpow(-m)
+                * unsaturated.lpow(-m)
         }
     }
 }

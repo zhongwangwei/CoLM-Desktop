@@ -237,7 +237,7 @@ export default function ProjectPage() {
           )
         : await invokeJson<VersionDeleteReport>('model_delete', { versions });
       if (!report) return;
-      await refreshVersions();
+      await refreshVersions(report.deleted);
       if (!active.current) return report;
       setPendingDelete(null);
       setDeleteReport(report);

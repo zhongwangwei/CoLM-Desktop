@@ -409,19 +409,31 @@ impl RestartFile {
 
     pub fn write_with(&self, path: impl AsRef<Path>, overrides: &[RestartOverride]) -> Result<()> {
         let path = path.as_ref();
-        // 失败时把半成品删掉：它**读得出来**（维度齐全、部分变量有值），留着比不存在
-        // 更危险 —— 下一次续跑会以为那是一次成功的写出。校验在写之前做的那些本来就
-        // 不会创建文件，这里覆盖的是写到一半才失败的路径。
-        match self.write_with_inner(path, overrides) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let _ = std::fs::remove_file(path);
-                Err(error)
-            }
+        // Publish only a fully closed restart. Invalid overrides must preserve prior output.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let staged = path.with_file_name(format!(".restart-{}-{id}.nc", std::process::id()));
+        let file = netcdf::create_with(
+            &staged,
+            netcdf::Options::NETCDF4 | netcdf::Options::NOCLOBBER,
+        )
+        .with_context(|| format!("cannot stage restart {}", path.display()))?;
+        let result = self.write_with_inner(path, file, overrides).and_then(|()| {
+            std::fs::rename(&staged, path)
+                .with_context(|| format!("cannot publish restart {}", path.display()))
+        });
+        if result.is_err() {
+            let _ = std::fs::remove_file(staged);
         }
+        result
     }
 
-    fn write_with_inner(&self, path: &Path, overrides: &[RestartOverride]) -> Result<()> {
+    fn write_with_inner(
+        &self,
+        path: &Path,
+        mut file: netcdf::FileMut,
+        overrides: &[RestartOverride],
+    ) -> Result<()> {
         for entry in overrides {
             let output = entry.values.len();
             let expected = self.shape_length(&entry.name).with_context(|| {
@@ -436,8 +448,6 @@ impl RestartFile {
                 entry.name
             );
         }
-        let mut file = netcdf::create(path)
-            .with_context(|| format!("cannot create restart {}", path.display()))?;
         for (name, length) in self.dimensions.iter() {
             file.add_dimension(name, *length)
                 .with_context(|| format!("cannot define dimension {name}"))?;

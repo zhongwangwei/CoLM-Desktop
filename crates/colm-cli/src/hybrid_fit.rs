@@ -127,24 +127,45 @@ fn absolute_target(
 }
 
 fn options(opts: &Opts, network: &HybridStudySpec) -> Result<FitOptions> {
-    let number = |name: &str| -> Result<Option<f64>> {
-        opts.get(name)
-            .map(|value| {
-                value
-                    .parse::<f64>()
-                    .with_context(|| format!("{name} {value:?}"))
-            })
-            .transpose()
-    };
     let defaults = FitOptions::default();
-    Ok(FitOptions {
+    let parsed = FitOptions {
         hidden: network.hidden.clone(),
         activation: network.activation,
-        epochs: number("--epochs")?.map_or(defaults.epochs, |v| v as usize),
-        learning_rate: number("--learning-rate")?.unwrap_or(defaults.learning_rate),
-        ridge: number("--ridge")?.unwrap_or(defaults.ridge),
-        seed: number("--seed")?.map_or(defaults.seed, |v| v as u64),
-    })
+        epochs: opts
+            .get("--epochs")
+            .map(|s| s.parse())
+            .transpose()
+            .context("invalid --epochs")?
+            .unwrap_or(defaults.epochs),
+        learning_rate: opts
+            .get("--learning-rate")
+            .map(|s| s.parse())
+            .transpose()
+            .context("invalid --learning-rate")?
+            .unwrap_or(defaults.learning_rate),
+        ridge: opts
+            .get("--ridge")
+            .map(|s| s.parse())
+            .transpose()
+            .context("invalid --ridge")?
+            .unwrap_or(defaults.ridge),
+        seed: opts
+            .get("--seed")
+            .map(|s| s.parse())
+            .transpose()
+            .context("invalid --seed")?
+            .unwrap_or(defaults.seed),
+    };
+    ensure!(parsed.epochs > 0, "--epochs must be positive");
+    ensure!(
+        parsed.learning_rate.is_finite() && parsed.learning_rate > 0.,
+        "--learning-rate must be finite and positive"
+    );
+    ensure!(
+        parsed.ridge.is_finite() && parsed.ridge >= 0.,
+        "--ridge must be finite and nonnegative"
+    );
+    Ok(parsed)
 }
 
 pub(crate) fn output_specs(network: &HybridStudySpec) -> Vec<OutputSpec> {

@@ -1072,6 +1072,7 @@ pub fn standard_lct_snow_soil_step(
             track,
             state.snow.layer_count,
             &crate::material::PrecipInput {
+                vegetation_snow: input.energy.leaf_temperature.options.vegetation_snow,
                 deltim: input.energy.interception.time_step_seconds,
                 forc_rain: precipitation.convective_rain_kg_m2_s
                     + precipitation.large_scale_rain_kg_m2_s,
@@ -1141,6 +1142,7 @@ pub fn standard_lct_snow_soil_step(
             track,
             &mut material_scratch,
             &crate::material::snow::NewSnowInput {
+                variably_saturated_flow: input.soil_water.variably_saturated,
                 patchtype: input.energy.ground_temperature.patch_type,
                 snl,
                 snl_old,

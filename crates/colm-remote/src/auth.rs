@@ -9,15 +9,24 @@ use std::time::Duration;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
+struct TargetPassword {
+    prompt: String,
+    secret: String,
+    used_in_attempt: bool,
+    rejected: bool,
+}
+
 static AUTH: OnceLock<Auth> = OnceLock::new();
 static GUI_RELAY: OnceLock<(String, String)> = OnceLock::new();
-static GUI_TARGET_PASSWORD: Mutex<Option<(String, String)>> = Mutex::new(None);
+static GUI_TARGET_PASSWORD: Mutex<Option<TargetPassword>> = Mutex::new(None);
 static ANSWERED_SECRETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 const GUI_BROKER: &str = "COLM_SSH_GUI_BROKER";
 const GUI_TOKEN: &str = "COLM_SSH_GUI_TOKEN";
+pub const NON_INTERACTIVE_VAR: &str = "COLM_SSH_NON_INTERACTIVE";
 const LIMIT: u64 = 64 * 1024;
 const HUMAN_REPLY_TIMEOUT_SECS: u64 = 600;
 const NETWORK_CONNECT_TIMEOUT_SECS: u64 = 60;
+const NON_INTERACTIVE_CONNECT_TIMEOUT_SECS: u64 = 15;
 const BROKER: &str = "COLM_SSH_ASKPASS_BROKER";
 const TOKEN: &str = "COLM_SSH_ASKPASS_TOKEN";
 
@@ -127,8 +136,8 @@ impl Auth {
         Ok(())
     }
 
-    fn apply(&self, command: &mut Command) -> Result<()> {
-        if self.auth != "config" || GUI_RELAY.get().is_some() {
+    fn apply(&self, command: &mut Command, non_interactive: bool) -> Result<()> {
+        if self.auth != "config" {
             command.args(["-o", "StrictHostKeyChecking=yes"]);
         }
         if !self.username.is_empty() {
@@ -137,26 +146,28 @@ impl Auth {
         if self.port != 0 {
             command.args(["-p", &self.port.to_string()]);
         }
-        let broker = GUI_RELAY.get().or(self.broker.as_ref());
-        if let Some(broker) = broker {
-            apply_broker(command, broker)?;
-        } else {
-            ensure!(
-                !matches!(self.auth.as_str(), "password" | "key-password"),
-                "SSH password broker is unavailable"
-            );
+        if non_interactive {
             command.args(["-o", "BatchMode=yes"]);
+        } else {
+            let broker = GUI_RELAY.get().or(self.broker.as_ref());
+            if let Some(broker) = broker {
+                apply_broker(command, broker)?;
+            } else {
+                ensure!(
+                    !matches!(self.auth.as_str(), "password" | "key-password"),
+                    "SSH password broker is unavailable"
+                );
+                command.args(["-o", "BatchMode=yes"]);
+            }
         }
         if self.auth == "password" {
             command.args([
                 "-o",
-                "PreferredAuthentications=password",
+                "PreferredAuthentications=password,keyboard-interactive",
                 "-o",
                 "PubkeyAuthentication=no",
-                "-o",
-                "KbdInteractiveAuthentication=no",
             ]);
-            if GUI_RELAY.get().is_none() {
+            if !non_interactive && GUI_RELAY.get().is_none() {
                 command.args(["-o", "NumberOfPasswordPrompts=1"]);
             }
         } else if matches!(self.auth.as_str(), "key" | "key-password") {
@@ -223,8 +234,12 @@ pub fn initialize_from_stdin() -> Result<()> {
             *GUI_TARGET_PASSWORD
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) =
-                direct_password_prompt(&resolved_config(&auth)?)?
-                    .map(|prompt| (prompt, password.clone()));
+                direct_password_prompt(&resolved_config(&auth)?)?.map(|prompt| TargetPassword {
+                    prompt,
+                    secret: password.clone(),
+                    used_in_attempt: false,
+                    rejected: false,
+                });
         }
     } else if matches!(auth.auth.as_str(), "password" | "key-password") {
         let prompt = direct_password_prompt(&resolved_config(&auth)?)?
@@ -242,17 +257,50 @@ pub(crate) fn check_host(host: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn begin_ssh_attempt() {
+    let mut guard = GUI_TARGET_PASSWORD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(pw) = guard.as_mut() {
+        if !pw.rejected {
+            pw.used_in_attempt = false;
+        }
+    }
+}
+
+pub(crate) fn finish_ssh_attempt(code: Option<i32>) {
+    // OpenSSH forwards remote exit codes (e.g. test -x returns 1). Only a
+    // transport error or interrupted client leaves authentication uncertain.
+    if matches!(code, Some(0..=254)) {
+        return;
+    }
+    let mut guard = GUI_TARGET_PASSWORD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(pw) = guard.as_mut() {
+        if pw.used_in_attempt {
+            pw.rejected = true;
+        }
+    }
+}
+
 pub(crate) fn configure(command: &mut Command) -> Result<()> {
+    let non_interactive = std::env::var(NON_INTERACTIVE_VAR).as_deref() == Ok("1");
     // The outer SSH banner wait includes time spent answering a jump-host prompt.
-    let timeout = NETWORK_CONNECT_TIMEOUT_SECS
-        + if GUI_RELAY.get().is_some() {
-            HUMAN_REPLY_TIMEOUT_SECS
-        } else {
-            0
-        };
+    let timeout = if non_interactive {
+        NON_INTERACTIVE_CONNECT_TIMEOUT_SECS
+    } else {
+        NETWORK_CONNECT_TIMEOUT_SECS
+            + if GUI_RELAY.get().is_some() {
+                HUMAN_REPLY_TIMEOUT_SECS
+            } else {
+                0
+            }
+    };
     command.args(["-o", &format!("ConnectTimeout={timeout}")]);
     command
         .env_remove("COLM_SSH_AUTH_STDIN")
+        .env_remove(NON_INTERACTIVE_VAR)
         .env_remove(GUI_BROKER)
         .env_remove(GUI_TOKEN)
         .env_remove(BROKER)
@@ -260,12 +308,16 @@ pub(crate) fn configure(command: &mut Command) -> Result<()> {
         .env_remove("SSH_ASKPASS")
         .env("SSH_ASKPASS_REQUIRE", "never");
     if let Some(auth) = AUTH.get() {
-        auth.apply(command)?;
-    } else if let Some(broker) = GUI_RELAY.get() {
-        command.args(["-o", "StrictHostKeyChecking=yes"]);
-        apply_broker(command, broker)?;
+        auth.apply(command, non_interactive)?;
+    } else if !non_interactive {
+        if let Some(broker) = GUI_RELAY.get() {
+            command.args(["-o", "StrictHostKeyChecking=yes"]);
+            apply_broker(command, broker)?;
+        } else {
+            command.args(["-o", "BatchMode=yes"]);
+        }
     } else {
-        command.args(["-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes"]);
+        command.args(["-o", "BatchMode=yes"]);
     }
     Ok(())
 }
@@ -320,6 +372,8 @@ fn resolved_config(auth: &Auth) -> Result<String> {
     let mut command = Command::new("ssh");
     command
         .arg("-G")
+        .env_remove(GUI_BROKER)
+        .env_remove(GUI_TOKEN)
         .env_remove(BROKER)
         .env_remove(TOKEN)
         .env_remove("COLM_SSH_AUTH_STDIN");
@@ -402,13 +456,20 @@ fn start_broker(password: String, prompt: String) -> Result<(String, String)> {
     Ok((address, token))
 }
 
+pub fn is_supported_password_prompt(prompt: &str) -> bool {
+    let lower = prompt.trim_end().to_ascii_lowercase();
+    lower.ends_with("password:")
+        || (lower.starts_with("password for ") && lower.ends_with(':'))
+        || (lower.starts_with("enter password for ") && lower.ends_with(':'))
+}
+
 fn validate_prompt(prompt: &str) -> Result<()> {
     let lower = prompt.trim_end().to_ascii_lowercase();
     ensure!(
         !prompt.is_empty()
             && prompt.len() < 4096
             && !prompt.contains(char::is_control)
-            && (lower.ends_with("password:")
+            && (is_supported_password_prompt(prompt)
                 || (lower.starts_with("enter passphrase for key '") && lower.ends_with("':"))),
         "unsupported SSH prompt"
     );
@@ -470,11 +531,18 @@ fn relay(mut stream: TcpStream, token: &str, gui_address: &str, gui_token: &str)
         let mut password = GUI_TARGET_PASSWORD
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if password
-            .as_ref()
-            .is_some_and(|(expected, _)| expected == prompt)
-        {
-            password.take().map(|(_, secret)| secret.into_bytes())
+        if let Some(pw) = password.as_mut() {
+            if !pw.rejected && pw.prompt == prompt {
+                if !pw.used_in_attempt {
+                    pw.used_in_attempt = true;
+                    Some(pw.secret.clone().into_bytes())
+                } else {
+                    pw.rejected = true;
+                    None
+                }
+            } else {
+                None
+            }
         } else {
             None
         }

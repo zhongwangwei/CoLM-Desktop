@@ -802,9 +802,16 @@ fn common_parent(a: &std::path::Path, b: &std::path::Path) -> Option<std::path::
         .map(std::path::Path::to_path_buf)
 }
 
+fn model_path(path: &std::path::Path) -> String {
+    let text = path.display().to_string();
+    #[cfg(windows)]
+    let text = crate::project::plain_windows_path(&text).replace('\\', "/");
+    text
+}
+
 /// `DEF_dir_forcing` 的写法：一律以 `/` 结尾（见 `configure_cbl_batch` 里的说明）。
 fn forcing_dir_text(dir: &std::path::Path) -> String {
-    let text = dir.display().to_string();
+    let text = model_path(dir);
     if text.ends_with('/') || text.ends_with('\\') {
         text
     } else {
@@ -840,7 +847,7 @@ fn configure_cbl(
     let chosen = std::path::Path::new(&file)
         .canonicalize()
         .map_err(|e| format!("边界层高度文件 {file} 打不开：{e}"))?;
-    let cbl_probe = probe_file(&chosen.display().to_string())?;
+    let cbl_probe = probe_file(&model_path(&chosen))?;
     if !cbl_probe.step_uniform || cbl_probe.steps < 2 || cbl_probe.step_seconds <= 0.0 {
         return Err("边界层高度文件必须有至少两个、等时间间隔的 time 记录".into());
     }
@@ -851,15 +858,7 @@ fn configure_cbl(
     let case_text =
         std::fs::read_to_string(&case_path).map_err(|e| format!("{}: {e}", case_path.display()))?;
     let case_doc = colm_namelist::parse(&case_text).map_err(|e| format!("{dir}: {e:#}"))?;
-    let forcing_name = required_string(&case_doc, "DEF_forcing_namelist")?;
-    let forcing_path = {
-        let path = std::path::PathBuf::from(&forcing_name);
-        if path.is_absolute() {
-            path
-        } else {
-            std::path::Path::new(dir).join(path)
-        }
-    };
+    let forcing_path = crate::config::forcing_path(std::path::Path::new(dir), &case_doc)?;
     let forcing_text = std::fs::read_to_string(&forcing_path)
         .map_err(|e| format!("{}: {e}", forcing_path.display()))?;
     let mut forcing_doc = colm_namelist::parse(&forcing_text)
@@ -879,7 +878,7 @@ fn configure_cbl(
         .join(primary_name)
         .canonicalize()
         .map_err(|e| format!("主强迫场文件打不开：{e}"))?;
-    let primary_probe = probe_file(&primary.display().to_string())?;
+    let primary_probe = probe_file(&model_path(&primary))?;
     let same_step = (primary_probe.step_seconds - cbl_probe.step_seconds).abs() < 1.0e-6;
     if primary_probe.steps != cbl_probe.steps
         || !same_step
@@ -903,18 +902,10 @@ fn configure_cbl(
     }
     let root = common_parent(&primary, &chosen)
         .ok_or_else(|| "主强迫场与边界层高度文件没有可用的共同父目录".to_string())?;
-    let primary_relative = primary
-        .strip_prefix(&root)
-        .map_err(|e| e.to_string())?
-        .display()
-        .to_string();
-    let cbl_relative = chosen
-        .strip_prefix(&root)
-        .map_err(|e| e.to_string())?
-        .display()
-        .to_string();
+    let primary_relative = model_path(primary.strip_prefix(&root).map_err(|e| e.to_string())?);
+    let cbl_relative = model_path(chosen.strip_prefix(&root).map_err(|e| e.to_string())?);
     for (label, value) in [
-        ("共同数据目录", root.display().to_string()),
+        ("共同数据目录", forcing_dir_text(&root)),
         ("主强迫场相对路径", primary_relative.clone()),
         ("边界层高度相对路径", cbl_relative.clone()),
     ] {
@@ -964,7 +955,7 @@ fn configure_cbl(
         forcing_text,
         forcing_doc.to_string(),
         (case_path, case_text),
-    );
+    )?;
     crate::config::set_fields_with_forcing(
         dirs,
         vec![crate::config::FieldChange {
@@ -999,7 +990,7 @@ fn configure_ozone(
     let chosen = std::path::Path::new(&file)
         .canonicalize()
         .map_err(|e| format!("臭氧文件 {file} 打不开：{e}"))?;
-    let probe = probe_dataset(&chosen.display().to_string())?;
+    let probe = probe_dataset(&model_path(&chosen))?;
     for needed in ["lat", "lon", "OZONE"] {
         if !probe
             .variables
@@ -1038,7 +1029,7 @@ fn configure_ozone(
             },
             crate::config::FieldChange {
                 path: "DEF_file_Ozone".into(),
-                value: chosen.display().to_string(),
+                value: model_path(&chosen),
             },
         ],
         &[],

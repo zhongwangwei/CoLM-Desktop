@@ -290,7 +290,7 @@ ENDIF
       radpsec = pi/12./3600.
       IF ( isgreenwich ) THEN
          local_secs = idate(3) + nint((dlon/radpsec)/deltim)*deltim
-         local_secs = mod(local_secs,86400)
+         local_secs = modulo(local_secs,86400)
       ELSE
          local_secs = idate(3)
       ENDIF

@@ -125,3 +125,13 @@ fn a_gate_that_fails_after_a_successful_command_turns_the_outcome_into_a_failure
         .tail
         .ends_with("source changed during build; rebuild the current commit"));
 }
+
+#[test]
+fn same_second_logs_preserve_each_command() {
+    let root = temp("log-seconds");
+    let first = write_log(&root, "build", 123, "first").unwrap();
+    let next = write_log(&root, "build", 123, "next").unwrap();
+    assert_eq!(std::fs::read_to_string(first).unwrap(), "first");
+    assert_eq!(std::fs::read_to_string(next).unwrap(), "next");
+    let _ = std::fs::remove_dir_all(root);
+}

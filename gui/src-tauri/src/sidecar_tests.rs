@@ -1416,10 +1416,10 @@ fn redirect_output_dir_creates_symlink_to_target() {
     std::fs::create_dir_all(&case_dir).unwrap();
     std::fs::create_dir_all(case_dir.join("out")).unwrap();
 
-    redirect_output_dir(
+    tauri::async_runtime::block_on(redirect_output_dir(
         case_dir.to_str().unwrap().into(),
         target_dir.to_str().unwrap().into(),
-    )
+    ))
     .unwrap();
 
     assert!(case_dir.join("out").is_symlink());
@@ -1716,8 +1716,14 @@ fn detached_children_stop_by_owner_without_cancelling_other_operations() {
     let mut preparation = sleeper();
     let preparation_guard = register_child(preparation.id(), ChildOwner::Preparation);
     // 别的算例的停止不碰它，数据准备的停止也不碰远程提交。
-    assert_eq!(cancel_remote_submission("/case/b".into()).unwrap(), 0);
-    assert_eq!(cancel_preparation().unwrap(), 1);
+    assert_eq!(
+        tauri::async_runtime::block_on(cancel_remote_submission("/case/b".into())).unwrap(),
+        0
+    );
+    assert_eq!(
+        tauri::async_runtime::block_on(cancel_preparation()).unwrap(),
+        1
+    );
     assert!(
         !preparation.wait().unwrap().success(),
         "preparation was terminated"
@@ -1729,7 +1735,7 @@ fn detached_children_stop_by_owner_without_cancelling_other_operations() {
     assert!(!remote_guard.stopped());
     drop(preparation_guard);
     assert_eq!(
-        cancel_remote_submission("/case/a".into()).unwrap(),
+        tauri::async_runtime::block_on(cancel_remote_submission("/case/a".into())).unwrap(),
         1,
         "the owner cancels the remaining remote child"
     );
@@ -1739,7 +1745,7 @@ fn detached_children_stop_by_owner_without_cancelling_other_operations() {
     );
     drop(remote_guard);
     assert_eq!(
-        cancel_remote_submission("/case/a".into()).unwrap(),
+        tauri::async_runtime::block_on(cancel_remote_submission("/case/a".into())).unwrap(),
         0,
         "the guard removes a finished child from the registry"
     );
@@ -1756,11 +1762,23 @@ fn config_writes_into_a_running_case_are_refused() {
     std::fs::create_dir_all(&idle).unwrap();
     let processes = RunProcesses::default();
     install_run_registry(&processes);
+    // Cleanup and publication share this lock for the full filesystem action.
+    with_case_writes(&[&idle.join("case.nml")], || {
+        assert!(processes.inner.try_lock().is_err());
+        Ok(())
+    })
+    .unwrap();
     let key = running.display().to_string();
     processes.prepare(std::slice::from_ref(&key)).unwrap();
     let error = refuse_writes_into_running_cases(&[&running.join("case.nml")]).unwrap_err();
     assert!(error.contains("算例正在运行"), "{error}");
     // 规范化后才比较：带 `..` 的写法也拦得住。
+    assert!(tauri::async_runtime::block_on(redirect_output_dir(
+        key.clone(),
+        idle.display().to_string()
+    ))
+    .is_err());
+    assert!(!running.join("out").exists());
     let roundabout = idle.join("..").join("running").join("forcing.nml");
     assert!(refuse_writes_into_running_cases(&[&roundabout]).is_err());
     refuse_writes_into_running_cases(&[&idle.join("case.nml")]).unwrap();
@@ -2663,7 +2681,7 @@ fn cancelled_study_errors_keep_cancelled_history_status() {
 
 #[cfg(unix)]
 #[test]
-fn remote_bench_and_creation_cancel_only_their_owner() {
+fn remote_bench_creation_and_probe_cancel_only_their_owner() {
     let _serial = CHILD_PROCESS_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -2676,6 +2694,21 @@ fn remote_bench_and_creation_cancel_only_their_owner() {
         let guard = register_child(child.id(), owner);
         (child, guard)
     };
+    for owner in [ChildOwner::RemoteProbe, ChildOwner::RemoteLoad] {
+        let request = owner("check-a".into());
+        let other_request = owner("check-b".into());
+        let (mut other, other_guard) = spawn(other_request.clone());
+        assert_eq!(cancel_request(request.clone()).unwrap(), 0);
+        let (mut late, guard) = spawn(request.clone());
+        assert!(guard.stopped());
+        assert!(!late.wait().unwrap().success());
+        assert!(!other_guard.stopped());
+        assert_eq!(cancel_request(other_request.clone()).unwrap(), 1);
+        assert!(!other.wait().unwrap().success());
+        finish_request(request.clone()).unwrap();
+        finish_request(other_request).unwrap();
+        assert!(!cancelled_requests().lock().unwrap().contains(&request));
+    }
     let (mut a, ag) = spawn(remote_bench_owner("audit-a"));
     let (mut b, bg) = spawn(remote_bench_owner("audit-b"));
     let (mut c, cg) = spawn(ChildOwner::RemoteCreation("batch:audit".into()));
@@ -3196,4 +3229,31 @@ fn in_flight_kernel_scan_unblocks_waiters_and_recovers_after_panic() {
         .unwrap();
     assert_eq!(recovered.len(), 1);
     assert_eq!(recovered[0].preset, "default");
+}
+
+#[cfg(unix)]
+#[test]
+fn shutdown_stops_pruning_before_waiting_for_launch_locks_even_if_registration_is_late() {
+    let _serial = CHILD_PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let spawn = || {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("10");
+        colm_kernel::run::top_level_sidecar(&mut cmd)
+            .spawn()
+            .unwrap()
+    };
+    let mut first = spawn();
+    let first_guard = register_child(first.id(), ChildOwner::ModelPrune);
+    let mut late = spawn();
+    let runs = RunProcesses::default();
+    let launch_guard = runs.inner.lock().unwrap();
+    stop_pruning_on_shutdown();
+    let late_guard = register_child(late.id(), ChildOwner::ModelPrune);
+    STOP_PRUNING.store(false, Ordering::Release);
+    drop(launch_guard);
+    assert!(first_guard.stopped() && late_guard.stopped());
+    assert!(!first.wait().unwrap().success());
+    assert!(!late.wait().unwrap().success());
 }

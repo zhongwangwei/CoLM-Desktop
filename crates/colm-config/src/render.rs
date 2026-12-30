@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use colm_case::forcing_templates::{render_forcing_namelist, FORCING_TEMPLATES};
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -91,6 +91,13 @@ pub fn render_project_with_workspace(
 ) -> Result<RenderResult> {
     let cfg = &loaded.config;
     let (root, dirs) = project_paths(loaded, out_override)?;
+    for path in std::iter::once(&root.join("cases")).chain(&dirs) {
+        ensure!(
+            !path.is_symlink(),
+            "refusing linked case directory {}",
+            path.display()
+        );
+    }
     for dir in &dirs {
         for file in ["cdr.toml", "hybrid.toml"] {
             check_generated_module(&dir.join(file))?;
@@ -104,10 +111,17 @@ pub fn render_project_with_workspace(
     };
 
     crate::validate::validate_scheduler_fields(cfg, exec_root)?;
+    crate::validate::effective_case_name(cfg)?;
+    case_hybrid(cfg)?;
     crate::validate::validate_evaluation(cfg)?;
     let mut experiments = Vec::with_capacity(cfg.experiments.len());
     for exp in &cfg.experiments {
         let (_, mut effective) = loaded.materialize_overrides(&exp.overrides)?;
+        crate::validate::validate_scheduler_fields(&effective, exec_root)?;
+        crate::validate::effective_case_name(&effective)?;
+        case_hybrid(&effective)?;
+        crate::validate::validate_shared_topology(cfg, &effective)
+            .with_context(|| format!("experiment {:?}", exp.id))?;
         crate::validate::validate_evaluation(&effective)
             .with_context(|| format!("experiment {:?}", exp.id))?;
         // Avoid retaining a copy of the entire experiment list for every case.
@@ -290,10 +304,14 @@ pub fn render_project_with_workspace(
 // Keep the submitted years and restart checks tied to this render, even if
 // older case_YYYY.nml files remain in the output directory.
 struct SegmentPlan {
+    case_name: String,
     id: String,
     dir: PathBuf,
     years: Option<std::ops::RangeInclusive<i32>>,
     start_label: String,
+    land_cover: &'static str,
+    surface_flags: String,
+    init_flags: String,
     model_flags: String,
     metrics: Vec<String>,
     modules: &'static str,
@@ -341,7 +359,22 @@ fn write_case_dir(
     let (year, day, sec) = s.restart_time(start_sec)?;
     // A window ending at midnight on January 1 has no steps in that year.
     let last_year = e.year - i32::from((e.month, e.day, end_sec) == (1, 1, 0));
+    let crop = if cfg.case.physics.crop { " --crop" } else { "" };
+    let prep_flags = format!("--subgrid {}{crop}", cfg.case.subgrid.as_str());
+    let mut surface_flags = prep_flags.clone();
+    if cfg.case.kind.is_spatial() {
+        surface_flags.push_str(" --grid-kind ");
+        surface_flags.push_str(cfg.case.kind.as_str());
+    }
+    let mut init_flags = prep_flags;
+    if crate::validate::grid_river_enabled(cfg)? {
+        init_flags.push_str(" --grid-river");
+    }
+    if cfg.case.physics.lateral_flow && cfg.case.kind.is_spatial() {
+        init_flags.push_str(" --catch-lateral");
+    }
     let plan = SegmentPlan {
+        case_name: crate::validate::effective_case_name(cfg)?,
         id: role.to_owned(),
         dir: if cfg.execution.host.is_some() {
             let name = case_dir
@@ -363,9 +396,11 @@ fn write_case_dir(
             }
             _ => Vec::new(),
         },
+        land_cover: cfg.case.land_cover.as_str(),
+        surface_flags,
+        init_flags,
         model_flags: format!(
-            "{}{}",
-            crop_flag(cfg),
+            "{crop}{}",
             match cfg.case.kind {
                 CaseKind::Catchment => " --catchment",
                 CaseKind::Unstructured => " --unstructured",
@@ -448,14 +483,7 @@ fn write_case_dir(
             "cdr.toml",
             cfg.modules.cdr.as_ref().map(render_cdr_toml).transpose()?,
         ),
-        (
-            "hybrid.toml",
-            cfg.modules
-                .hybrid
-                .as_ref()
-                .map(render_hybrid_toml)
-                .transpose()?,
-        ),
+        ("hybrid.toml", case_hybrid(cfg)?),
     ] {
         let path = case_dir.join(name);
         if let Some(body) = module {
@@ -602,7 +630,7 @@ pub fn render_case_nml(
             push("DEF_HIST_lon_res", nml_real(ll.resolution.dlon));
             push("DEF_HIST_lat_res", nml_real(ll.resolution.dlat));
             if let Some(mesh) = ll.mesh_file.as_deref().filter(|m| !m.trim().is_empty()) {
-                push("DEF_file_mesh", nml_str(mesh));
+                push("DEF_file_mesh", nml_str(&input_path(cfg, mesh)?));
             }
         }
         CaseKind::SinglePoint => {
@@ -630,7 +658,7 @@ pub fn render_case_nml(
                 .unstructured
                 .as_ref()
                 .context("case.unstructured missing for kind=unstructured")?;
-            push("DEF_file_mesh", nml_str(&un.mesh_file));
+            push("DEF_file_mesh", nml_str(&input_path(cfg, &un.mesh_file)?));
             if let Some(dom) = &un.domain {
                 push("DEF_domain%edges", nml_real(dom.south));
                 push("DEF_domain%edgen", nml_real(dom.north));
@@ -653,13 +681,19 @@ pub fn render_case_nml(
                 .catchment
                 .as_ref()
                 .context("case.catchment missing for kind=catchment")?;
-            push("DEF_CatchmentMesh_data", nml_str(&cat.mesh_file));
+            push(
+                "DEF_CatchmentMesh_data",
+                nml_str(&input_path(cfg, &cat.mesh_file)?),
+            );
             let neighbour = cat
                 .neighbour_file
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(&cat.mesh_file);
-            push("DEF_ElementNeighbour_file", nml_str(neighbour));
+            push(
+                "DEF_ElementNeighbour_file",
+                nml_str(&input_path(cfg, neighbour)?),
+            );
             if let Some(dom) = &cat.domain {
                 push("DEF_domain%edges", nml_real(dom.south));
                 push("DEF_domain%edgen", nml_real(dom.north));
@@ -705,10 +739,16 @@ pub fn render_case_nml(
     );
 
     if let Some(raw) = &cfg.paths.rawdata {
-        push("DEF_dir_rawdata", nml_str(&ensure_trailing_slash(raw)));
+        push(
+            "DEF_dir_rawdata",
+            nml_str(&ensure_trailing_slash(&input_path(cfg, raw)?)),
+        );
     }
     if let Some(rt) = &cfg.paths.runtime {
-        push("DEF_dir_runtime", nml_str(&ensure_trailing_slash(rt)));
+        push(
+            "DEF_dir_runtime",
+            nml_str(&ensure_trailing_slash(&input_path(cfg, rt)?)),
+        );
     }
     push("DEF_dir_output", nml_str(&out_dir));
     if cfg.forcing.is_some() || point_met_file(cfg).is_some() {
@@ -771,12 +811,12 @@ pub fn render_case_nml(
         }
         if let Some(p) = &bgc.cn_init {
             push("DEF_USE_CN_INIT", nml_bool(true));
-            push("DEF_file_cn_init", nml_str(p));
+            push("DEF_file_cn_init", nml_str(&input_path(cfg, p)?));
         }
     }
     if let Some(soil_init) = &phys.soil_init {
         push("DEF_USE_SoilInit", nml_bool(true));
-        push("DEF_file_SoilInit", nml_str(soil_init));
+        push("DEF_file_SoilInit", nml_str(&input_path(cfg, soil_init)?));
     }
     if let Some(riv) = &phys.riverlake {
         push("DEF_USE_GridRiverLakeFlow", nml_bool(riv.enabled));
@@ -784,7 +824,7 @@ pub fn render_case_nml(
             push("DEF_UnitCatchment_regional", nml_bool(r));
         }
         if let Some(f) = &riv.file {
-            push("DEF_UnitCatchment_file", nml_str(f));
+            push("DEF_UnitCatchment_file", nml_str(&input_path(cfg, f)?));
         }
     }
     if phys.urban {
@@ -845,11 +885,31 @@ pub fn render_case_nml(
     }
 
     // Tuning & explicit namelist escape hatch.
-    for (k, v) in &cfg.modules.tuning {
-        push(k, json_to_nml(v)?);
-    }
-    for (k, v) in &cfg.case.namelist_overrides {
-        push(k, json_to_nml(v)?);
+    for (key, value) in cfg
+        .modules
+        .tuning
+        .iter()
+        .chain(&cfg.case.namelist_overrides)
+    {
+        let path = value.as_str().filter(|p| {
+            !p.trim().is_empty()
+                && [
+                    "DEF_file_mesh",
+                    "DEF_CatchmentMesh_data",
+                    "DEF_ElementNeighbour_file",
+                    "SITE_fsitedata",
+                    "DEF_dir_rawdata",
+                    "DEF_dir_runtime",
+                    "DEF_UnitCatchment_file",
+                ]
+                .iter()
+                .any(|field| key.eq_ignore_ascii_case(field))
+        });
+        if let Some(path) = path {
+            push(key, nml_str(&input_path(cfg, path)?));
+        } else {
+            push(key, json_to_nml(value)?);
+        }
     }
 
     let mut buf = String::from("&nl_colm\n\n");
@@ -909,6 +969,7 @@ fn zero_cdr_application(cdr: &mut JsonValue) -> Result<()> {
 pub fn render_forcing_nml(cfg: &ColmConfig) -> Result<Option<String>> {
     let defaults = crate::schema::ForcingConfig::default();
     let f = cfg.forcing.as_ref().unwrap_or(&defaults);
+    let mut generated_point = false;
     let mut text = if let Some(preset) = f.preset.as_deref().filter(|s| !s.trim().is_empty()) {
         let canonical = FORCING_TEMPLATES
             .iter()
@@ -919,12 +980,15 @@ pub fn render_forcing_nml(cfg: &ColmConfig) -> Result<Option<String>> {
             .dir
             .as_deref()
             .context("forcing.dir required with forcing.preset")?;
-        render_forcing_namelist(canonical, dir)?
+        render_forcing_namelist(canonical, &input_path(cfg, dir)?)?
     } else if let Some(custom) = &f.custom {
-        render_custom_forcing_nml(custom)
+        let mut custom = custom.clone();
+        custom.dir = input_path(cfg, &custom.dir)?;
+        render_custom_forcing_nml(&custom)
     } else if let Some(file) = f.file.as_deref().filter(|s| !s.trim().is_empty()) {
         std::fs::read_to_string(file).with_context(|| format!("cannot read forcing.file {file}"))?
     } else if let Some(met) = point_met_file(cfg) {
+        generated_point = true;
         render_single_point_forcing_nml(cfg, &input_path(cfg, met)?)?
     } else if cfg.forcing.is_some() {
         bail!("forcing requires a preset, file, custom dataset, or case.single_point.met_file")
@@ -933,11 +997,32 @@ pub fn render_forcing_nml(cfg: &ColmConfig) -> Result<Option<String>> {
     };
 
     if let Some(regional) = f.regional {
-        text = replace_nml_key(&text, "DEF_forcing%regional", &nml_bool(regional));
+        text = replace_nml_key(&text, "DEF_forcing%regional", &nml_bool(regional))?;
     }
     for (k, v) in &f.overrides {
         let rendered = json_to_nml(v)?;
-        text = replace_nml_key(&text, k, &rendered);
+        text = replace_nml_key(&text, k, &rendered)?;
+    }
+    if generated_point
+        && !f
+            .overrides
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case("DEF_forcing%tintalgo"))
+    {
+        let doc = colm_namelist::parse(&text)?;
+        let names = crate::export::point_strings::<8>(&doc, "DEF_forcing%vname")
+            .context("POINT requires eight DEF_forcing%vname entries")?;
+        let tint = |name: &str| if name == "NULL" { "NULL" } else { "linear" };
+        // Keep the defaults before any indexed tintalgo overrides.
+        text = replace_nml_key(
+            &text,
+            "DEF_forcing%tintalgo",
+            &format!(
+                "'linear' 'linear' 'linear' 'nearest' '{}' '{}' 'coszen' 'linear'",
+                tint(names[4]),
+                tint(names[5])
+            ),
+        )?;
     }
     Ok(Some(text))
 }
@@ -962,18 +1047,6 @@ fn render_single_point_forcing_nml(cfg: &ColmConfig, met_file: &str) -> Result<S
     };
     let s = SimpleDate::parse(start_s)?;
     let e = SimpleDate::parse(&cfg.time.run.end)?;
-    // With vector wind the eastward slot must also be interpolated.
-    let east = cfg
-        .forcing
-        .as_ref()
-        .and_then(|f| {
-            f.overrides
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("DEF_forcing%vname"))
-        })
-        .and_then(|(_, names)| names.get(4)?.as_str())
-        .filter(|name| !name.eq_ignore_ascii_case("NULL"))
-        .map_or("NULL", |_| "linear");
     Ok(format!(
         "&nl_colm_forcing\n\
          \n\
@@ -990,7 +1063,7 @@ fn render_single_point_forcing_nml(cfg: &ColmConfig, met_file: &str) -> Result<S
          \x20  DEF_forcing%endmo            = {em}\n\
          \x20  DEF_forcing%fprefix(1)       = {file}\n\
          \x20  DEF_forcing%vname            = 'Tair' 'Qair' 'Psurf' 'Precip' 'NULL' 'Wind' 'SWdown' 'LWdown'\n\
-         \x20  DEF_forcing%tintalgo         = 'linear' 'linear' 'linear' 'nearest' '{east}' 'linear' 'coszen' 'linear'\n\
+         \x20  DEF_forcing%tintalgo         = 'NULL'\n\
          /\n",
         dir = nml_str(&ensure_trailing_slash(&dir_raw)),
         sy = s.year,
@@ -1115,28 +1188,15 @@ fn script_ext(target: crate::schema::ExecutionTarget) -> &'static str {
     }
 }
 
-fn replace_nml_key(text: &str, key: &str, value: &str) -> String {
-    let mut found = false;
-    let mut out = String::with_capacity(text.len() + 64);
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if !trimmed.starts_with('!') {
-            if let Some((lhs, _)) = trimmed.split_once('=') {
-                if lhs.trim().eq_ignore_ascii_case(key) {
-                    let indent = &line[..line.len() - trimmed.len()];
-                    out.push_str(&format!("{indent}{key} = {value}\n"));
-                    found = true;
-                    continue;
-                }
-            }
-        }
-        if trimmed.trim_end() == "/" && !found {
-            out.push_str(&format!("   {key} = {value}\n"));
-            found = true;
-        }
-        out.push_str(line);
-    }
-    out
+fn replace_nml_key(text: &str, key: &str, value: &str) -> Result<String> {
+    let mut doc = colm_namelist::parse(text)?;
+    let parsed = colm_namelist::parse(&format!("&nl_colm_forcing\n{key} = {value}\n/\n"))?;
+    let value = parsed
+        .get(key)
+        .with_context(|| format!("invalid forcing override {key}"))?
+        .clone();
+    doc.insert(key, value, "nl_colm_forcing")?;
+    Ok(doc.to_string())
 }
 
 /// Convert `modules.cdr` JSON/YAML tree into canonical `cdr.toml`.
@@ -1171,6 +1231,56 @@ pub fn render_cdr_toml(value: &JsonValue) -> Result<String> {
         .context("cannot serialize modules.cdr to TOML")?;
     let _check: toml::Value = toml::from_str(&text)?;
     Ok(text)
+}
+
+pub(crate) fn case_hybrid(cfg: &ColmConfig) -> Result<Option<String>> {
+    let Some(mut hybrid) = cfg.modules.hybrid.clone() else {
+        return Ok(None);
+    };
+    let slots = hybrid
+        .get_mut("slot")
+        .and_then(JsonValue::as_array_mut)
+        .filter(|slots| !slots.is_empty())
+        .context("modules.hybrid requires a nonempty slot array")?;
+    let mut names = std::collections::BTreeSet::new();
+    for slot in slots {
+        let name = slot["name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .context("modules.hybrid.slot requires name")?
+            .to_owned();
+        if !names.insert(name.clone()) {
+            bail!("duplicate modules.hybrid slot {name}");
+        }
+        if !matches!(
+            slot["kind"].as_str(),
+            Some("param" | "process" | "correction")
+        ) || !slot["features"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty() && a.iter().all(JsonValue::is_string))
+            || !slot["outputs"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty() && a.iter().all(|o| o["name"].is_string()))
+            || !slot["sha256"]
+                .as_str()
+                .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            bail!(
+                "modules.hybrid slot {name} requires kind, features, outputs and a SHA-256 digest"
+            );
+        }
+        for field in ["model", "normalize"] {
+            if field == "normalize" && slot.get(field).is_none() {
+                continue;
+            }
+            let path = slot[field]
+                .as_str()
+                .filter(|path| !path.trim().is_empty())
+                .with_context(|| format!("modules.hybrid slot {name} needs a {field} path"))?;
+            slot[field] = input_path(cfg, path)?.into();
+        }
+    }
+    Ok(Some(render_hybrid_toml(&hybrid)?))
 }
 
 pub fn render_hybrid_toml(value: &JsonValue) -> Result<String> {
@@ -1429,14 +1539,6 @@ fn bin_dir(cfg: &ColmConfig, root: &str) -> String {
         .unwrap_or_else(|| format!("{root}/bin"))
 }
 
-fn crop_flag(cfg: &ColmConfig) -> &'static str {
-    if cfg.case.physics.crop {
-        " --crop"
-    } else {
-        ""
-    }
-}
-
 // Use the same per-case arguments in preparation, branch preflight and every segment.
 // A remote upload may leave module files from a previous render in the target directory.
 fn render_runtime_setup<'a>(plans: impl Iterator<Item = &'a SegmentPlan>) -> String {
@@ -1454,8 +1556,8 @@ fn render_runtime_setup<'a>(plans: impl Iterator<Item = &'a SegmentPlan>) -> Str
             None => "FIRST_YEAR=''".to_owned(),
         };
         schedules.push_str(&format!(
-            "  {name}) RUN_ARGS=(--case-outputs{}); EXPECTED_MODULES='{}'; {years} ;;\n",
-            plan.model_flags, plan.modules,
+            "  {name}) LAND_COVER={}; SRF_ARGS=({}); INI_ARGS=({}); RUN_ARGS=(--case-outputs{}); EXPECTED_MODULES='{}'; CASE_NAME={}; {years} ;;\n",
+            plan.land_cover, plan.surface_flags, plan.init_flags, plan.model_flags, plan.modules, colm_remote::ssh::quote(&plan.case_name),
         ));
     }
     format!(
@@ -1463,6 +1565,14 @@ fn render_runtime_setup<'a>(plans: impl Iterator<Item = &'a SegmentPlan>) -> Str
 case "${{CASE_BASE##*/}}" in
 {schedules}  *) echo "Unknown case: $CASE_DIR" >&2; exit 2 ;;
 esac
+reject_links() {{
+  local path
+  for path in "$@"; do
+    if [ -L "$path" ]; then echo "Refusing linked output path: $path" >&2; exit 1; fi
+  done
+}}
+OUT="$CASE_BASE/out/$CASE_NAME"
+reject_links "${{CASE_BASE%/*}}" "$CASE_BASE" "$CASE_BASE/case.nml" "$CASE_BASE/out" "$OUT" "$OUT/history" "$OUT/restart" "$OUT/.colm-spmd"
 FOUND_MODULES=""
 if [ -f "$CASE_DIR/cdr.toml" ]; then
   FOUND_MODULES=cdr
@@ -1487,31 +1597,6 @@ fn render_prep_script(
 ) -> Result<String> {
     let hdr = scheduler_header(cfg, &format!("{}_prep", cfg.name), root, true)?;
     let bin = shell_data(&bin_dir(cfg, root));
-    let lc = cfg.case.land_cover.as_str();
-    let sg = cfg.case.subgrid.as_str();
-    let river_flag = if cfg
-        .case
-        .physics
-        .riverlake
-        .as_ref()
-        .is_some_and(|r| r.enabled)
-    {
-        " --grid-river"
-    } else {
-        ""
-    };
-    let lateral_flag = if cfg.case.physics.lateral_flow && cfg.case.kind.is_spatial() {
-        " --catch-lateral"
-    } else {
-        ""
-    };
-    let crop_flag = crop_flag(cfg);
-    let grid_kind_flag = match cfg.case.kind {
-        CaseKind::LatLon => " --grid-kind latlon",
-        CaseKind::Unstructured => " --grid-kind unstructured",
-        CaseKind::Catchment => " --grid-kind catchment",
-        CaseKind::SinglePoint => "",
-    };
     let case_list = prep_cases
         .iter()
         .map(|p| format!("\"{}\"", shell_data(&p.to_string_lossy())))
@@ -1524,11 +1609,11 @@ BIN="{bin}"
 for CASE_DIR in {case_list}; do
 {runtime_setup}
   echo "[$(date)] Running mksrfdata-rs for $CASE_DIR..."
-  "$BIN/mksrfdata-rs" "$CASE_DIR/case.nml" --land-cover {lc} --subgrid {sg}{grid_kind_flag}{crop_flag}
+  "$BIN/mksrfdata-rs" "$CASE_DIR/case.nml" --land-cover "$LAND_COVER" "${{SRF_ARGS[@]}}"
   echo "[$(date)] Running mkinidata-rs for $CASE_DIR..."
-  "$BIN/mkinidata-rs" "$CASE_DIR/case.nml" --land-cover {lc} --subgrid {sg}{river_flag}{lateral_flag}{crop_flag}
+  "$BIN/mkinidata-rs" "$CASE_DIR/case.nml" --land-cover "$LAND_COVER" "${{INI_ARGS[@]}}"
   echo "[$(date)] Running preflight for $CASE_DIR..."
-  "$BIN/colm-rs" "$CASE_DIR" --land-cover {lc} "${{RUN_ARGS[@]}}" --preflight
+  "$BIN/colm-rs" "$CASE_DIR" --land-cover "$LAND_COVER" "${{RUN_ARGS[@]}}" --preflight
 done
 "#
     ))
@@ -1546,24 +1631,21 @@ const REQUIRE_RESTART: &str = r#"require_restart() {
 fn render_segment_script(cfg: &ColmConfig, root: &str, runtime_setup: &str) -> Result<String> {
     let hdr = scheduler_header(cfg, &format!("{}_seg", cfg.name), root, false)?;
     let bin = shell_data(&bin_dir(cfg, root));
-    let lc = cfg.case.land_cover.as_str();
-    let case_name = shell_data(&cfg.name);
     let res = cfg.execution.resources.as_ref();
     let total_ranks = u64::from(res.and_then(|r| r.nodes).unwrap_or(1))
         * u64::from(res.and_then(|r| r.ntasks_per_node).unwrap_or(1));
     let launcher = match cfg.execution.target {
-        crate::schema::ExecutionTarget::Slurm => {
-            format!("srun \"$BIN/colm-rs\" \"$CASE_DIR\" --land-cover {lc} \"${{RUN_ARGS[@]}}\"")
-        }
+        crate::schema::ExecutionTarget::Slurm => "srun ".to_owned(),
         crate::schema::ExecutionTarget::Pbs | crate::schema::ExecutionTarget::Lsf
             if total_ranks > 1 =>
         {
-            format!("mpirun -np {total_ranks} \"$BIN/colm-rs\" \"$CASE_DIR\" --land-cover {lc} \"${{RUN_ARGS[@]}}\"")
+            format!("mpirun -np {total_ranks} ")
         }
-        _ => {
-            format!("\"$BIN/colm-rs\" \"$CASE_DIR\" --land-cover {lc} \"${{RUN_ARGS[@]}}\"")
-        }
+        _ => String::new(),
     };
+    let command = format!(
+        r#"{launcher}"$BIN/colm-rs" "$CASE_DIR" --land-cover "$LAND_COVER" "${{RUN_ARGS[@]}}""#
+    );
     Ok(format!(
         r#"{hdr}
 
@@ -1576,7 +1658,6 @@ if [ -z "$CASE_DIR" ]; then
   exit 2
 fi
 BIN="{bin}"
-OUT="$CASE_DIR/out/{case_name}"
 {runtime_setup}
 
 mkdir -p "$OUT/history" "$OUT/.colm-spmd"
@@ -1589,21 +1670,21 @@ if [ -n "$YEAR" ] && [ "$YEAR" != "all" ]; then
   test -f "$CASE_DIR/case_${{YEAR}}.nml"
   START_LABEL="${{YEAR}}-001-00000"
   if [ "$YEAR" = "$FIRST_YEAR" ]; then START_LABEL="$FIRST_LABEL"; fi
-  require_restart "$OUT/restart/$START_LABEL" "{case_name}"
+  require_restart "$OUT/restart/$START_LABEL" "$CASE_NAME"
   if [ "$YEAR" -lt "$LAST_YEAR" ] && [ -f "$CASE_DIR/case_${{NEXT_YEAR}}.nml" ]; then
     mkdir -p "$OUT/restart/${{NEXT_YEAR}}-001-00000"
   fi
   cp -f "$CASE_DIR/case_${{YEAR}}.nml" "$CASE_DIR/case.nml"
   echo "[$(date)] Starting $CASE_DIR year=$YEAR on nodes=${{SLURM_JOB_NODELIST:-${{PBS_NODEFILE:-local}}}}"
-  {launcher}
+  {command}
   if [ "$YEAR" -lt "$LAST_YEAR" ]; then
-    require_restart "$OUT/restart/${{NEXT_YEAR}}-001-00000" "{case_name}"
+    require_restart "$OUT/restart/${{NEXT_YEAR}}-001-00000" "$CASE_NAME"
   fi
   echo "[$(date)] Finished $CASE_DIR year=$YEAR"
 else
   test -f "$CASE_DIR/case.nml"
   echo "[$(date)] Starting $CASE_DIR (full run) on nodes=${{SLURM_JOB_NODELIST:-${{PBS_NODEFILE:-local}}}}"
-  {launcher}
+  {command}
   echo "[$(date)] Finished $CASE_DIR"
 fi
 "#
@@ -1620,8 +1701,7 @@ fn render_branch_script(
 ) -> Result<String> {
     let hdr = scheduler_header(cfg, &format!("{}_branch", cfg.name), root, true)?;
     let bin = shell_data(&bin_dir(cfg, root));
-    let lc = cfg.case.land_cover.as_str();
-    let case_name = shell_data(&cfg.name);
+    let case_name = shell_data(&crate::validate::effective_case_name(cfg)?);
     let target_list = targets
         .iter()
         .map(|p| format!("\"{}\"", shell_data(&p.to_string_lossy())))
@@ -1638,12 +1718,13 @@ require_restart "$SRC_RST" "{case_name}"
 
 for CASE_DIR in {target_list}; do
 {runtime_setup}
+  TARGET_OUT="$OUT"
+  TARGET_RST="$TARGET_OUT/restart/{branch_year:04}-001-00000"
+  BACKUP_RST="${{TARGET_RST}}.cold_backup"
+  reject_links "$TARGET_RST" "$BACKUP_RST" "$TARGET_OUT/restart/const" "$TARGET_OUT/riverlake"
   if [ -n "$FIRST_YEAR" ]; then
     cp -f "$CASE_DIR/case_${{FIRST_YEAR}}.nml" "$CASE_DIR/case.nml"
   fi
-  TARGET_OUT="$CASE_DIR/out/{case_name}"
-  TARGET_RST="$TARGET_OUT/restart/{branch_year:04}-001-00000"
-  BACKUP_RST="${{TARGET_RST}}.cold_backup"
   mkdir -p "$TARGET_OUT/restart" "$TARGET_OUT/history" "$TARGET_OUT/.colm-spmd"
   ln -sfn "$SPINUP_OUT/landdata" "$TARGET_OUT/landdata"
   if [ -d "$SPINUP_OUT/riverlake" ] && [ ! -e "$TARGET_OUT/riverlake" ]; then
@@ -1658,7 +1739,7 @@ for CASE_DIR in {target_list}; do
   cp -a "$SRC_RST" "$TARGET_RST"
   rm -rf "$TARGET_OUT/history/"*
   rm -f "$TARGET_OUT/.colm-spmd/"endpoint-*
-  "$BIN/colm-rs" "$CASE_DIR" --land-cover {lc} "${{RUN_ARGS[@]}}" --preflight
+  "$BIN/colm-rs" "$CASE_DIR" --land-cover "$LAND_COVER" "${{RUN_ARGS[@]}}" --preflight
 done
 echo "[$(date)] Branch completed cleanly"
 "#,

@@ -84,6 +84,7 @@ const initial: AppState = {
   ) as AppState['projectRunSettings'],
   theme: readStored('colm-ui-theme') === 'dark' ? 'dark' : 'light',
   assistantOpen: readStored('colm-ui-assistant') !== 'false',
+  assistantDrawerOpen: false,
   assistantSettingsOpen: false,
   running: {},
   notices: [],
@@ -106,7 +107,7 @@ type AppContextValue = {
   refreshCases: () => Promise<void>;
   /** `null`：打开还没完成就被后来的页面切换或另一次打开取代了，界面以后来的为准，不算出错。 */
   openCase: (dir: string, tab?: AppState['caseTab']) => Promise<OpenedCase | null>;
-  refreshVersions: () => Promise<void>;
+  refreshVersions: (deleted?: VersionRef[]) => Promise<void>;
 };
 const Context = createContext<AppContextValue | null>(null);
 export const useApp = () => {
@@ -208,6 +209,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
           : official;
         const next = {
           ...old,
+          ...(old.route === 'resources' &&
+          changes.route &&
+          changes.route !== 'resources' &&
+          old.simulationReturn?.resourceHost !== undefined
+            ? {
+                simulationReturn: null,
+                ...(changes.route !== 'new-case' ? { newCaseSeed: null } : {}),
+              }
+            : {}),
           // 已显示的 notice 是渲染时定死的单语文案；切语言后无法原地重译，清掉比留着旧语言更诚实（A-08）。
           ...(changes.language !== undefined && changes.language !== old.language
             ? { notices: [], errorNotices: [] }
@@ -294,7 +304,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       openEpoch.current++;
       const cancelled = pendingOpen.current !== null;
       pendingOpen.current = null;
-      update({ route, ...(tab ? { caseTab: tab } : {}), ...(cancelled ? { busy: false } : {}) });
+      const from = current.current;
+      // 侧栏进入资源也要保留模拟页。页面内的配置按钮随后补充具体步骤和主机。
+      const setup =
+        route === 'resources' &&
+        (from.route === 'new-case' || (from.route === 'case' && from.caseTab === 'settings'))
+          ? {
+              route: from.route,
+              resourceHost:
+                from.route === 'case' ? (from.selectedCase?.profile.run_host ?? '') : '',
+            }
+          : null;
+      update({
+        route,
+        ...(setup ? { simulationReturn: setup } : {}),
+        ...(tab ? { caseTab: tab } : {}),
+        ...(cancelled ? { busy: false } : {}),
+      });
       return true;
     },
     [blocked, notify, update],
@@ -311,27 +337,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
       for (const entry of cases) if (entry.history_warning) notify(entry.history_warning, true);
     }
   }, [notify, update]);
-  const refreshVersions = useCallback(async () => {
-    const versions = await invokeJson<FrozenRevision[]>('model_list');
-    update((old) => {
-      const version = selectionAfterPrune(versions, [], old.versionRef);
-      const chosenVersion =
-        old.chosenVersion &&
-        versions.some(
-          (v) =>
-            v.version.id === old.chosenVersion?.id &&
-            v.version.revision === old.chosenVersion?.revision,
-        )
-          ? old.chosenVersion
-          : null;
-      return {
-        versions,
-        version,
-        ...(version ? { versionRef: version.version } : {}),
-        chosenVersion,
-      };
-    });
-  }, [update]);
+  const refreshVersions = useCallback(
+    async (deleted?: VersionRef[]) => {
+      const registry = await invokeJson<FrozenRevision[]>('model_list', {
+        registryOnly: true,
+      }).catch((error: unknown) => {
+        if (!deleted) throw error;
+        notify(
+          bilingual(
+            `已按删除结果更新列表，重新读取模型库失败：${error}`,
+            `Applied deletion results, but could not reload the registry: ${error}`,
+          ),
+          true,
+        );
+        return null;
+      });
+      update((old) => {
+        const versions = registry ?? withoutRevisions(old.versions, deleted ?? []);
+        const version = selectionAfterPrune(versions, [], old.versionRef);
+        const chosenVersion =
+          old.chosenVersion &&
+          versions.some(
+            (v) =>
+              v.version.id === old.chosenVersion?.id &&
+              v.version.revision === old.chosenVersion?.revision,
+          )
+            ? old.chosenVersion
+            : null;
+        return {
+          versions,
+          version,
+          ...(version ? { versionRef: version.version } : {}),
+          chosenVersion,
+        };
+      });
+    },
+    [notify, update],
+  );
   const openCase = useCallback(
     async (dir: string, tab: AppState['caseTab'] = 'settings') => {
       if (!dir) throw new Error(bilingual('请选择算例目录', 'Select a case directory.'));

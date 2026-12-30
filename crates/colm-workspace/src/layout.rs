@@ -482,7 +482,8 @@ impl Drop for InfoLock {
 /// → `Makeoptions.github`，官方 r99 实测），照样复制成链接；指向快照外面的（绝对路径或跳出去的 `..`）
 /// 拒绝，免得复制出指向别处的东西。
 fn copy_plain_tree(from: &Path, to: &Path) -> Result<()> {
-    copy_plain_tree_in(from, to, from)
+    let from = std::path::absolute(from)?;
+    copy_plain_tree_in(&from, to, &from)
 }
 
 fn copy_plain_tree_in(from: &Path, to: &Path, top: &Path) -> Result<()> {
@@ -497,14 +498,8 @@ fn copy_plain_tree_in(from: &Path, to: &Path, top: &Path) -> Result<()> {
         let target = to.join(entry.file_name());
         if kind.is_symlink() {
             let link = std::fs::read_link(entry.path())?;
-            let resolved = entry
-                .path()
-                .parent()
-                .map(|parent| parent.join(&link))
-                .and_then(|path| std::path::absolute(path).ok())
-                .map(|path| normalize(&path));
             ensure!(
-                link.is_relative() && resolved.is_some_and(|path| path.starts_with(normalize(top))),
+                link.is_relative() && normalize(&from.join(&link)).starts_with(normalize(top)),
                 "source snapshot has a symbolic link that leaves it: {}",
                 entry.path().display()
             );

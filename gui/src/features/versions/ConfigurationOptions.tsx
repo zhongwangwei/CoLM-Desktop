@@ -914,7 +914,12 @@ export default function ConfigurationOptions({
     ? []
     : materialSetupIssues(checkedMaterialOverlay, familyContext);
   const materialValid = !definitionError && !materialTooLarge && materialIssues.length === 0;
+  const isotopeMixingVisible =
+    process === 'material' &&
+    (currentIsotope === true || table.some((row) => row.TYPES.trim().toLowerCase() === 'isotope'));
+  const mixingId = 'configuration-aquifer-mixing';
   const canSave =
+    (!isotopeMixingVisible || inputs[`${sourceKey}:${mixingId}`] === undefined) &&
     ready &&
     !error &&
     materials === null &&
@@ -1176,21 +1181,25 @@ export default function ConfigurationOptions({
   // 尚未保存为 true 时把它标成 hidden（“只有水同位素使用”），对话框里本来没有
   // 输入框。选中同位素族时在这里显式渲染，默认 1000 mm 测试值（历史设计），
   // 用户可改；不渲染就会首次启用时被自身校验卡死（实测 2026-11-12）。
-  const isotopeMixingVisible =
-    process === 'material' &&
-    (currentIsotope === true || table.some((row) => row.TYPES.trim().toLowerCase() === 'isotope'));
   const aquiferMixing =
     modelSettingValue(overlay, AQUIFER_MIXING_WATER) ??
     values.fields.find((field) => field.name === AQUIFER_MIXING_WATER)?.configured_value ??
     values.fields.find((field) => field.name === AQUIFER_MIXING_WATER)?.built_in_default ??
     AQUIFER_MIXING_WATER_TEST_MM;
-  const setAquiferMixing = (value: string) =>
+  const mixingText = inputs[`${sourceKey}:${mixingId}`] ?? aquiferMixing;
+  const setAquiferMixing = (value: string) => {
     write(() => setModelOption(overlay, fields, AQUIFER_MIXING_WATER, value));
+    setInputs((previous) => {
+      const next = { ...previous };
+      delete next[`${sourceKey}:${mixingId}`];
+      return next;
+    });
+  };
   if (isotopeMixingVisible)
     controls.push({
-      id: 'configuration-aquifer-mixing',
+      id: mixingId,
       label: t('含水层混合水量（mm）', 'Aquifer mixing water (mm)'),
-      value: aquiferMixing,
+      value: mixingText,
       type: 'text',
       disabled: locked || !ready,
       set: (value) => {
@@ -1208,11 +1217,20 @@ export default function ConfigurationOptions({
     >
       <Field label={t('含水层混合水量（mm）', 'Aquifer mixing water (mm)')}>
         <Input
-          id="configuration-aquifer-mixing"
+          id={mixingId}
           aria-label={t('含水层混合水量（mm）', 'Aquifer mixing water (mm)')}
-          value={aquiferMixing}
+          value={mixingText}
           disabled={locked || !ready}
-          onChange={(event) => setAquiferMixing(event.target.value)}
+          onChange={(event) => local(mixingId, event.target.value)}
+          onBlur={(event) => {
+            if (!locked && ready && inputs[`${sourceKey}:${mixingId}`] !== undefined) {
+              try {
+                setAquiferMixing(event.target.value);
+              } catch (e) {
+                setError(String(e));
+              }
+            }
+          }}
         />
       </Field>
       <small>

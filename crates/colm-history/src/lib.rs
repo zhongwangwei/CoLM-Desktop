@@ -642,7 +642,7 @@ impl History {
     }
     pub fn export_csv(&self, query: &Query) -> Result<String> {
         let mut out = String::from("operation_id,time_ms,kind,case_id,case_path,version_id,revision,host,location,status,duration_ms,initiator,parent_operation_id,source_reference,needs_reconciliation\r\n");
-        let grouped = query.group_runs && query.case_path.is_none();
+        let grouped = query.group_runs && !query.group_projects && query.case_path.is_none();
         if grouped {
             out.truncate(out.len() - 2);
             out.push_str(",run_id,member_count\r\n");

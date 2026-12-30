@@ -68,6 +68,7 @@ jobs:
         run: |
           PYTHONPATH=python python -m unittest discover -s python/tests
           python -m unittest discover -s gui/src-tauri/src -p 'test_station_table.py'
+          python scripts/test-prepare-cdr-datasets.py
       - name: Check OpenBench preparation scripts
         run: python scripts/test-bench-scripts.py
 

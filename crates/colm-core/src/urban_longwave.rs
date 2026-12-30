@@ -612,7 +612,7 @@ fn matrix_vector(matrix: [[f64; SURFACES]; SURFACES], vector: [f64; SURFACES]) -
 fn validate(input: UrbanLongwaveInput) -> Result<()> {
     ensure!(
         input.zenith_angle_radians.is_finite()
-            && input.zenith_angle_radians > 0.0
+            && input.zenith_angle_radians >= 0.0
             && input.zenith_angle_radians < std::f64::consts::FRAC_PI_2
             && input.building_height_to_length.is_finite()
             && input.building_height_to_length > 0.0

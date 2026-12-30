@@ -243,6 +243,9 @@ fn convert_into(
     let vector_wind = plan.slots.iter().any(|slot| slot.index == 5);
     let scalar_wind = !vector_wind && plan.slots.iter().any(|slot| slot.index == 6);
     for slot in &plan.slots {
+        if scalar_wind && slot.index == 6 {
+            crate::slots::check_scalar_wind(&fin, &slot.source_name)?;
+        }
         for name in std::iter::once(&slot.source_name).chain(&slot.also_add) {
             let variable = fin
                 .variable(name)
@@ -364,13 +367,20 @@ fn convert_into(
         let mut vals = if slot.index == 2 && (relative || deficit) {
             if staging {
                 let name = if relative { "RH" } else { "VPD" };
-                if sp.source_name != name && fin.variable(name).is_some() {
+                if sp.source_name != name
+                    && (fin.variable(name).is_some()
+                        || fin.variable(&format!("{name}_gapfill_qc")).is_some())
+                {
                     bail!("cannot preserve {} as {name}: the source already has a different {name} series", sp.source_name);
                 }
-                let mut aux = fout.add_variable::<f64>(name, &["time", "y", "x"])?;
-                aux.put_attribute("units", sp.source_units.as_str())?;
-                aux.set_fill_value(f64::NAN)?;
-                aux.put_values(&raw, ..)?;
+                write_humidity_support(
+                    &mut fout,
+                    name,
+                    &sp.source_name,
+                    &sp.source_units,
+                    raw.clone(),
+                    quality.as_deref(),
+                )?;
                 humidity = Some(name.to_owned());
             }
             let temperature = plan_slot_values(
@@ -569,7 +579,8 @@ fn convert_into(
         .collect();
     if scalar_wind {
         // Wind_N now holds speed. Copying the old vector or its QC would change its meaning.
-        consumed.extend(["Wind_E", "Wind_N"]);
+        consumed.extend(SLOTS[4].candidates.iter().copied());
+        consumed.extend(["Wind_N", "northward_wind"]);
     }
     let names: Vec<String> = fin.variables().map(|v| v.name()).collect();
     for name in names {
@@ -685,32 +696,42 @@ fn stage_humidity_fallback(
     } else {
         None
     };
-    write_humidity_fallback(
+    write_humidity_support(
         out,
         aux,
         source.as_deref().unwrap_or(name),
         units,
         values,
-        quality,
+        quality.as_deref(),
     )?;
     Ok(aux)
 }
 
-pub(crate) fn write_humidity_fallback<T: Into<i16>>(
+pub(crate) fn write_humidity_support<T: Copy + Into<i16>>(
     file: &mut netcdf::FileMut,
     reserved: &str,
     source: &str,
     units: &str,
     mut values: Vec<f64>,
-    quality: Option<Vec<T>>,
+    quality: Option<&[T]>,
 ) -> Result<()> {
-    // Upstream fills must never silently become measured support for another variable.
+    // Only observed humidity may support a later derivation with repaired T/P.
+    // Capture this source's flags before the Qair flags are merged with T/P.
     if let Some(flags) = quality {
-        for (value, code) in values.iter_mut().zip(flags) {
-            if code.into() != 0 {
+        let mut codes: Vec<i16> = flags.iter().copied().map(Into::into).collect();
+        for (value, code) in values.iter_mut().zip(&mut codes) {
+            if !value.is_finite() {
+                *code = i16::from(crate::gapfill::QC_UNRESOLVED);
+            }
+            if *code != i16::from(crate::gapfill::QC_OBSERVED) {
                 *value = f64::NAN;
             }
         }
+        let mut qc =
+            file.add_variable::<i16>(&format!("{reserved}_gapfill_qc"), &["time", "y", "x"])?;
+        qc.put_attribute("flag_values", vec![0i16, 1, 2, 3, 4, 5, 6, 9])?;
+        qc.put_attribute("flag_meanings", crate::gapfill::QC_MEANINGS)?;
+        qc.put_values(&codes, ..)?;
     }
     let mut aux = file.add_variable::<f64>(reserved, &["time", "y", "x"])?;
     aux.set_fill_value(f64::NAN)?;

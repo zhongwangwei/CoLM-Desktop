@@ -54,3 +54,18 @@ fn close(actual: f64, expected: f64) {
         "{actual} != {expected}"
     );
 }
+
+#[test]
+fn sealed_dry_road_has_no_moisture_exchange() {
+    let mut road = input();
+    road.cover_fraction[3] += road.cover_fraction[4];
+    road.cover_fraction[4] = 0.0;
+    road.impervious_surface_liquid_water_kg_m2 = 0.0;
+    road.impervious_surface_ice_kg_m2 = 0.0;
+    let state = urban_ground_flux(road).unwrap();
+    close(state.moisture_scale, 0.0);
+    close(
+        state.reference_specific_humidity,
+        road.reference_specific_humidity,
+    );
+}

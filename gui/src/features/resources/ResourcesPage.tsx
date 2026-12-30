@@ -33,6 +33,7 @@ import {
   localPathValues,
   type LocalPathKey,
   type Partition,
+  type ServerPreset,
   type Server,
   type ServerCase,
   type ResourceCheck,
@@ -44,6 +45,19 @@ import NavIcon from '../../components/NavIcon';
 import RemotePathBrowser from '../../components/RemotePathBrowser';
 import LiveServerLoad from '../runs/LiveServerLoad';
 import './resources-page.css';
+
+type ProbeRequest = { requestId: string; cancel?: Promise<string | undefined> };
+
+function loginKey(server: Server) {
+  return JSON.stringify([
+    server.host,
+    server.username,
+    server.port,
+    server.auth,
+    server.identity_file,
+  ]);
+}
+
 export default function ResourcesPage() {
   const { state, update, navigate } = useApp(),
     en = state.language === 'en',
@@ -53,6 +67,7 @@ export default function ResourcesPage() {
   const [savedLocal, setSavedLocal] = useState<DataDefaults>(localDefaults());
   const [servers, setServers] = useState<Server[]>([]),
     [aliases, setAliases] = useState<string[]>([]),
+    [aliasError, setAliasError] = useState(''),
     [editor, setEditor] = useState<Server | null>(null),
     [original, setOriginal] = useState<string | null>(null),
     [baseline, setBaseline] = useState(''),
@@ -63,6 +78,7 @@ export default function ResourcesPage() {
     [checkDetails, setCheckDetails] = useState(false),
     [maintenance, setMaintenance] = useState(false),
     [busy, setBusy] = useState(false),
+    [cancellableCheck, setCancellableCheck] = useState(''),
     [error, setError] = useState(''),
     [configLoaded, setConfigLoaded] = useState(false),
     [output, setOutput] = useState<Record<string, unknown>>({});
@@ -82,12 +98,13 @@ export default function ResourcesPage() {
     [remoteCase, setRemoteCase] = useState(''),
     [packageName, setPackageName] = useState('colm-core'),
     [changeKind, setChangeKind] = useState('refactor'),
-    // 服务器探测报回的 Slurm 分区（按服务器地址），给"分区"一栏做下拉；改设置不清空它。
-    [partitionsByHost, setPartitionsByHost] = useState<Record<string, Partition[]>>({}),
-    // 套用了哪个集群预设（只在这次编辑里记着，用来显示它的注意事项），以及检查连接后认出的集群。
-    [appliedPreset, setAppliedPreset] = useState(''),
-    [recognisedByHost, setRecognisedByHost] = useState<Record<string, string>>({});
-  const lock = useRef(false),
+    // 同一 SSH 别名的不同账号可能有不同的分区权限。
+    [hintsByLogin, setHintsByLogin] = useState<
+      Record<string, { partitions: Partition[]; recognised: ServerPreset | null }>
+    >({}),
+    [appliedPreset, setAppliedPreset] = useState('');
+  const activeCheck = useRef<ProbeRequest | null>(null),
+    lock = useRef(false),
     epoch = useRef({ active: false }),
     initialized = useRef(false),
     refreshQueue = useRef<Promise<void>>(Promise.resolve());
@@ -124,15 +141,33 @@ export default function ResourcesPage() {
               : null;
   }
   useNavigationGuard(navigationReason);
-  function clearFeedback() {
-    setOutput((current) => {
-      const next = { ...current };
-      delete next.save;
-      delete next.credentials;
-      delete next[`scheduler:${selected}`];
-      return next;
-    });
-  }
+  const clearMaintenance = useCallback(() => {
+    setJob('');
+    setWorkspace('');
+    setSnapshot('');
+    setRemoteCase('');
+    setPreset('default');
+    setAction('test');
+    setPackageName('colm-core');
+    setChangeKind('refactor');
+  }, []);
+  const clearFeedback = useCallback(
+    (selection: string) => {
+      clearMaintenance();
+      setAppliedPreset('');
+      setOutput((current) => {
+        const next = { ...current };
+        delete next.save;
+        delete next.credentials;
+        delete next.case;
+        delete next['kind-paths'];
+        delete next[`scheduler:${selection}`];
+        delete next[`maintenance:${selection}`];
+        return next;
+      });
+    },
+    [clearMaintenance],
+  );
   function selectResource(server: Server | null) {
     const reason = navigationReason();
     if (reason) {
@@ -140,13 +175,12 @@ export default function ResourcesPage() {
       return;
     }
     setSelected(server ? `server:${server.host}` : 'local');
-    setAppliedPreset('');
     setOriginal(server?.host ?? null);
     setEditor(server ? structuredClone(server) : null);
     setBaseline(server ? JSON.stringify(server) : '');
     setPassword('');
     setError('');
-    clearFeedback();
+    clearFeedback(selected);
     setCheckDetails(false);
     setDirectories(false);
     setAdvanced(false);
@@ -159,13 +193,12 @@ export default function ResourcesPage() {
       return;
     }
     const next = newServer();
-    setAppliedPreset('');
     setSelected('new');
     setOriginal(null);
     setEditor(next);
     setBaseline('');
     setPassword('');
-    clearFeedback();
+    clearFeedback(selected);
     setCheckDetails(false);
     setDirectories(false);
     setAdvanced(false);
@@ -180,7 +213,7 @@ export default function ResourcesPage() {
     setOriginal(saved?.host ?? null);
     setPassword('');
     setError('');
-    clearFeedback();
+    clearFeedback(selected);
   }
   const refresh = useCallback(async () => {
     const token = epoch.current;
@@ -221,6 +254,8 @@ export default function ResourcesPage() {
           const current = editorRef.current;
           if (current.original !== null && !current.dirty) {
             const fresh = config.servers.find((server) => server.host === current.original);
+            if (JSON.stringify(fresh) !== current.baseline)
+              clearFeedback(`server:${current.original}`);
             setEditor(fresh ? structuredClone(fresh) : null);
             setBaseline(fresh ? JSON.stringify(fresh) : '');
             setOriginal(fresh?.host ?? null);
@@ -229,14 +264,23 @@ export default function ResourcesPage() {
         }
         // The servers are all this page needs: compute resources do not depend on which project is
         // open, so nothing of the project is read here.
-        setBusy(false);
-        const hosts = await invokeJson<string[]>('remote_ssh_hosts');
-        if (!token.active || token !== epoch.current) return;
-        setAliases(hosts);
+        // SSH 别名只是输入建议。迟到的结果不能解除随后发起的保存操作的 busy。
+        void invokeJson<string[]>('remote_ssh_hosts').then(
+          (hosts) => {
+            if (!token.active || refreshQueue.current !== pending) return;
+            setAliases(hosts);
+            setAliasError('');
+          },
+          (error) => {
+            if (!token.active || refreshQueue.current !== pending) return;
+            setAliases([]);
+            setAliasError(String(error));
+          },
+        );
       });
     refreshQueue.current = pending;
     return pending;
-  }, [state.simulationReturn?.resourceHost]);
+  }, [state.simulationReturn?.resourceHost, clearFeedback]);
 
   useEffect(() => {
     const token = { active: true };
@@ -304,7 +348,12 @@ export default function ResourcesPage() {
         ? { ...server, kind_paths: servers.find((old) => old.host === original)?.kind_paths }
         : server,
     );
-    await invoke('remote_save_config', { config: { servers: next } });
+    const renamedFrom =
+      original && original !== editor.host ? { [editor.host]: original } : undefined;
+    await invoke('remote_save_config', {
+      config: { servers: next },
+      ...(renamedFrom ? { renamedFrom } : {}),
+    });
     setServers(next);
     setOriginal(editor.host);
     setSelected(`server:${editor.host}`);
@@ -329,6 +378,7 @@ export default function ResourcesPage() {
       await invoke('remote_save_config', { config: { servers: next } });
       setServers(next);
       if (original === host) {
+        clearFeedback(selected);
         setSelected('local');
         setEditor(null);
         setOriginal(null);
@@ -337,6 +387,34 @@ export default function ResourcesPage() {
       }
       setDeletingServer(null);
     });
+  }
+  function beginCheck(): ProbeRequest {
+    const request = { requestId: crypto.randomUUID() };
+    activeCheck.current = request;
+    setCancellableCheck(request.requestId);
+    return request;
+  }
+  function cancelCheck() {
+    const request = activeCheck.current;
+    if (!request || request.cancel || request.requestId !== cancellableCheck) return;
+    setCancellableCheck('');
+    request.cancel = invoke<number>('remote_probe_cancel', { requestId: request.requestId }).then(
+      () => undefined,
+      (cause) => {
+        const message = t('取消检查失败', 'Could not cancel check') + ' · ' + String(cause);
+        setError(message);
+        return message;
+      },
+    );
+  }
+  async function finishCheck(request: ProbeRequest) {
+    activeCheck.current = null;
+    setCancellableCheck('');
+    if (!request.cancel) return;
+    // Zero stopped processes may mean that registration is still pending.
+    const error = await request.cancel;
+    await invoke('remote_probe_finish', { requestId: request.requestId });
+    throw new Error(error ?? t('检查已取消', 'Check cancelled'));
   }
   async function checkConnection() {
     if (!editor) return;
@@ -347,30 +425,50 @@ export default function ResourcesPage() {
       configuration,
       checked_at: new Date().toISOString(),
     };
+    const request = beginCheck();
     try {
-      result.probe = await invokeJson<ResourceCheck['probe']>('remote_probe', { server });
-      rememberPartitions(server.host, result.probe);
-    } catch (error) {
-      result.probe_error = String(error);
-    }
-    if (result.probe && !result.probe.configuration_error) {
       try {
-        result.engines = await invokeJson<ResourceCheck['engines']>('remote_engines', { server });
+        result.probe = await invokeJson<ResourceCheck['probe']>('remote_probe', {
+          server,
+          requestId: request.requestId,
+        });
       } catch (error) {
-        result.engine_error = String(error);
+        result.probe_error = String(error);
+      }
+      if (result.probe && !result.probe.configuration_error && !request.cancel) {
+        try {
+          result.engines = await invokeJson<ResourceCheck['engines']>('remote_engines', {
+            server,
+            requestId: request.requestId,
+          });
+        } catch (error) {
+          result.engine_error = String(error);
+        }
+      }
+    } finally {
+      await finishCheck(request);
+    }
+    const recognised = recognisedPreset(result.probe);
+    if (token.active && token === epoch.current) rememberHints(server, result.probe, recognised);
+    const summary = resourceCheckSummary(server, result, en);
+    let prefilled;
+    if (result.probe?.hostname && token.active && token === epoch.current) {
+      const next = prefillServerPaths(server, recognised);
+      const after = JSON.stringify(next);
+      if (after !== configuration) {
+        prefilled = after;
+        setEditor((current) => (JSON.stringify(current) === configuration ? next : current));
       }
     }
-    if (result.probe?.hostname && token.active && token === epoch.current) {
-      const next = prefillServerPaths(server, recognisedPreset(result.probe));
-      setEditor((current) => (JSON.stringify(current) === configuration ? next : current));
-    }
-    const summary = resourceCheckSummary(server, result, en);
     return {
       ...result,
+      prefilled,
       ok:
+        !prefilled &&
         [summary.ssh, summary.engine, summary.directory, summary.mapping].every(
           (item) => item.state === 'success',
-        ) && !result.probe?.problems?.length,
+        ) &&
+        !result.probe?.problems?.length,
     };
   }
   async function pickIdentity() {
@@ -386,8 +484,16 @@ export default function ResourcesPage() {
     const server = structuredClone(editor),
       configuration = JSON.stringify(server),
       token = epoch.current;
-    const probe = await invokeJson<ResourceCheck['probe']>('remote_probe', { server });
-    rememberPartitions(server.host, probe);
+    const request = beginCheck();
+    let probe: ResourceCheck['probe'];
+    try {
+      probe = await invokeJson<ResourceCheck['probe']>('remote_probe', {
+        server,
+        requestId: request.requestId,
+      });
+    } finally {
+      await finishCheck(request);
+    }
     if (
       !probe?.hostname ||
       !Array.isArray(probe.schedulers) ||
@@ -396,10 +502,12 @@ export default function ResourcesPage() {
       throw new Error(
         t('服务器未返回有效的调度器识别结果。', 'Invalid scheduler detection response.'),
       );
+    const recognised = recognisedPreset(probe);
+    if (token.active && token === epoch.current) rememberHints(server, probe, recognised);
     const schedulers = [...new Set(probe.schedulers)];
     const next = prefillServerPaths(
       schedulers.length === 1 ? { ...server, scheduler: schedulers[0] } : server,
-      recognisedPreset(probe),
+      recognised,
     );
     if (token.active && token === epoch.current && JSON.stringify(next) !== configuration) {
       setEditor((current) => (JSON.stringify(current) === configuration ? next : current));
@@ -422,20 +530,35 @@ export default function ResourcesPage() {
     return t('后端已连接', 'Backend connected');
   }
   function editServer(server: Server) {
+    // 已输入的密码只属于原先的 SSH 登录目标，套用服务器案例也要经过这里。
+    const changedLogin =
+      editor &&
+      (server.host !== editor.host ||
+        server.username !== editor.username ||
+        server.port !== editor.port);
+    if (changedLogin) {
+      setPassword('');
+      clearMaintenance();
+    }
     setEditor(server);
     setOutput((current) => {
       const next = { ...current };
+      delete next.save;
+      delete next.case;
+      if (changedLogin || server.auth !== editor?.auth) delete next.credentials;
+      if (changedLogin) delete next[`maintenance:${selected}`];
       delete next[`check:${selected}`];
       delete next[`scheduler:${selected}`];
       return next;
     });
   }
-  function rememberPartitions(host: string, probe: ResourceCheck['probe']) {
-    const recognised = recognisedPreset(probe);
-    if (recognised) setRecognisedByHost((current) => ({ ...current, [host]: recognised.id }));
-    const partitions = probe?.partitions;
-    if (Array.isArray(partitions) && partitions.length)
-      setPartitionsByHost((current) => ({ ...current, [host]: partitions }));
+  function rememberHints(
+    server: Server,
+    probe: ResourceCheck['probe'],
+    recognised: ServerPreset | null,
+  ) {
+    const partitions = Array.isArray(probe?.partitions) ? probe.partitions : [];
+    setHintsByLogin((current) => ({ ...current, [loginKey(server)]: { partitions, recognised } }));
   }
   function applyPreset(id: string) {
     setAppliedPreset(id);
@@ -545,6 +668,9 @@ export default function ResourcesPage() {
     return t('密码已登记到本次会话', 'Password registered for this session');
   }
   const selectedServer = servers.find((server) => server.host === original);
+  const workspaceName = workspace.trim();
+  const jobId = job.trim();
+  const workspaceDisabled = busy || dirty || !workspaceName;
   const detection = output[`scheduler:${selected}`] as
     { configuration: string; schedulers: string[]; unverifiedQsub: boolean } | undefined;
   const schedulerDetection =
@@ -558,6 +684,7 @@ export default function ResourcesPage() {
   };
   const checkResult = output[`check:${selected}`] as ResourceCheck | undefined;
   const check = editor ? resourceCheckSummary(editor, checkResult, en) : null;
+  const pathsChanged = editor && checkResult?.prefilled === JSON.stringify(editor);
   const checkEvidence =
     check?.checkedAt && checkResult
       ? {
@@ -619,7 +746,13 @@ export default function ResourcesPage() {
         'Nodes (empty or 0 = automatic; fill only to force how many nodes a run takes)',
       ),
     ],
-    ['fetch_vars', t('取回变量', 'Fetch variables')],
+    [
+      'fetch_vars',
+      t(
+        '取回变量（用逗号分隔，留空取回完整历史）',
+        'Fetch variables (comma-separated, blank for full history)',
+      ),
+    ],
     [
       'env_script',
       t(
@@ -642,7 +775,8 @@ export default function ResourcesPage() {
         set: (v) => editField(key, v),
       }))
     : [];
-  const partitions = editor ? (partitionsByHost[editor.host] ?? []) : [];
+  const hints = editor ? hintsByLogin[loginKey(editor)] : undefined;
+  const partitions = hints?.partitions ?? [];
   const partitionAt = guideFields.findIndex((item) => item.id === 'resource-partition');
   if (editor && partitions.length && partitionAt >= 0) {
     const chosen = editor.partition;
@@ -1003,7 +1137,17 @@ export default function ResourcesPage() {
           run={addServer}
         />
       </header>
-      {busy && <Notice>{t('操作进行中…', 'Operation in progress…')}</Notice>}
+      {busy && (
+        <Notice>
+          {t('操作进行中…', 'Operation in progress…')}
+          {cancellableCheck && (
+            <>
+              {' '}
+              <Button onClick={cancelCheck}>{t('取消检查', 'Cancel check')}</Button>
+            </>
+          )}
+        </Notice>
+      )}
       {serverConflict && (
         <Notice tone="warning">
           {t(
@@ -1143,12 +1287,7 @@ export default function ResourcesPage() {
                   action={`resource-local-pick-${key}`}
                   label={`${t('选择', 'Choose')} ${label}`}
                   disabled={busy}
-                  run={() =>
-                    pickLocalData(key).catch((e) => {
-                      setError(String(e));
-                      throw e;
-                    })
-                  }
+                  run={() => execute('pick-local', () => pickLocalData(key))}
                 />
               </div>
             ))}
@@ -1234,6 +1373,15 @@ export default function ResourcesPage() {
               </div>
             </div>
           </div>
+          {aliasError && (
+            <Notice tone="warning">
+              {t(
+                '无法读取 SSH 别名，可直接填写服务器地址。',
+                'Could not load SSH aliases. Enter the server address directly.',
+              )}{' '}
+              {aliasError}
+            </Notice>
+          )}
           <datalist id="ssh-aliases">
             {aliases.map((alias) => (
               <option key={alias} value={alias} />
@@ -1242,9 +1390,7 @@ export default function ResourcesPage() {
           {(() => {
             const applied = SERVER_PRESETS.find((preset) => preset.id === appliedPreset);
             const appliedCase = serverCases.find((item) => `case:${item.id}` === appliedPreset);
-            const recognised = SERVER_PRESETS.find(
-              (preset) => preset.id === recognisedByHost[editor.host],
-            );
+            const recognised = hints?.recognised;
             return (
               <>
                 {recognised && recognised.id !== appliedPreset && (
@@ -1380,6 +1526,7 @@ export default function ResourcesPage() {
           {/* 已保存的服务器才读：新填的地址还没连通过，读负载只会报错。 */}
           {selectedServer && (
             <LiveServerLoad
+              key={loginKey(selectedServer)}
               host={selectedServer.host}
               partition={selectedServer.partition}
               en={en}
@@ -1425,7 +1572,7 @@ export default function ResourcesPage() {
                 action="resource-check"
                 label={t('检查连接', 'Check connection')}
                 variant={dirty ? 'secondary' : 'primary'}
-                disabled={busy || !editor.host}
+                disabled={busy || !editor.host || !!password}
                 run={() => execute(`check:${selected}`, checkConnection)}
               />
               <ActionButton
@@ -1460,6 +1607,22 @@ export default function ResourcesPage() {
                   <small key={key}>{String(output[key])}</small>
                 ))}
             </div>
+            {password && (
+              <Notice tone="warning">
+                {t(
+                  '密码尚未登记。请先点击“登记密码”（或清空密码框），再检查连接或保存设置。',
+                  'Password not registered yet. Click Register password (or clear the field) before checking the connection or saving.',
+                )}
+              </Notice>
+            )}
+            {pathsChanged && (
+              <Notice>
+                {t(
+                  'SSH 连接成功，已自动填入默认路径。请核对路径后再次检查连接。',
+                  'SSH connected. Review the suggested default paths and check the connection again.',
+                )}
+              </Notice>
+            )}
             {check?.checkedAt &&
               [
                 checkResult?.probe_error,
@@ -1635,11 +1798,11 @@ export default function ResourcesPage() {
                   action="resource-workspace-submit"
                   label={t('提交远程检查', 'Submit remote check')}
                   kind="commit"
-                  disabled={busy || dirty || !workspace}
+                  disabled={workspaceDisabled}
                   run={() =>
                     execute(`maintenance:${selected}`, () =>
                       invokeJson('workspace_remote', {
-                        name: workspace,
+                        name: workspaceName,
                         operation: 'submit',
                         host: selectedServer.host,
                         request: remoteCheckRequest(
@@ -1656,13 +1819,12 @@ export default function ResourcesPage() {
                 <ActionButton
                   action="resource-workspace-list"
                   label={t('列出任务', 'List jobs')}
-                  disabled={busy || dirty || !workspace}
+                  disabled={workspaceDisabled}
                   run={() =>
                     execute(`maintenance:${selected}`, () =>
                       invokeJson('workspace_remote', {
-                        name: workspace,
+                        name: workspaceName,
                         operation: 'list',
-                        job: job || null,
                       }),
                     )
                   }
@@ -1670,13 +1832,13 @@ export default function ResourcesPage() {
                 <ActionButton
                   action="resource-workspace-status"
                   label={t('查看任务状态', 'View job status')}
-                  disabled={busy || dirty || !workspace}
+                  disabled={workspaceDisabled || !jobId}
                   run={() =>
                     execute(`maintenance:${selected}`, () =>
                       invokeJson('workspace_remote', {
-                        name: workspace,
+                        name: workspaceName,
                         operation: 'status',
-                        job: job || null,
+                        job: jobId,
                       }),
                     )
                   }
@@ -1685,13 +1847,13 @@ export default function ResourcesPage() {
                   action="resource-workspace-fetch"
                   label={t('取回任务结果', 'Fetch job results')}
                   kind="commit"
-                  disabled={busy || dirty || !workspace || !job}
+                  disabled={workspaceDisabled || !jobId}
                   run={() =>
                     execute(`maintenance:${selected}`, () =>
                       invokeJson('workspace_remote', {
-                        name: workspace,
+                        name: workspaceName,
                         operation: 'fetch',
-                        job: job || null,
+                        job: jobId,
                       }),
                     )
                   }
@@ -1700,13 +1862,13 @@ export default function ResourcesPage() {
                   action="resource-workspace-cancel"
                   label={t('停止任务', 'Stop job')}
                   kind="commit"
-                  disabled={busy || dirty || !workspace || !job}
+                  disabled={workspaceDisabled || !jobId}
                   run={() =>
                     execute(`maintenance:${selected}`, () =>
                       invokeJson('workspace_remote', {
-                        name: workspace,
+                        name: workspaceName,
                         operation: 'cancel',
-                        job: job || null,
+                        job: jobId,
                       }),
                     )
                   }

@@ -103,10 +103,16 @@ fn leafless_high_resolution_cold_start_reduces_ground_absorption_once() {
 
 #[test]
 fn uniform_spectrum_reduces_to_the_shared_pft_two_stream_solution() {
+    for wet in [0.0, 0.35] {
+        check_uniform_spectrum_reduces_to_the_shared_pft_two_stream_solution(wet);
+    }
+}
+
+fn check_uniform_spectrum_reduces_to_the_shared_pft_two_stream_solution(wet: f64) {
     let optics = LeafOptics {
         chil: 0.01,
-        reflectance: [[0.10, 0.16], [0.45, 0.39]],
-        transmittance: [[0.07, 0.001], [0.25, 0.001]],
+        reflectance: [[0.10, 0.16]; 2],
+        transmittance: [[0.07, 0.001]; 2],
     };
     let mut reflectance = Vec::with_capacity(HIGH_RES_WAVELENGTHS * 2);
     let mut transmittance = Vec::with_capacity(HIGH_RES_WAVELENGTHS * 2);
@@ -124,10 +130,10 @@ fn uniform_spectrum_reduces_to_the_shared_pft_two_stream_solution() {
         },
         0.2,
         0.45,
-        0.0,
+        wet,
         0.5,
         &ground,
-        false,
+        wet > 0.0,
     )
     .unwrap();
     let broadband = cold_start_pft_broadband_radiation_with_snow(
@@ -143,24 +149,25 @@ fn uniform_spectrum_reduces_to_the_shared_pft_two_stream_solution() {
         optics,
         0.2,
         0.45,
-        0.0,
+        wet,
         0.5,
-        false,
+        wet > 0.0,
         0.0,
         0.0,
         273.16,
     )
     .unwrap();
     for wavelength in [0, 29, HIGH_RES_WAVELENGTHS - 1] {
+        let band = usize::from(wavelength >= 29);
         for incidence in 0..2 {
             let index = wavelength * 2 + incidence;
             assert!(
-                (high_res.sunlit_absorption[index] - broadband.sunlit_absorption[0][incidence])
+                (high_res.sunlit_absorption[index] - broadband.sunlit_absorption[band][incidence])
                     .abs()
                     < 1.0e-12
             );
             assert!(
-                (high_res.shaded_absorption[index] - broadband.shaded_absorption[0][incidence])
+                (high_res.shaded_absorption[index] - broadband.shaded_absorption[band][incidence])
                     .abs()
                     < 1.0e-12
             );
@@ -172,10 +179,16 @@ fn uniform_spectrum_reduces_to_the_shared_pft_two_stream_solution() {
 
 #[test]
 fn lct_high_resolution_solver_matches_the_broadband_two_stream_kernel() {
+    for wet in [0.0, 0.35] {
+        check_lct_high_resolution_solver_matches_the_broadband_two_stream_kernel(wet);
+    }
+}
+
+fn check_lct_high_resolution_solver_matches_the_broadband_two_stream_kernel(wet: f64) {
     let optics = LeafOptics {
         chil: 0.01,
-        reflectance: [[0.10, 0.16], [0.45, 0.39]],
-        transmittance: [[0.07, 0.001], [0.25, 0.001]],
+        reflectance: [[0.10, 0.16]; 2],
+        transmittance: [[0.07, 0.001]; 2],
     };
     let mut reflectance = Vec::with_capacity(HIGH_RES_WAVELENGTHS * 2);
     let mut transmittance = Vec::with_capacity(HIGH_RES_WAVELENGTHS * 2);
@@ -193,10 +206,10 @@ fn lct_high_resolution_solver_matches_the_broadband_two_stream_kernel() {
         },
         0.2,
         0.45,
-        0.0,
+        wet,
         0.5,
         &ground,
-        false,
+        wet > 0.0,
         false,
     )
     .unwrap();
@@ -213,27 +226,28 @@ fn lct_high_resolution_solver_matches_the_broadband_two_stream_kernel() {
         optics,
         0.2,
         0.45,
-        0.0,
+        wet,
         0.5,
         true,
         false,
-        false,
+        wet > 0.0,
         0.0,
         0.0,
         273.16,
     )
     .unwrap();
     for wavelength in [0, 29, HIGH_RES_WAVELENGTHS - 1] {
+        let band = usize::from(wavelength >= 29);
         for incidence in 0..2 {
             let index = wavelength * 2 + incidence;
-            assert!((high_res.albedo[index] - broadband.albedo[0][incidence]).abs() < 1.0e-12);
+            assert!((high_res.albedo[index] - broadband.albedo[band][incidence]).abs() < 1.0e-12);
             assert!(
-                (high_res.sunlit_absorption[index] - broadband.sunlit_absorption[0][incidence])
+                (high_res.sunlit_absorption[index] - broadband.sunlit_absorption[band][incidence])
                     .abs()
                     < 1.0e-12
             );
             assert!(
-                (high_res.shaded_absorption[index] - broadband.shaded_absorption[0][incidence])
+                (high_res.shaded_absorption[index] - broadband.shaded_absorption[band][incidence])
                     .abs()
                     < 1.0e-12
             );

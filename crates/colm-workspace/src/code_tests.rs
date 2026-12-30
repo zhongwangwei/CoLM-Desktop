@@ -51,6 +51,17 @@ fn reading_is_confined_to_the_workspace_and_capped() {
         "a directory is not a file"
     );
     assert!(read_lines(&ws, "nope.rs", 1, 5).is_err());
+    let golden = ws.src().join("oracle/golden");
+    std::fs::create_dir_all(&golden).unwrap();
+    std::fs::write(golden.join("sample.txt"), "public").unwrap();
+    assert!(resolve(&ws, "oracle/golden/sample.txt").is_ok());
+    assert!(resolve(&ws, "oracle/golden/../golden/sample.txt").is_err());
+    #[cfg(unix)]
+    {
+        std::fs::write(ws.src().join(".git/fixture"), "private").unwrap();
+        std::os::unix::fs::symlink(".git/fixture", ws.src().join("internal-link")).unwrap();
+        assert!(resolve(&ws, "internal-link").is_err());
+    }
     // 一次最多 400 行。
     let long: String = (1..=1000).map(|i| format!("line {i}\n")).collect();
     std::fs::write(ws.src().join("long.txt"), long).unwrap();

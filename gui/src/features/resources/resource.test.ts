@@ -29,6 +29,35 @@ test('server edits preserve others and reject duplicate host', () => {
   assert.equal('password' in newServer(), false);
 });
 
+test('path mappings compare CLI-normalized prefixes and reject ambiguous sources per server', () => {
+  for (const [local, normalized] of [
+    [' C:\\data\\ ', 'C:/data'],
+    ['/data///', '/data'],
+    ['/', '/'],
+  ]) {
+    const server = { ...newServer(), host: 'a', maps: [{ local, remote: '/srv/inputs/' }] };
+    const check: ResourceCheck = {
+      configuration: JSON.stringify(server),
+      checked_at: '2026-10-12T05:00:00Z',
+      probe: {
+        maps: [
+          { local: normalized, remote: '/srv/inputs', local_exists: true, remote_exists: true },
+        ],
+      },
+    };
+    assert.equal(resourceCheckSummary(server, check).mapping.state, 'success');
+    const withMap = (prefix: string) => ({
+      ...server,
+      maps: [...server.maps, { local: prefix, remote: '/srv/other' }],
+    });
+    assert.throws(() => replaceServer([], null, withMap(normalized)));
+    assert.doesNotThrow(() =>
+      replaceServer([], null, withMap(normalized === '/' ? '/nested' : normalized + '/nested')),
+    );
+    assert.doesNotThrow(() => replaceServer([server], null, { ...server, host: 'b' }));
+  }
+});
+
 test('remote verification requires actual case and uses explicit test kind', () => {
   assert.throws(() => remoteCheckRequest('verify', 'default', '', 'colm-core', 'refactor'));
   assert.deepEqual(remoteCheckRequest('test', 'default', '', 'colm-core', 'refactor'), {
@@ -343,7 +372,7 @@ test('a preset fills scheduling settings and only the data folders still empty',
     [next.host, next.username, next.root, next.auth],
     ['land02', 'me', '/tera11/me/colm', mine.auth],
   );
-  assert.deepEqual([next.scheduler, next.partition, next.cores_per_node], ['slurm', 'first', 48]);
+  assert.deepEqual([next.scheduler, next.partition, next.cores_per_node], ['slurm', 'first', 64]);
   assert.equal(next.rawdata_dir, '/my/rawdata', 'a folder the user set is kept');
   assert.equal(next.runtime_dir, '/shr03/CoLMruntime');
 });
@@ -369,7 +398,7 @@ test('the LAND preset recognises the current login node with only its first part
     recognisedPreset({
       hostname: 'land02',
       schedulers: ['slurm'],
-      queues: ['first', 'second', 'largemem'],
+      queues: ['first', 'old', 'h3c'],
     })?.id,
     'land',
   );

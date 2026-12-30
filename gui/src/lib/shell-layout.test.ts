@@ -11,6 +11,7 @@ import {
   NAV_WIDTH_NARROW,
   NAV_WIDTH_RAIL,
   NAV_WIDTH_WIDE,
+  assistantOpenKey,
   drawerEscapeCloses,
   shellLayout,
   type ShellLayoutInput,
@@ -121,7 +122,26 @@ test('assistant width inputs are clamped and invalid sizes do not produce negati
   assert.equal(broken.sidebarWidth, NAV_WIDTH_NARROW);
 });
 
-test('below 232/208px the full navigation stays selected while the column math still adds up', () => {
+test('the compact rail and drawer do not overwrite wide-window preferences', () => {
+  for (const width of [480, 683, 819, 959]) {
+    assert.equal(at(width).nav, 'rail');
+    assert.equal(at(width).mainWidth, width - NAV_WIDTH_RAIL);
+    assert.equal(at(width, { navCollapsed: false }).nav, 'full');
+  }
+  assert.equal(at(960).nav, 'full');
+  assert.equal(assistantOpenKey(1100), 'assistantDrawerOpen');
+  assert.equal(assistantOpenKey(1101), 'assistantOpen');
+});
+
+test('the root, remote browser and batch cards fit their actual containers', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /body\s*\{[^}]*min-width:\s*960px/);
+  assert.doesNotMatch(css, /\.dialog-content\.remote-browser\s*\{[^}]*overflow:\s*hidden/);
+  assert.doesNotMatch(css, /\.remote-browser-list\s*\{[^}]*min-height:\s*220px/);
+  assert.match(css, /\.batch-tiles\s*\{[^}]*repeat\(auto-fit,/);
+});
+
+test('the full navigation and the rail both keep the column math consistent', () => {
   for (const width of [960, 1024, 1100, 1101, 1240, 1280, 1440, 1920]) {
     const closed = at(width);
     assert.equal(closed.sidebarWidth + closed.mainWidth, width);
@@ -137,6 +157,8 @@ test('Escape only closes the drawer when no dialog already handled the key', () 
   assert.equal(drawerEscapeCloses({ key: 'Enter' }, true), false);
   // Radix 对话框在 document 捕获阶段处理 Escape 时会 preventDefault：抽屉不能跟着关。
   assert.equal(drawerEscapeCloses({ key: 'Escape', defaultPrevented: true }, true), false);
+  assert.equal(drawerEscapeCloses({ key: 'Escape', isComposing: true }, true), false);
+  assert.equal(drawerEscapeCloses({ key: 'Escape', keyCode: 229 }, true), false);
 });
 
 test('styles.css exposes the U-06 classes without shrinking fonts', () => {
@@ -230,12 +252,17 @@ test('AppShell renders the computed mode classes, CSS variables and toolbar togg
 test('AppShell hides the splitter and shows the drawer only for overlay layouts', () => {
   const narrowOpen = renderShell({ width: 960, assistantOpen: true });
   assert.match(narrowOpen, /assistant-drawer-backdrop/);
+  assert.match(narrowOpen, /<main[^>]* inert/);
+  assert.match(narrowOpen, /id="app-sidebar"[^>]* inert/);
+  assert.match(narrowOpen, /aria-controls="assistant-pane"/);
   const narrowClosed = renderShell({ width: 960, assistantOpen: false });
   assert.doesNotMatch(narrowClosed, /assistant-drawer-backdrop/);
+  assert.doesNotMatch(narrowClosed, / inert/);
   assert.match(narrowClosed, /id="assistant-pane"[^>]*hidden/);
   const wideColumn = renderShell({ width: 1440, assistantOpen: true });
   assert.match(wideColumn, /class="assistant-splitter"/);
   assert.doesNotMatch(wideColumn, /assistant-drawer-backdrop/);
+  assert.doesNotMatch(wideColumn, / inert/);
 });
 
 test('navigation rail marks the shell, keeps keyboard names and exposes bilingual labels', () => {

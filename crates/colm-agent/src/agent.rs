@@ -23,6 +23,19 @@ pub enum Decision {
 /// 审批来源：GUI（经 stdio）或测试里的脚本。
 pub trait Approver {
     fn decide(&mut self, request: &Outbound) -> Decision;
+    /// Shared approval channels serialize only the prompt and its reply.
+    fn request(
+        &mut self,
+        request: &Outbound,
+        emit: &mut dyn FnMut(Outbound),
+        cancel: &AtomicBool,
+    ) -> Decision {
+        emit(request.clone());
+        if cancel.load(Ordering::SeqCst) {
+            return Decision::Deny(Some("cancelled before approval".into()));
+        }
+        self.decide(request)
+    }
     /// 这个操作不用问（审批策略为自动，或本会话已选过“不再询问”）。
     fn preapproved(&self, _name: &str, _tier: Tier) -> bool {
         false
@@ -80,6 +93,19 @@ impl Agent<'_> {
         approver: &mut dyn Approver,
         cancel: &AtomicBool,
     ) -> Result<TurnOutcome> {
+        self.run_turn_with_start(history, emit, approver, cancel, || Ok(()))
+    }
+
+    /// 首次通过预算后才让调用方写入本轮用户消息。之后发生的错误不能撤回已执行的操作。
+    pub fn run_turn_with_start(
+        &self,
+        history: &mut Vec<Message>,
+        emit: &mut dyn FnMut(Outbound),
+        approver: &mut dyn Approver,
+        cancel: &AtomicBool,
+        before_first_request: impl FnOnce() -> Result<()>,
+    ) -> Result<TurnOutcome> {
+        let mut start = Some(before_first_request);
         let tools = self.registry.api_tools(self.strict);
         let mut outcome = TurnOutcome::default();
         anyhow::ensure!(self.limits.max_steps > 0, "max_steps must be positive");
@@ -137,7 +163,8 @@ impl Agent<'_> {
             // 每步发送前解析窗口预算。解析失败（未知窗口、api_options 输出键冲突）必须在这里
             // 结束本轮：不在解析失败后调用模型，也不继续派生新的工具调用。
             let budget = self.provider.budget_limits()?;
-            let request_messages = match budget {
+            let context_event;
+            let (request_messages, compact_tools) = match budget {
                 Some(limits) => {
                     // 估算用 Provider 实际会发送的请求体（与 complete_* 同一个 build_request），
                     // 折叠只改发送副本，history/会话记录保持原文。
@@ -151,7 +178,7 @@ impl Agent<'_> {
                     let prepared = crate::context::prepare_within_budget(
                         messages, send_tools, &limits, build,
                     )?;
-                    emit(Outbound::Context {
+                    context_event = Outbound::Context {
                         estimated_tokens: prepared.estimated_tokens,
                         window_tokens: limits.window_tokens,
                         compressed_tools: prepared.compressed_tools,
@@ -165,8 +192,8 @@ impl Agent<'_> {
                         output_reserve_tokens: limits.output_tokens,
                         safety_margin_tokens: limits.safety_tokens,
                         window_source: Some(limits.source.as_str().to_owned()),
-                    });
-                    prepared.messages
+                    };
+                    (prepared.messages, prepared.compact_tools)
                 }
                 None => {
                     // 没有声明窗口的 Provider（脚本化测试 Provider、旧配置）保持原来的固定阈值折叠，
@@ -184,7 +211,7 @@ impl Agent<'_> {
                             0,
                         ),
                     };
-                    emit(Outbound::Context {
+                    context_event = Outbound::Context {
                         estimated_tokens,
                         window_tokens: crate::context::CONTEXT_WINDOW_TOKENS,
                         compressed_tools,
@@ -192,10 +219,18 @@ impl Agent<'_> {
                         output_reserve_tokens: 0,
                         safety_margin_tokens: 0,
                         window_source: None,
-                    });
-                    request_messages
+                    };
+                    (request_messages, None)
                 }
             };
+            if let Some(start) = start.take() {
+                if cancel.load(Ordering::SeqCst) {
+                    bail!("cancelled");
+                }
+                start()?;
+            }
+            emit(context_event);
+            let send_tools = compact_tools.as_deref().unwrap_or(send_tools);
             let mut final_events = Vec::new();
             let mut emitted_content = false;
             let response = self.provider.complete_cancellable(
@@ -380,11 +415,10 @@ pub fn execute_tool(
                 || !session_allowance
                 || approver.recovery_requires_approval(),
         };
-        emit(request.clone());
+        let decision = approver.request(&request, emit, cancel);
         if cancel.load(Ordering::SeqCst) {
             return finish_not_started(call, "error: cancelled before approval", emit);
         }
-        let decision = approver.decide(&request);
         if decision == Decision::ApproveForSession
             && session_allowance
             && !approver.recovery_requires_approval()
@@ -417,6 +451,11 @@ pub fn execute_tool(
             "error: internal tool failure (the tool panicked); its effects may be incomplete; inspect the state before retrying".to_owned(),
             false,
         ),
+    };
+    let text = if ok {
+        text
+    } else {
+        bounded_tool_error(text, context)
     };
     // 副作用结局只由结构事实决定（只读、成功，或工具的写前校验标记），
     // 不从结果文本推断。只读工具失败不会改任何状态；有副作用工具在开始执行后失败，
@@ -468,6 +507,25 @@ fn finish_not_started(
         elapsed_ms: 0,
     });
     text.to_owned()
+}
+
+fn bounded_tool_error(mut text: String, context: &ToolContext) -> String {
+    if let Some(web) = context
+        .web
+        .as_ref()
+        .filter(|access| !access.api_key.is_empty())
+    {
+        text = text.replace(&web.api_key, "[redacted]");
+    }
+    let marker = "…[truncated]";
+    if text.chars().nth(crate::tools::MAX_RESULT_CHARS).is_some() {
+        text = text
+            .chars()
+            .take(crate::tools::MAX_RESULT_CHARS - marker.chars().count())
+            .collect();
+        text.push_str(marker);
+    }
+    text
 }
 
 #[cfg(test)]

@@ -344,6 +344,75 @@ fn urban_point_file(dir: &Path, snowfall: bool) -> PathBuf {
 }
 
 #[test]
+fn fortran_point_checks_required_fields_and_scalar_or_paired_wind() {
+    let path = urban_point_file(&temp_dir("direct-mapping"), false);
+    {
+        let mut file = netcdf::append(&path).unwrap();
+        put(&mut file, "Wind", "m/s", &[2., 2.]);
+    }
+    let file = netcdf::open(&path).unwrap();
+    let names = [
+        "Tair", "Qair", "PSurf", "Rainf", "Wind_E", "Wind_N", "SWdown", "LWdown",
+    ];
+    validate_fortran_mapping(&file, names).unwrap();
+    for i in [0, 1, 2, 3, 6, 7] {
+        let mut missing = names;
+        missing[i] = "NULL";
+        assert!(
+            validate_fortran_mapping(&file, missing).is_err(),
+            "slot {}",
+            i + 1
+        );
+    }
+    for wind in [
+        ["NULL", "NULL"],
+        ["Wind_N", "Wind_N"],
+        ["NULL", "Wind_N"],
+        ["Wind_E", "NULL"],
+        ["Wind_E", "Wind"],
+    ] {
+        let mut invalid = names;
+        invalid[4..6].copy_from_slice(&wind);
+        assert!(
+            validate_fortran_mapping(&file, invalid).is_err(),
+            "{wind:?}"
+        );
+    }
+    for wind in [["NULL", "Wind"], ["Wind", "NULL"]] {
+        let mut scalar = names;
+        scalar[4..6].copy_from_slice(&wind);
+        validate_fortran_mapping(&file, scalar).unwrap();
+    }
+}
+
+#[test]
+fn fortran_point_requires_direct_units_while_rust_converts() {
+    let path = urban_point_file(&temp_dir("direct-units"), true);
+    let summary = summarize(&path).unwrap();
+    let (mut slots, _) = resolve(&summary.variables);
+    {
+        let mut file = netcdf::append(&path).unwrap();
+        put(&mut file, "RH", "1", &[0.5, 0.5]);
+        put(&mut file, "VPD_F", "hPa", &[2., 2.]);
+        put(&mut file, "specific_humidity", "kg kg-1", &[0.002, 0.002]);
+    }
+    let file = netcdf::open(&path).unwrap();
+    validate_fortran_units(&file, &slots).unwrap();
+    for name in ["RH", "VPD_F"] {
+        slots.vname[1] = Some(name);
+        let err = validate_fortran_units(&file, &slots).unwrap_err();
+        assert!(err.to_string().contains(name));
+    }
+    slots.vname[1] = Some("specific_humidity");
+    validate_fortran_units(&file, &slots).unwrap();
+    let noncanonical = point_file(&temp_dir("convert-units"), true);
+    let (slots, _) = resolve(&summarize(&noncanonical).unwrap().variables);
+    let err = validate_fortran_units(&netcdf::open(&noncanonical).unwrap(), &slots).unwrap_err();
+    assert!(err.to_string().contains("degC"));
+    load_point_forcing(&noncanonical).unwrap();
+}
+
+#[test]
 fn point_combines_split_precipitation_only_when_needed() {
     let path = urban_point_file(&temp_dir("urban-snow"), true);
     let missing = urban_point_file(&temp_dir("urban-snow-missing"), false);
@@ -447,4 +516,47 @@ fn point_rejects_zero_scale_factor() {
         .put_attribute("scale_factor", -0.0)
         .unwrap();
     assert!(format!("{:#}", load_point_forcing(&main).unwrap_err()).contains("scale_factor"));
+}
+
+#[test]
+fn point_observation_heights_use_tower_height_only_for_missing_components() {
+    let dir = temp_dir("tower-height");
+    let path = dir.join("tower.nc");
+    {
+        let mut file = netcdf::create(&path).unwrap();
+        file.add_variable::<f64>("measurement_height_above_ground", &[])
+            .unwrap()
+            .put_value(37.5, ())
+            .unwrap();
+    }
+    let mut expected = ObservationHeights {
+        wind_m: Some(37.5),
+        temperature_m: Some(37.5),
+        humidity_m: Some(37.5),
+    };
+    assert_eq!(observation_heights(&path).unwrap(), expected);
+    {
+        let mut file = netcdf::append(&path).unwrap();
+        file.add_variable::<f64>("reference_height_t", &[])
+            .unwrap()
+            .put_value(2.0, ())
+            .unwrap();
+    }
+    expected.temperature_m = Some(2.0);
+    assert_eq!(observation_heights(&path).unwrap(), expected);
+    {
+        let mut file = netcdf::append(&path).unwrap();
+        for name in ["reference_height_v", "reference_height_q"] {
+            file.add_variable::<f64>(name, &[])
+                .unwrap()
+                .put_value(37.5, ())
+                .unwrap();
+        }
+        file.variable_mut("measurement_height_above_ground")
+            .unwrap()
+            .put_value(-9999., ())
+            .unwrap();
+    }
+    assert_eq!(observation_heights(&path).unwrap(), expected);
+    std::fs::remove_dir_all(dir).unwrap();
 }

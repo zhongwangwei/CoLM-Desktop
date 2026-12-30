@@ -12,6 +12,8 @@ fn lucy_selects_weekday_and_fixed_holiday_profiles() {
     close(weekday.anthropogenic_heat, 0.035125);
 
     input.fixed_holiday = &[1.0; 365];
+    close(urban_lucy_flux(input).unwrap().vehicle_heat, 0.06625);
+    input.fixed_holiday = &[0.0; 365];
     input.week_holiday = &[1.0; 7];
     let weekend = urban_lucy_flux(input).unwrap();
     close(weekend.vehicle_heat, 0.06625);
@@ -34,6 +36,9 @@ fn lucy_converts_greenwich_time_before_selecting_the_hour() {
 
 #[test]
 fn lucy_rejects_bad_restart_shapes_and_negative_vehicle_counts() {
+    let mut missing = input();
+    missing.vehicles_per_thousand = &[-999.0; 3];
+    close(urban_lucy_flux(missing).unwrap().vehicle_heat, 0.0);
     let mut invalid = input();
     invalid.week_holiday = &[0.0; 6];
     assert!(urban_lucy_flux(invalid).is_err());

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { profileLimitsProblem } from './settings-draft';
 import {
   defaultSettings,
   llmEndpointDecision,
@@ -110,6 +111,7 @@ function saveHarness(options: {
     },
     t: (zh: string, en: string) => (options.language === 'zh' ? zh : en),
     settingsForSave,
+    profileLimitsProblem,
     rememberProfile,
     parseApiOptions,
     retrievalSettingsProblem,
@@ -309,6 +311,31 @@ test('the settings panel renders actionable endpoint checks in both languages', 
   assert.match(settingsSource, /external_llm_ack/, '外部后端确认写进设置');
   assert.match(settingsSource, /model_endpoint_ack: null/, '改地址清空 ack');
   assert.match(settingsSource, /disabled=\{endpointBlocked\}/, 'blocked 保存禁用');
+});
+
+test('a pending model key or invalid API limits cannot disappear into another provider profile', () => {
+  const canSwitch = (patch: Partial<Settings>, key = '') => {
+    const draft = draftWith({ provider_id: 'kimi', ...patch });
+    let status = '';
+    const allowed = compile<() => boolean>('canSwitchService', {
+      draft,
+      key,
+      profileLimitsProblem,
+      state: { language: 'en' },
+      setStatus: (value: string) => (status = value),
+      t: (_zh: string, en: string) => en,
+    })();
+    return { allowed, status };
+  };
+  for (const timeout_seconds of [NaN, 0, 1.5, 3601]) {
+    const blocked = canSwitch({ timeout_seconds });
+    assert.equal(blocked.allowed, false);
+    assert.match(blocked.status, /Kimi.*timeout/i);
+  }
+  assert.equal(canSwitch({ max_output_tokens: 0 }).allowed, false);
+  assert.equal(canSwitch({ context_window: 512 }).allowed, false);
+  assert.equal(canSwitch({}, 'pending').allowed, false);
+  assert.equal(canSwitch({ timeout_seconds: 3600 }).allowed, true);
 });
 
 test('refuses budgets above the supported upper bounds before saving', async () => {

@@ -25,7 +25,7 @@ OUT = ROOT / "crates/colm-runtime/src/history_manifest.rs"
 CONST = {"nl_soil": 10, "maxsnl": -5, "nl_lake": 10, "nvegwcs": 4, "nsensor": 1}
 
 # 条件记号 → Rust `Requires` 变体。没列出的宏在 Rust 支持的内核里都没定义。
-MACROS_UNSUPPORTED = {"CatchLateralFlow", "HYPERSPECTRAL", "DataAssimilation", "EXTERNAL_LAKE"}
+MACROS_UNSUPPORTED = {"HYPERSPECTRAL", "DataAssimilation", "EXTERNAL_LAKE"}
 
 
 def norm_if(expr):
@@ -39,6 +39,7 @@ def norm_if(expr):
         "DEF_USE_BGC": "bgc",
         "P_IS_WORKER": None,
         "NUMPATCH>0": None,
+        "MT_ANY_ENABLED": "material",  # 仅约束 nac_frcsat，不在 a_* 清单内
     }[e]
 
 
@@ -143,6 +144,8 @@ def history_names():
 
 
 def requires(conds):
+    if conds == {"CatchLateralFlow"}:
+        return "Catchment"
     macros = {c for c in conds if c not in ("urban", "pft_or_pc", "bgc")}
     if macros & MACROS_UNSUPPORTED:
         return "Unsupported"

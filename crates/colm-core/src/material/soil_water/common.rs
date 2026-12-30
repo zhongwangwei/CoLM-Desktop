@@ -310,12 +310,44 @@ impl<'a> MaterialCtx<'a> {
 
     /// 同上，仿射形式（`R_E = slope*R + offset`）：上游对一步损失做精确积分。
     pub fn evap_affine_for(&self, temp_k: f64, from_ice: bool, soil_surface: bool) -> (f64, f64) {
-        if !self.active {
-            return (1.0, 0.0);
-        }
-        let (Some(forc_q), Some(forc_psrf)) = (self.forc_q, self.forc_psrf) else {
+        let Some((relhum, alpha_k)) = self.evap_conditions(temp_k, from_ice, soil_surface) else {
             return (1.0, 0.0);
         };
+        self.physics.craig_gordon_evap_affine(
+            self.material,
+            self.r_atm,
+            temp_k,
+            relhum,
+            alpha_k,
+            from_ice,
+        )
+    }
+
+    pub fn soil_evap_ratio(&self, source: f64, temp_k: f64) -> f64 {
+        let Some((relhum, alpha_k)) = self.evap_conditions(temp_k, false, true) else {
+            return source;
+        };
+        self.physics.craig_gordon_evap_ratio(
+            self.material,
+            source,
+            self.r_atm,
+            temp_k,
+            relhum,
+            alpha_k,
+            false,
+        )
+    }
+
+    fn evap_conditions(
+        &self,
+        temp_k: f64,
+        from_ice: bool,
+        soil_surface: bool,
+    ) -> Option<(f64, f64)> {
+        if !self.active {
+            return None;
+        }
+        let (forc_q, forc_psrf) = (self.forc_q?, self.forc_psrf?);
         let relhum = surface_relhum(forc_q, forc_psrf, temp_k, from_ice);
         let alpha_k = match self.kinetics {
             EvapKinetics::Soil {
@@ -335,14 +367,7 @@ impl<'a> MaterialCtx<'a> {
                 self.physics.alpha_kinetic_open_water(self.material, wind)
             }
         };
-        self.physics.craig_gordon_evap_affine(
-            self.material,
-            self.r_atm,
-            temp_k,
-            relhum,
-            alpha_k,
-            from_ice,
-        )
+        Some((relhum, alpha_k))
     }
 
     fn loss(
@@ -692,7 +717,7 @@ pub(super) fn snow_column(
 }
 
 /// 雪层之间的冰相气相扩散（`DEF_ISO_SOIL_VAPOR_DIFFUSION`，`:1424-1470`）。未登记分馏物理的
-/// 材料 `material_diffusivity_ratio_air = material_alpha_ice_vap = 1`。
+/// 同位素 `material_diffusivity_ratio_air = material_alpha_ice_vap = 1`。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn snow_vapor_diffusion(
     ctx: &MaterialCtx<'_>,
@@ -706,6 +731,9 @@ pub(super) fn snow_vapor_diffusion(
     deltim: f64,
 ) {
     let (physics, material) = (ctx.physics, ctx.material);
+    if !material.is_isotope() {
+        return;
+    }
     let lb = snl + 1;
     let mut diff_face = [0.0; SOISNO_LAYERS];
     let mut diff_out = [0.0; SOISNO_LAYERS];
@@ -787,6 +815,7 @@ pub(super) fn soil_diffusion(
     deltim: f64,
 ) {
     let (physics, material) = (ctx.physics, ctx.material);
+    let vapor_diffusion = vapor_diffusion && material.is_isotope();
     let nl = SOIL_LAYERS as i32;
     let mut diff_face = [0.0; SOIL_LAYERS];
     let mut diff_out = [0.0; SOIL_LAYERS];

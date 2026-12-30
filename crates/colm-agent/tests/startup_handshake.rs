@@ -73,8 +73,26 @@ fn stdio_echoes_each_startup_id_and_keeps_legacy_clients_compatible() {
 
 #[test]
 fn missing_key_is_rejected_before_turn_acceptance() {
+    assert_rejected(None, "never sent", "no API key");
+}
+
+#[test]
+fn malformed_key_is_rejected_before_turn_acceptance() {
+    assert_rejected(Some("{"), "never sent", "not a valid key file");
+}
+
+#[test]
+fn oversized_request_is_rejected_without_persisting_the_turn() {
+    assert_rejected(
+        Some(r#"{"http://127.0.0.1:1":"offline"}"#),
+        &"x".repeat(125_000),
+        "context window",
+    );
+}
+
+fn assert_rejected(keys: Option<&str>, text: &str, expected: &str) {
     let root = std::env::temp_dir().join(format!(
-        "colm-no-key-{}-{}",
+        "colm-rejected-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -82,6 +100,9 @@ fn missing_key_is_rejected_before_turn_acceptance() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
+    if let Some(keys) = keys {
+        std::fs::write(root.join("keys.json"), keys).unwrap();
+    }
     let mut child = Command::new(env!("CARGO_BIN_EXE_colm-agent"))
         .args(["--data-dir", root.to_str().unwrap(), "--cli"])
         .arg(env!("CARGO_BIN_EXE_colm-agent"))
@@ -95,8 +116,8 @@ fn missing_key_is_rejected_before_turn_acceptance() {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     for command in [
-        json!({"type":"configure", "provider":{"base_url":"https://example.invalid", "model":"offline"}, "project_root":root}),
-        json!({"type":"user_message", "text":"never sent", "request_id":"missing-key"}),
+        json!({"type":"configure", "provider":{"base_url":"http://127.0.0.1:1", "model":"offline", "context_window":110_000, "max_output_tokens":1024}, "project_root":root}),
+        json!({"type":"user_message", "text":text, "request_id":"unsent"}),
     ] {
         writeln!(input, "{command}").unwrap();
     }
@@ -114,14 +135,14 @@ fn missing_key_is_rejected_before_turn_acceptance() {
         .collect();
     assert!(
         events.iter().any(|e| e["type"] == "error"
-            && e["message"]
-                .as_str()
-                .is_some_and(|v| v.contains("no API key"))),
+            && e["request_id"] == "unsent"
+            && e["message"].as_str().is_some_and(|v| v.contains(expected))),
         "{events:?}"
     );
     assert!(!events
         .iter()
         .any(|e| e["type"] == "turn_started" || e["type"] == "tool_call"));
+    assert!(colm_agent::session::list(&root).unwrap().is_empty());
     let _ = std::fs::remove_dir_all(root);
 }
 

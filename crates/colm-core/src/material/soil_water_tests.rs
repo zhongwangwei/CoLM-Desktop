@@ -379,7 +379,7 @@ fn total_material_closes_against_booked_fluxes() {
 }
 
 #[test]
-fn snowpack_and_solute_vapor_diffusion_close_the_budget() {
+fn vapor_diffusion_moves_only_isotopes_in_snow_and_soil() {
     let set = MaterialSet {
         materials: vec![
             descriptor("HDO", MaterialFamily::Isotope),
@@ -402,15 +402,9 @@ fn snowpack_and_solute_vapor_diffusion_close_the_budget() {
     let ratios = [R_ISO, 0.0];
     let mut before = scen.state(&set, &[R_ISO * 0.98, 1.5]);
     before.pools[1].wice_soisno[s(-1)] *= 4.0;
+    before.pools[0].wice_soisno[s(-1)] *= 1.05;
+    let mut diffused = before.clone();
     let mut after = before.clone();
-    // 溶质走气相扩散；同位素会被拒绝，所以只放溶质。
-    let solute_only = MaterialSet {
-        materials: vec![set.materials[1].clone()],
-    };
-    let mut solute_before = PatchMaterialState::allocated(&solute_only);
-    solute_before.pools[0] = before.pools[1].clone();
-    solute_before.step[0] = before.step[1].clone();
-    let mut solute_after = solute_before.clone();
     let dz_soi = [0.1; SOIL_LAYERS];
     let porsl = [0.45; SOIL_LAYERS];
     let dz_sno = [0.2; MAX_SNOW_LAYERS];
@@ -434,33 +428,29 @@ fn snowpack_and_solute_vapor_diffusion_close_the_budget() {
     input.dz_sno = Some(&dz_sno);
     input.t_soisno = Some(&temps);
     input.forc_psrf = Some(9.0e4);
-    let solute_ratios = [0.0];
-    input.rain_ratio = &solute_ratios;
-    input.vapor_ratio = &solute_ratios;
     material_soil_water(
-        &solute_only,
-        &mut solute_after,
+        &set,
+        &mut diffused,
         MaterialPhysics::default(),
-        &SoilWaterOptions::default(),
+        &SoilWaterOptions {
+            soil_vapor_diffusion: true,
+            ..no_diffusion()
+        },
         &input,
     )
     .unwrap();
-    assert_closed(&solute_before, &solute_after, 0, false);
-    // 气相扩散确实搬了东西（与不扩散的那次相比）。
-    let (diffused, plain) = (&solute_after.pools[0], &after.pools[1]);
-    assert_ne!(diffused.wice_soisno[s(-1)], plain.wice_soisno[s(-1)]);
-    assert_ne!(diffused.wliq_soisno[s(2)], plain.wliq_soisno[s(2)]);
-    // 同位素在扩散打开时被拒绝，且状态不变。
-    let mut rejected = before.clone();
-    assert!(material_soil_water(
-        &set,
-        &mut rejected,
-        MaterialPhysics::default(),
-        &SoilWaterOptions::default(),
-        &input,
-    )
-    .is_err());
-    assert_eq!(rejected, before);
+    assert_eq!(diffused.pools[1], after.pools[1]);
+    assert_ne!(
+        diffused.pools[0].wice_soisno[s(-1)],
+        after.pools[0].wice_soisno[s(-1)]
+    );
+    assert_ne!(
+        diffused.pools[0].wliq_soisno[s(2)],
+        after.pools[0].wliq_soisno[s(2)]
+    );
+    for itrc in 0..set.len() {
+        assert_closed(&before, &diffused, itrc, false);
+    }
 }
 
 #[test]
@@ -626,6 +616,25 @@ fn wetland_pool_closes_and_keeps_uniform_ratio() {
     // 溶质不随湿地蒸发离开，池子变浓。
     assert_eq!(after.acc[1].evap, 0.0);
     assert!(after.pools[1].wetwat / wetwat > 0.3);
+
+    // 负蒸腾是湿地接收的水汽，只有同位素随水汽进入。
+    let mut uptake = before.clone();
+    let input = WetlandInput {
+        etr: -etr,
+        wetwat: wetwat + 2.0 * etr * DT,
+        ..input
+    };
+    material_wetland(
+        &set,
+        &mut uptake,
+        MaterialPhysics::default(),
+        &no_diffusion(),
+        &input,
+    )
+    .unwrap();
+    assert!((uptake.acc[0].precip - after.acc[0].precip - etr * DT * R_ISO).abs() < 1e-14);
+    assert_eq!(uptake.acc[1].precip, after.acc[1].precip);
+    assert_closed(&before, &uptake, 0, false);
 }
 
 #[test]
@@ -775,6 +784,12 @@ fn exfiltration_beyond_soil_evaporation_is_not_booked_as_evaporation() {
 /// 第 1 层原有的水。不分馏时材料必须随水一起穿过，各池与通量保持同一比值，不留数值源。
 #[test]
 fn exfiltration_through_several_layers_keeps_uniform_ratio() {
+    check_exfiltration(1.0e-6);
+    // First-layer water is only 1 mm. Both evaporation and exfiltration need repayment.
+    check_exfiltration(2.0 / DT);
+}
+
+fn check_exfiltration(qseva: f64) {
     let set = MaterialSet {
         materials: vec![descriptor("HDO", MaterialFamily::Isotope)],
     };
@@ -784,7 +799,7 @@ fn exfiltration_through_several_layers_keeps_uniform_ratio() {
     scen.irrig = 0.0;
     scen.rsur = 0.0;
     scen.qsdew = 0.0;
-    scen.qseva = 1.0e-6;
+    scen.qseva = qseva;
     scen.etroot_actual[0] = 0.0;
     scen.etroot_actual[1] = 0.0;
     scen.wliq_bef[s(1)] = 1.0;
@@ -1188,4 +1203,111 @@ fn nonvolatile_solute_in_negative_aquifer_never_diverges_on_baseflow_or_upflow()
         (final_total - initial_total).abs() < 1.0e-12,
         "mass drift: initial={initial_total}, final={final_total}"
     );
+}
+
+#[test]
+fn ice_sink_returns_material_to_liquid_without_an_extra_evaporation_loss() {
+    let set = MaterialSet {
+        materials: vec![
+            descriptor("HDO", MaterialFamily::Isotope),
+            descriptor("Cl", MaterialFamily::Solute),
+        ],
+    };
+    let ratios = [R_ISO, 0.3];
+    let mut scen = Scenario::bare_soil();
+    let k = soisno_slot(2);
+    let before = scen.state(&set, &ratios);
+    let mut plain = before.clone();
+    material_soil_water(
+        &set,
+        &mut plain,
+        MaterialPhysics::default(),
+        &no_diffusion(),
+        &scen.input(&ratios),
+    )
+    .unwrap();
+    scen.wblc_ice_sink[1] = 0.5;
+    scen.wice[k] -= 0.5;
+    scen.wliq[k] += 0.5;
+    let mut after = before.clone();
+    material_soil_water(
+        &set,
+        &mut after,
+        MaterialPhysics::default(),
+        &no_diffusion(),
+        &scen.input(&ratios),
+    )
+    .unwrap();
+    for (i, r) in ratios.iter().enumerate() {
+        assert_eq!(after.acc[i].evap, plain.acc[i].evap);
+        assert!(
+            (after.pools[i].wliq_soisno[k] - plain.pools[i].wliq_soisno[k] - r * 0.5).abs() < 1e-14
+        );
+        assert_closed(&before, &after, i, false);
+    }
+}
+
+#[test]
+fn flood_overflow_uses_the_late_dissolved_concentration() {
+    let mut solute = descriptor("Cl", MaterialFamily::Solute);
+    solute.max_dissolved_conc = 0.5;
+    let set = MaterialSet {
+        materials: vec![solute],
+    };
+    let mut scen = Scenario::bare_soil();
+    scen.qseva = 0.0;
+    scen.irrig = 0.0;
+    scen.pg_rain = 0.0;
+    scen.wdsrf_bef = 1.0;
+    scen.wdsrf = 1.0;
+    scen.qinfl = 0.0;
+    scen.rsur = 3.0 / DT;
+    scen.wliq = scen.shadow(4.0e-6);
+    scen.wliq[soisno_slot(3)] -= 0.5;
+    let mut input = scen.input(&[0.1]);
+    input.flood_infil_water = Some(3.0);
+    input.flood_material_input = Some(&[3.0]);
+    let mut state = scen.state(&set, &[0.1]);
+    material_soil_water(
+        &set,
+        &mut state,
+        MaterialPhysics::default(),
+        &no_diffusion(),
+        &input,
+    )
+    .unwrap();
+    assert!((state.acc[0].rsur - 1.1).abs() < 1e-12);
+    assert!((state.pools[0].wdsrf - 0.5).abs() < 1e-12);
+    assert!((state.pools[0].surface_solid - 1.5).abs() < 1e-12);
+}
+
+#[test]
+fn upflow_roundoff_uses_the_mixed_isotope_ratio() {
+    let set = MaterialSet {
+        materials: vec![descriptor("HDO", MaterialFamily::Isotope)],
+    };
+    let s = soisno_slot;
+    let mut scen = Scenario::bare_soil();
+    scen.etroot_actual[0] = 0.0;
+    scen.etroot_actual[1] = 0.0;
+    scen.wliq_bef[s(2)] = 0.01;
+    scen.qlayer[1] = -0.1100000000005 / DT;
+    scen.qlayer[2] = -0.1 / DT;
+    scen.wliq = scen.shadow(4.0e-6);
+    scen.wliq[s(2)] = 0.0;
+    scen.wliq[s(3)] -= 0.5;
+    let mut state = scen.state(&set, &[R_ISO]);
+    state.pools[0].wliq_soisno[s(2)] *= 0.2;
+    let before = state.clone();
+    material_soil_water(
+        &set,
+        &mut state,
+        MaterialPhysics::default(),
+        &no_diffusion(),
+        &scen.input(&[R_ISO]),
+    )
+    .unwrap();
+    // All of the throughflow must reach layer 1, even when the host overdraws by 5e-13 mm.
+    assert!(state.pools[0].wliq_soisno[s(2)] < 1e-12);
+    assert_closed(&before, &state, 0, false);
 }

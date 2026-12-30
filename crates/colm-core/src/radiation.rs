@@ -1024,8 +1024,8 @@ fn two_stream_mod(
                 let snow = if band == 0 { 0.8 } else { 0.4 };
                 let dry = 1.0 - wet_snow_fraction;
                 let wet = wet_snow_fraction * snow;
-                scat = scat.contract(dry, wet);
                 let dry_scat = dry * scat;
+                scat = scat.contract(dry, wet);
                 let wet_half = wet * 0.5;
                 upscat = upscat.contract(dry_scat, wet_half) / scat;
                 beta0 = beta0.contract(dry_scat, wet_half) / scat;

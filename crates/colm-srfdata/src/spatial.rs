@@ -2756,41 +2756,25 @@ fn coordinate_columns_in_extent(values: &[f64], west: f64, east: f64) -> Vec<usi
         .iter()
         .enumerate()
         .filter_map(|(index, &value)| {
-            let mut value = value;
-            while value < west {
-                value += 360.0;
-            }
+            let value = west + (value - west).rem_euclid(360.0);
             (value <= east).then_some(index)
         })
         .collect()
 }
 
 fn spatial_pixel_at(pixel: &PixelAxes, longitude: f64, latitude: f64) -> Option<(usize, usize)> {
-    let dlon = pixel.lon_e.first()?.to_owned() - pixel.lon_w.first()?;
-    let dlat = pixel.lat_n.first()?.to_owned() - pixel.lat_s.first()?;
-    if !(dlon.is_finite() && dlon > 0.0 && dlat.is_finite() && dlat > 0.0) {
-        return None;
-    }
-    let mut longitude = longitude;
-    while longitude < pixel.edge_west {
-        longitude += 360.0;
-    }
-    let x = ((longitude - pixel.edge_west) / dlon).floor() as isize;
-    let y = ((latitude - pixel.edge_south) / dlat).floor() as isize;
-    let x = usize::try_from(x).ok()?;
-    let y = usize::try_from(y).ok()?;
-    let west = *pixel.lon_w.get(x)?;
-    let mut east = *pixel.lon_e.get(x)?;
-    if east <= west {
-        east += 360.0;
-    }
-    let mut point = longitude;
-    while point < west {
-        point += 360.0;
-    }
-    let south = *pixel.lat_s.get(y)?;
-    let north = *pixel.lat_n.get(y)?;
-    ((west..=east).contains(&point) && (south..=north).contains(&latitude)).then_some((x, y))
+    let offset = |lon: f64| (lon - pixel.edge_west).rem_euclid(360.0);
+    let x = pixel
+        .lon_w
+        .partition_point(|&west| offset(west) <= offset(longitude))
+        .checked_sub(1)?;
+    let y = pixel
+        .lat_s
+        .partition_point(|&south| south <= latitude)
+        .checked_sub(1)?;
+    let point = (longitude - pixel.lon_w[x]).rem_euclid(360.0);
+    let width = (pixel.lon_e[x] - pixel.lon_w[x]).rem_euclid(360.0);
+    ((width == 0.0 || point < width) && latitude < pixel.lat_n[y]).then_some((x, y))
 }
 
 #[derive(Debug)]

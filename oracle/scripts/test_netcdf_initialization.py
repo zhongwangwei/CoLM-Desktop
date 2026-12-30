@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 
@@ -91,7 +92,8 @@ end function
     nf = os.environ.get('NF_CONFIG', 'nf-config')
     flags = shlex.split(subprocess.check_output([nf, '--fflags'], text=True))
     libs = shlex.split(subprocess.check_output([nf, '--flibs'], text=True))
-    nc = os.environ.get('NC_CONFIG', 'nc-config')
+    bindir = Path(shutil.which(nf) or nf).parent
+    nc = os.environ.get('NC_CONFIG') or shutil.which('nc-config', path=str(bindir)) or 'nc-config'
     libs += shlex.split(subprocess.check_output([nc, '--libs'], text=True))
     with tempfile.TemporaryDirectory(prefix='colm-nc-init-') as temp:
         root = Path(temp)

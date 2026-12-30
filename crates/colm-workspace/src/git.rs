@@ -651,6 +651,15 @@ impl Edit {
         staged_args.extend_from_slice(args);
         run_with_input(&staged, &staged_args, input)?;
         let predicted = capture(&staged, paths, None)?;
+        // Check the staged result before touching the working tree, even for mode-less patches.
+        if args.first() == Some(&"apply") {
+            anyhow::ensure!(
+                predicted
+                    .values()
+                    .all(|entry| !matches!(entry, DiskEntry::Link(_))),
+                "patches may only write regular files"
+            );
+        }
         self.checkpoint()?;
         for path in paths {
             self.create_parents(path)?;

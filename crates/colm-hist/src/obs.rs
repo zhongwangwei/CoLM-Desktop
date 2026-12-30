@@ -417,6 +417,7 @@ pub fn time_units(path: &Path) -> Result<String> {
         .with_context(|| format!("{} has no time variable", path.display()))?;
     match v.attribute("units").and_then(|a| a.value().ok()) {
         Some(netcdf::AttributeValue::Str(s)) => Ok(s),
+        Some(netcdf::AttributeValue::Strs(mut values)) if values.len() == 1 => Ok(values.remove(0)),
         other => anyhow::bail!(
             "time:units in {} is {other:?}, not a string",
             path.display()

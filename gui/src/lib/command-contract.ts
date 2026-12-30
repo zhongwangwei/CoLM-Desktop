@@ -1220,7 +1220,12 @@ export const commandContract = {
   },
   "print_report": {},
   "live_runs_swept": {},
-  "model_list": {},
+  "model_list": {
+    "registryOnly": {
+      "required": false,
+      "rust_type": "Option<bool>"
+    }
+  },
   "model_delete": {
     "versions": {
       "required": true,
@@ -1762,6 +1767,10 @@ export const commandContract = {
     "config": {
       "required": true,
       "rust_type": "RemoteConfig"
+    },
+    "renamedFrom": {
+      "required": false,
+      "rust_type": "Option<HashMap<String, String>>"
     }
   },
   "remote_remember_kind_paths": {
@@ -1851,12 +1860,32 @@ export const commandContract = {
     "server": {
       "required": true,
       "rust_type": "Server"
+    },
+    "requestId": {
+      "required": true,
+      "rust_type": "String"
+    }
+  },
+  "remote_probe_cancel": {
+    "requestId": {
+      "required": true,
+      "rust_type": "String"
+    }
+  },
+  "remote_probe_finish": {
+    "requestId": {
+      "required": true,
+      "rust_type": "String"
     }
   },
   "remote_engines": {
     "server": {
       "required": true,
       "rust_type": "Server"
+    },
+    "requestId": {
+      "required": true,
+      "rust_type": "String"
     }
   },
   "remote_engine_clean": {
@@ -2050,7 +2079,27 @@ export const commandContract = {
     }
   },
   "remote_load": {
+    "requestId": {
+      "required": true,
+      "rust_type": "String"
+    },
     "host": {
+      "required": true,
+      "rust_type": "String"
+    },
+    "interactive": {
+      "required": false,
+      "rust_type": "Option<bool>"
+    }
+  },
+  "remote_load_cancel": {
+    "requestId": {
+      "required": true,
+      "rust_type": "String"
+    }
+  },
+  "remote_load_finish": {
+    "requestId": {
       "required": true,
       "rust_type": "String"
     }
@@ -2103,6 +2152,16 @@ export const commandContract = {
     "overwriteNewer": {
       "required": false,
       "rust_type": "Option<bool>"
+    },
+    "saveCopy": {
+      "required": false,
+      "rust_type": "Option<bool>"
+    }
+  },
+  "save_local_results": {
+    "case": {
+      "required": true,
+      "rust_type": "String"
     }
   },
   "remote_study_run": {

@@ -994,13 +994,13 @@ fn soil_volumes(
     let mut ice_fraction = Vec::with_capacity(input.porosity.len());
     let mut liquid_volume_fraction = Vec::with_capacity(input.porosity.len());
     for layer in 0..input.porosity.len() {
-        let ice_volume = (state.ice_water_kg_m2[layer]
+        let ice_volume = (state.ice_water_kg_m2[layer].max(0.0)
             / (input.layer_thickness_m[layer] * ICE_DENSITY_KG_M3))
             .min(input.porosity[layer]);
         let effective = (input.porosity[layer] - ice_volume).max(0.01);
         effective_porosity.push(effective);
         liquid_volume_fraction.push(
-            (state.liquid_water_kg_m2[layer]
+            (state.liquid_water_kg_m2[layer].max(0.0)
                 / (input.layer_thickness_m[layer] * WATER_DENSITY_KG_M3))
                 .min(effective),
         );

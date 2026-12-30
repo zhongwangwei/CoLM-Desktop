@@ -1156,6 +1156,22 @@ fn materialization_adds_a_missing_material_group_for_new_material_fields() {
 }
 
 #[test]
+fn migration_canonicalizes_mixed_case_pft_overrides() {
+    let tmp = Temp::new();
+    let reg = tmp.registry();
+    let case = case_with(
+        &tmp,
+        "Mixed",
+        " DEF_USE_PFT = .true.\n def_pft_Vmax25(1) = 40.0\n",
+    );
+    let binding = reg.migrate_case(&case, code()).unwrap();
+    let frozen = reg.get(&binding.version).unwrap();
+    let parameter = &frozen.overlay.parameters[0];
+    assert_eq!(parameter.parameter_id, "pft:DEF_PFT_VMAX25");
+    assert_eq!(parameter.scope_instance.index, Some(0));
+}
+
+#[test]
 fn migration_keeps_each_vegetation_scheme_in_case_data_and_runs_follow_case_edits() {
     for (scheme, field) in [
         ("IGBP", "DEF_USE_LCT"),
@@ -1461,6 +1477,45 @@ fn case_local_runs_reject_symlink_escape() {
         )
         .is_err());
     assert!(!outside.join("nested/escape").exists());
+}
+
+#[test]
+fn deleting_modified_revisions_never_rebinds_a_case_to_a_reused_number() {
+    let tmp = Temp::new();
+    let reg = tmp.registry();
+    let parent = reg.install_official(code()).unwrap().version;
+    reg.create_draft(draft(parent)).unwrap();
+    let freeze = |value: &str| {
+        let reg = tmp.registry();
+        let mut d = reg.draft("experiment").unwrap();
+        d.overlay
+            .physics
+            .insert("DEF_TUNING_CSOILC".into(), value.into());
+        let generation = d.generation;
+        let saved = reg.save_draft(d, generation).unwrap();
+        reg.freeze_keeping(&saved.id, &tmp.0, true).unwrap().version
+    };
+    let first = freeze("0.005");
+    let second = freeze("0.006");
+    reg.remove(&second).unwrap();
+    let third = freeze("0.007");
+    assert_eq!(third.revision, 3);
+    assert!(reg.get(&second).is_err());
+
+    let case = tmp.case();
+    reg.migrate_case_to(&case, code(), Some(third.clone()))
+        .unwrap();
+    reg.force_remove(&third).unwrap();
+    reg.remove(&first).unwrap();
+    let fourth = freeze("0.009");
+    assert_eq!(fourth.revision, 4);
+    let error = reg.migrate_case(&case, code()).unwrap_err();
+    assert_eq!(error.to_string(), missing_revision_message(&third));
+
+    fs::write(reg.root().join("retired-revisions/experiment.json"), "0").unwrap();
+    assert!(reg.force_remove(&fourth).is_err());
+    assert!(reg.get(&fourth).is_ok());
+    assert!(reg.freeze("experiment", &tmp.0).is_err());
 }
 
 #[test]

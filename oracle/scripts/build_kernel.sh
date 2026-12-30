@@ -94,6 +94,17 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "unsupported host; add a Makeoptions preset" >&2; exit 2 ;;
 esac
 
+# Pair NetCDF C and Fortran tools without resolving Homebrew prefix symlinks.
+nf_config=${NF_CONFIG:-nf-config}
+nc_config=${NC_CONFIG:-}
+if [ -z "$nc_config" ]; then
+  nf_path=$(command -v "$nf_config" || true)
+  nc_config=nc-config
+  if [ -n "$nf_path" ] && [ -x "$(dirname "$nf_path")/nc-config" ]; then
+    nc_config="$(dirname "$nf_path")/nc-config"
+  fi
+fi
+
 BUILD="$OUT_BASE/build-$PRESET"
 rm -rf "$BUILD"
 # **拷贝而不是 `git worktree`。** `vendor/CoLM202X` 曾经是 submodule，
@@ -363,7 +374,8 @@ if [ "$SPATIAL" -eq 1 ]; then
 else
   MAKE_FF="gfortran -fopenmp $MPI_INC $EXTRA_FF"
 fi
-make FF="$MAKE_FF" COLM_KERNEL_PROFILE="$PROFILE" \
+# Fingerprinting reads the caller's environment. Scope the resolved tools to make.
+NF_CONFIG="$nf_config" NC_CONFIG="$nc_config" make FF="$MAKE_FF" COLM_KERNEL_PROFILE="$PROFILE" \
   mksrfdata.x mkinidata.x colm.x
 
 DEST="$OUT_BASE/$PRESET"
@@ -446,9 +458,9 @@ cat > "$DEST/manifest.json" <<JSON
   "build_profile": "$PROFILE",
   "macros": [$MACROS],
   "built_with": "$(gfortran --version | head -1)",
-  "netcdf_c": "$(nc-config --version 2>/dev/null)",
-  "netcdf_fortran": "$(nf-config --version 2>/dev/null)",
-  "hdf5": "$(H=$(nc-config --includedir 2>/dev/null)/H5public.h; [ -f "$H" ] && grep -hE '#define H5_VERS_(MAJOR|MINOR|RELEASE)' "$H" | awk '{printf "%s.", $3}' | sed 's/[.]$//')",
+  "netcdf_c": "$("$nc_config" --version 2>/dev/null)",
+  "netcdf_fortran": "$("$nf_config" --version 2>/dev/null)",
+  "hdf5": "$(H=$("$nc_config" --includedir 2>/dev/null)/H5public.h; [ -f "$H" ] && grep -hE '#define H5_VERS_(MAJOR|MINOR|RELEASE)' "$H" | awk '{printf "%s.", $3}' | sed 's/[.]$//')",
   "sha256": {
     "mksrfdata": "$(sha "$DEST/mksrfdata$EXE")",
     "mkinidata": "$(sha "$DEST/mkinidata$EXE")",

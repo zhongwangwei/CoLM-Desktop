@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { myJobsText, serverLoadSummary, type ServerLoad } from './server-load';
+import {
+  myJobsText,
+  serverLoadSummary,
+  unmatchedPartitionQueues,
+  type ServerLoad,
+} from './server-load';
 
 const land02: ServerLoad = {
   hostname: 'land02',
@@ -49,4 +54,18 @@ test('LSF hosts and machines without a scheduler are summarised by slots or load
     myJobsText({ ...land02, mine: [{ partition: 'q', state: 'HELD', reason: '', count: 2 }] }),
     '其他状态 2',
   );
+});
+
+test('multi-partition Slurm queues are surfaced as unmatched rows', () => {
+  const mixed: ServerLoad = {
+    ...land02,
+    queues: [
+      { name: 'first', pending: 8, running: 11 },
+      { name: 'first,second', pending: 6, running: 0 },
+      { name: 'idle-multi', pending: 0, running: 0 },
+    ],
+  };
+  assert.deepEqual(unmatchedPartitionQueues(mixed), [
+    { name: 'first,second', pending: 6, running: 0 },
+  ]);
 });

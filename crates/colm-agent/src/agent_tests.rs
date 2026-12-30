@@ -1122,6 +1122,89 @@ fn context_event(events: &[Outbound]) -> (u64, u64, usize, Option<u64>, u64, u64
 }
 
 #[test]
+fn a_turn_is_committed_once_before_the_first_provider_call() {
+    let provider = Budgeted::new(
+        budgeted_config(None),
+        vec![
+            tool_turn(vec![call("a", "echo", r#"{"x":2}"#)]),
+            answer("done"),
+        ],
+    );
+    let registry = Registry::with(vec![Box::new(Echo(Tier::Read))]);
+    let mut committed = false;
+    budgeted_agent(&provider, &registry)
+        .run_turn_with_start(
+            &mut vec![Message::User {
+                content: "double 2".into(),
+            }],
+            &mut |_| {},
+            &mut Answers(Vec::new(), 0),
+            &AtomicBool::new(false),
+            || {
+                assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+                committed = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert!(committed);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        provider.seen_tools.lock().unwrap()[0],
+        registry.api_tools(false)
+    );
+}
+
+#[test]
+fn desktop_tools_fit_a_64k_first_turn_without_losing_schema_constraints() {
+    let registry = Registry::standard_for(true, true, true);
+    let mut config = budgeted_config(Some(65_536));
+    config.max_output_tokens = 1_024;
+    config.strict = true;
+    let provider = Budgeted::new(config, vec![answer("hello")]);
+    let mut agent = budgeted_agent(&provider, &registry);
+    agent.strict = true;
+    let mut events = Vec::new();
+    let mut history = vec![
+        Message::System {
+            content: crate::SYSTEM_PROMPT.into(),
+        },
+        Message::User {
+            content: "hi".into(),
+        },
+    ];
+    agent
+        .run_turn(
+            &mut history,
+            &mut |event| events.push(event),
+            &mut Answers(Vec::new(), 0),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let sent = &provider.seen_tools.lock().unwrap()[0];
+    let full = registry.api_tools(true);
+    assert_eq!(sent.len(), full.len());
+    assert_eq!(provider.estimated_tools.lock().unwrap().last(), Some(sent));
+    for (tool, mut original) in sent.iter().zip(full) {
+        let function = &mut original["function"];
+        assert!(!tool["function"]["description"].as_str().unwrap().is_empty());
+        function["description"] = tool["function"]["description"].clone();
+        for field in function["parameters"]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            field.as_object_mut().unwrap().remove("description");
+        }
+        assert_eq!(tool, &original);
+    }
+    let body = build_request(&provider.config, &history[..2], sent).unwrap();
+    let (estimated, window, _, _, output, safety, _) = context_event(&events);
+    assert_eq!(estimated, crate::context::estimate_body_tokens(&body));
+    assert!(estimated + output + safety <= window);
+}
+
+#[test]
 fn a_real_window_folds_older_tool_results_without_rewriting_the_session() {
     let provider = Budgeted::new(budgeted_config(Some(120_000)), vec![answer("done")]);
     let registry = Registry::with(vec![]);
@@ -1211,11 +1294,12 @@ fn a_window_too_small_for_any_folding_is_rejected_before_the_provider_runs() {
     }];
     let mut events = Vec::new();
     let error = budgeted_agent(&provider, &registry)
-        .run_turn(
+        .run_turn_with_start(
             &mut history,
             &mut |event| events.push(event),
             &mut Answers(Vec::new(), 0),
             &AtomicBool::new(false),
+            || panic!("an over-budget input must not be committed"),
         )
         .unwrap_err();
     let text = format!("{error:#}");
@@ -2058,4 +2142,22 @@ fn repeated_destructive_clicks_are_not_classified_as_reads() {
         .unwrap();
     assert_eq!(approvals.1, 3);
     assert!(!provider.seen_tools.lock().unwrap()[3].is_empty());
+}
+
+#[test]
+fn tool_errors_redact_and_bound_unicode_before_audit() {
+    let context = ToolContext {
+        web: Some(crate::tools::web::WebAccess::deepseek(
+            "protected".into(),
+            Default::default(),
+        )),
+        ..ToolContext::default()
+    };
+    let output = bounded_tool_error(
+        format!("error: protected {}", "文".repeat(30_000)),
+        &context,
+    );
+    assert!(output.starts_with("error: [redacted]"));
+    assert!(output.ends_with("[truncated]"));
+    assert_eq!(output.chars().count(), crate::tools::MAX_RESULT_CHARS);
 }

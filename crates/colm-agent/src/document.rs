@@ -387,17 +387,16 @@ fn decode_entities(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         let tail = &rest[at..];
-        let Some(end) = tail[1..].find(';') else {
+        let Some(end) = tail.as_bytes()[1..]
+            .iter()
+            .take(11)
+            .position(|b| *b == b';')
+        else {
             out.push('&');
             rest = &tail[1..];
             continue;
         };
         let end = end + 1;
-        if end > 11 {
-            out.push('&');
-            rest = &tail[1..];
-            continue;
-        }
         let entity = &tail[1..end];
         let decoded = match entity {
             "amp" => Some('&'),

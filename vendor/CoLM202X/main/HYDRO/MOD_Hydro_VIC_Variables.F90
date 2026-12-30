@@ -114,6 +114,8 @@ CONTAINS
       soil_con%Ws       = Ws
       soil_con%c        = c
 
+      ! Nfrost is module state: reset it after a frozen column or timestep.
+      Nfrost = 1
       soil_con%frost_fract = 1
       IF (sum(wice_soisno)>0) THEN
          Nfrost = 3
@@ -132,9 +134,10 @@ CONTAINS
       ENDIF
 
       CALL CoLM2VIC(wliq_soisno, soil_tmp)
+      CALL CoLM2VIC(wice_soisno, ice_tmp)
       DO ilay = 1, Nlayer
          ! mm
-         cell%layer(ilay)%moist = soil_tmp(ilay)
+         cell%layer(ilay)%moist = soil_tmp(ilay) + ice_tmp(ilay)
       ENDDO
 
       DO ilay=1, Nlayer

@@ -427,3 +427,81 @@ fn glacier_folds_layered_snow_and_rejects_aquifer_reference() {
     )
     .is_err());
 }
+
+#[test]
+fn waterbody_transfers_signed_leaf_anomaly_once_and_rejects_fixed_reset() {
+    let set = MaterialSet {
+        materials: vec![descriptor(MaterialFamily::Isotope, 2.0e-3, 0.0)],
+    };
+    let water = lake_water();
+    let endwb: f64 = water.wliq.iter().sum::<f64>() + water.wice.iter().sum::<f64>();
+    let mut state = PatchMaterialState::allocated(&set);
+    state.pools[0].wliq_soisno[soisno_slot(1)] = 0.002 * endwb;
+    state.pools[0].leaf_iso_storage = -0.001;
+    state.pools[0].leaf_water_moles = 1.0;
+    let mut snapshot = BalanceSnapshot::new(&set);
+    let mut tracker = BalanceTracker::default();
+    let mut input = waterbody_input(&water, endwb, endwb, &[0.002], &[false], false);
+    input.forc_rain = 0.0;
+    input.lake_deficit = 0.0;
+    input.rnof = 0.0;
+    input.qseva = 0.0;
+    input.qsdew = 0.0;
+    assert!(material_waterbody_patch(
+        &set,
+        MaterialPhysics::default(),
+        &mut state,
+        &mut snapshot,
+        &mut tracker,
+        &input
+    )
+    .is_err());
+    input.runtime_forced = &[true];
+    for _ in 0..2 {
+        let error = material_waterbody_patch(
+            &set,
+            MaterialPhysics::default(),
+            &mut state,
+            &mut snapshot,
+            &mut tracker,
+            &input,
+        )
+        .unwrap();
+        assert!(error.abs() < 1e-12);
+        let pools = &state.pools[0];
+        assert_eq!(pools.leaf_iso_storage, 0.0);
+        assert_eq!(pools.leaf_water_moles, 0.0);
+        let stored = pools.wliq_soisno.iter().sum::<f64>() + pools.wice_soisno.iter().sum::<f64>();
+        assert!((stored - (0.002 * endwb - 0.001)).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn dry_waterbody_rejects_leaf_anomaly_before_clearing_it() {
+    let set = MaterialSet {
+        materials: vec![descriptor(MaterialFamily::Isotope, 2.0e-3, 0.0)],
+    };
+    let water = Water {
+        wliq: [0.0; SOISNO_LAYERS],
+        wice: [0.0; SOISNO_LAYERS],
+    };
+    let mut state = PatchMaterialState::allocated(&set);
+    state.pools[0].leaf_iso_storage = 0.05;
+    let mut input = waterbody_input(&water, 0.0, 0.0, &[0.002], &[true], false);
+    input.forc_rain = 0.0;
+    input.lake_deficit = 0.0;
+    input.rnof = 0.0;
+    input.qseva = 0.0;
+    input.qsdew = 0.0;
+    let err = material_waterbody_patch(
+        &set,
+        MaterialPhysics::default(),
+        &mut state,
+        &mut BalanceSnapshot::new(&set),
+        &mut BalanceTracker::default(),
+        &input,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("no safe receiving water"));
+    assert_eq!(state.pools[0].leaf_iso_storage, 0.05);
+}

@@ -1,10 +1,10 @@
 //! 经系统 `ssh` 在远程主机上执行脚本、传文件。
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 
 /// 一台远程主机（用户 ssh 配置里的别名，或 `user@host`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,10 +22,53 @@ pub const ENV_SCRIPT_VAR: &str = "COLM_REMOTE_ENV_SCRIPT";
 /// 把环境准备放在脚本前面。它的输出（`module load` 常会打印）转到 stderr，不混进要解析的 stdout；
 /// 用花括号而不是子 shell，`export` 才留在后面的脚本里。
 pub fn with_env_script(env_script: Option<&str>, script: &str) -> String {
-    match env_script.map(str::trim).filter(|text| !text.is_empty()) {
+    let normalized = env_script.map(|text| text.replace("\r\n", "\n").replace('\r', "\n"));
+    match normalized
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
         Some(env) => format!("{{\n{env}\n}} >&2\n{script}"),
         None => script.to_owned(),
     }
+}
+
+#[cfg(unix)]
+fn current_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *UID.get_or_init(|| {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let probe = std::env::temp_dir().join(format!(
+            ".colm-uid-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&probe).ok()?;
+        let uid = std::fs::symlink_metadata(&probe).ok().map(|m| m.uid());
+        let _ = std::fs::remove_dir(&probe);
+        uid
+    })
+}
+
+#[cfg(unix)]
+fn private_control_path() -> Option<String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let uid = current_uid()?;
+    // Allow for the 40-byte %C, slash, temporary suffix and NUL in macOS sun_path.
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .map(|d| d.join("colm-ssh"))
+        .filter(|p| p.is_absolute() && p.as_os_str().len() + 1 + 40 + 17 < 104)
+        .unwrap_or_else(|| std::path::PathBuf::from(format!("/tmp/colm-ssh-{uid}")));
+    if let Err(error) = std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            return None;
+        }
+    }
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    (meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0)
+        .then(|| format!("{}/%C", dir.display()))
 }
 
 /// 单引号转义，供拼进远程 shell 命令。
@@ -82,16 +125,26 @@ impl Ssh {
         crate::auth::check_host(&self.host)?;
         let mut command = Command::new("ssh");
         crate::auth::configure(&mut command)?;
-        command.args(["-o", "ServerAliveInterval=30"]);
-        if cfg!(unix) {
-            command.args([
-                "-o",
-                "ControlMaster=auto",
-                "-o",
-                "ControlPath=/tmp/colm-ssh-%C",
-                "-o",
-                "ControlPersist=120",
-            ]);
+        command.args([
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=2",
+        ]);
+        #[cfg(unix)]
+        if !command.get_args().any(|arg| arg == "ControlPath=none") {
+            if let Some(control_path) = private_control_path() {
+                command.args([
+                    "-o",
+                    "ControlMaster=auto",
+                    "-o",
+                    &format!("ControlPath={control_path}"),
+                    "-o",
+                    "ControlPersist=120",
+                ]);
+            } else {
+                command.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
+            }
         }
         command.arg(&self.host);
         Ok(command)
@@ -99,6 +152,7 @@ impl Ssh {
 
     /// 在远程主机上用 bash 执行一段脚本（经 stdin 传，免去层层转义）。
     pub fn run(&self, script: &str) -> Result<Output> {
+        crate::auth::begin_ssh_attempt();
         let mut child = self
             .command()?
             .arg("bash -s")
@@ -115,6 +169,7 @@ impl Ssh {
             (child.wait_with_output(), sender.join())
         });
         let output = output?;
+        crate::auth::finish_ssh_attempt(output.status.code());
         if output.status.success() {
             sent.map_err(|_| anyhow::anyhow!("SSH input writer panicked"))??;
         }
@@ -141,42 +196,53 @@ impl Ssh {
 
     /// 把本地 `base` 下的 `entries` 打包传到远程目录 `remote_dir`（不存在就建）。
     pub fn upload(&self, base: &Path, entries: &[String], remote_dir: &str) -> Result<()> {
-        if entries.is_empty() {
-            return Ok(());
-        }
-        self.upload_with(
-            Command::new("tar")
-                .arg("-czf")
-                .arg("-")
-                .arg("-C")
-                .arg(base)
-                .args(entries),
-            remote_dir,
-        )
+        self.upload_list(base, entries, remote_dir)
     }
 
-    /// 把 `base` 下的一长串文件传上去：清单经临时文件交给 `tar -T`，不受命令行长度限制。
+    /// GNU tar and bsdtar both read NUL-separated names literally, including leading dashes.
     pub fn upload_list(&self, base: &Path, files: &[String], remote_dir: &str) -> Result<()> {
-        // One list per upload: concurrent uploads in one process must not share it.
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let list = std::env::temp_dir().join(format!(
-            "colm-upload-{}-{}.txt",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::write(&list, files.join("\n") + "\n")?;
-        let result = self.upload_with(
-            Command::new("tar")
-                .arg("-czf")
-                .arg("-")
-                .arg("-C")
-                .arg(base)
-                .arg("-T")
-                .arg(&list),
-            remote_dir,
-        );
-        let _ = std::fs::remove_file(&list);
-        result
+        if files.is_empty() {
+            return Ok(());
+        }
+        for file in files {
+            check_transfer_path(Path::new(file))?;
+        }
+        let mut tar = Command::new("tar")
+            .env("COPYFILE_DISABLE", "1")
+            .args(["-czf", "-", "-C"])
+            .arg(base)
+            .args(["--null", "-T", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("cannot start tar")?;
+        let mut input = tar.stdin.take().context("no tar input")?;
+        let output = tar.stdout.take().context("no tar output")?;
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || -> std::io::Result<()> {
+                for file in files {
+                    input.write_all(file.as_bytes())?;
+                    input.write_all(&[0])?;
+                }
+                Ok(())
+            });
+            let pack = scope.spawn(move || tar.wait_with_output());
+            let result = self.upload_stream(output.into(), remote_dir);
+            let packed = pack
+                .join()
+                .map_err(|_| anyhow::anyhow!("tar wait failed"))??;
+            result?;
+            ensure!(
+                packed.status.success(),
+                "packing failed: {}",
+                String::from_utf8_lossy(&packed.stderr).trim()
+            );
+            writer
+                .join()
+                .map_err(|_| anyhow::anyhow!("tar list writer failed"))??;
+            Ok(())
+        })
     }
 
     /// 把一个现成的 `.tar.gz` 传上去解开。
@@ -186,27 +252,8 @@ impl Ssh {
         self.upload_stream(file.into(), remote_dir)
     }
 
-    /// 把 `producer` 的输出（gzip 压缩的 tar 流）在远程解到 `remote_dir`。
-    fn upload_with(&self, producer: &mut Command, remote_dir: &str) -> Result<()> {
-        producer
-            .env("COPYFILE_DISABLE", "1")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut producer = producer.spawn().context("cannot start tar")?;
-        let stream = producer.stdout.take().context("no tar output")?;
-        let result = self.upload_stream(stream.into(), remote_dir);
-        let producer = producer.wait_with_output()?;
-        result?;
-        if !producer.status.success() {
-            bail!(
-                "packing failed: {}",
-                String::from_utf8_lossy(&producer.stderr).trim()
-            );
-        }
-        Ok(())
-    }
-
     fn upload_stream(&self, stream: Stdio, remote_dir: &str) -> Result<()> {
+        crate::auth::begin_ssh_attempt();
         let remote = unpack_command(remote_dir);
         let ssh = self
             .command()?
@@ -214,6 +261,7 @@ impl Ssh {
             .stdin(stream)
             .output()
             .context("cannot start ssh")?;
+        crate::auth::finish_ssh_attempt(ssh.status.code());
         if !ssh.status.success() {
             return Err(CommandFailure {
                 code: ssh.status.code(),
@@ -235,8 +283,20 @@ impl Ssh {
         }
         std::fs::create_dir_all(local_dir)
             .with_context(|| format!("cannot create {}", local_dir.display()))?;
+        ensure!(
+            std::fs::symlink_metadata(local_dir)?.is_dir(),
+            "download destination must be a directory, not a link"
+        );
+        for entry in entries {
+            check_transfer_path(Path::new(entry))?;
+        }
         let list: Vec<String> = entries.iter().map(|e| quote(e)).collect();
-        let remote = format!("tar -czf - -C {} {}", quote(remote_dir), list.join(" "));
+        let remote = format!(
+            "COPYFILE_DISABLE=1 tar -czf - -C {} -- {}",
+            quote(remote_dir),
+            list.join(" ")
+        );
+        crate::auth::begin_ssh_attempt();
         let mut ssh = self
             .command()?
             .arg(remote)
@@ -245,33 +305,110 @@ impl Ssh {
             .spawn()
             .context("cannot start ssh")?;
         let stream = ssh.stdout.take().context("no ssh output")?;
-        let tar = Command::new("tar")
-            .arg("-xzf")
-            .arg("-")
-            .arg("-C")
-            .arg(local_dir)
-            .stdin(stream)
-            .output()
-            .context("cannot start tar")?;
-        let ssh = ssh.wait_with_output()?;
-        if !ssh.status.success() {
+        let stderr = ssh.stderr.take().context("no ssh stderr")?;
+        let diagnostic = std::thread::spawn(move || {
+            let mut output = Vec::new();
+            let mut reader = stderr.take(64 * 1024);
+            reader.read_to_end(&mut output)?;
+            std::io::copy(&mut reader.into_inner(), &mut std::io::sink())?;
+            Ok::<_, std::io::Error>(output)
+        });
+        let extracted = unpack_download(stream, entries, local_dir);
+        let stopped_locally = extracted.is_err() && ssh.kill().is_ok();
+        let status = ssh.wait()?;
+        if !stopped_locally || status.code() == Some(255) {
+            crate::auth::finish_ssh_attempt(status.code());
+        }
+        let stderr = diagnostic
+            .join()
+            .map_err(|_| anyhow::anyhow!("ssh stderr reader failed"))??;
+        if !status.success()
+            && !stderr.is_empty()
+            && (!stopped_locally || status.code() == Some(255))
+        {
             bail!(
                 "download from {}:{remote_dir} failed: {}",
                 self.host,
-                crate::auth::redact(&String::from_utf8_lossy(&ssh.stderr)).trim()
+                crate::auth::redact(&String::from_utf8_lossy(&stderr)).trim()
             );
         }
-        if !tar.status.success() {
-            bail!(
-                "tar failed: {}",
-                String::from_utf8_lossy(&tar.stderr).trim()
-            );
-        }
+        extracted?;
+        ensure!(
+            status.success(),
+            "download from {}:{remote_dir} failed: {status}",
+            self.host
+        );
         Ok(())
     }
 }
 
-/// ssh 失败时给用户的说明：连不上、要密码/口令、主机密钥未知，分别该怎么办。
+fn check_transfer_path(path: &Path) -> Result<()> {
+    ensure!(
+        !path.as_os_str().is_empty()
+            && !path.as_os_str().as_encoded_bytes().contains(&0)
+            && path
+                .components()
+                .all(|component| matches!(component, std::path::Component::Normal(_))),
+        "expected a relative transfer path: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+fn unpack_download(stream: impl Read, entries: &[String], local_dir: &Path) -> Result<()> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(stream));
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        check_transfer_path(&path)?;
+        let kind = entry.header().entry_type();
+        ensure!(
+            kind.is_dir() || kind.is_file(),
+            "download only accepts regular files and directories: {}",
+            path.display()
+        );
+        ensure!(
+            entries.iter().any(|name| path.starts_with(name)),
+            "unrequested download path: {}",
+            path.display()
+        );
+        let target = local_dir.join(&path);
+        let mut directory = local_dir.to_owned();
+        let parent = if kind.is_dir() {
+            path.as_path()
+        } else {
+            path.parent().context("missing file parent")?
+        };
+        for component in parent.components() {
+            directory.push(component);
+            match std::fs::create_dir(&directory) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    ensure!(
+                        std::fs::symlink_metadata(&directory)?.is_dir(),
+                        "not a plain directory: {}",
+                        directory.display()
+                    );
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if kind.is_file() {
+            if let Ok(meta) = std::fs::symlink_metadata(&target) {
+                ensure!(meta.is_file(), "not a regular file: {}", target.display());
+            }
+            ensure!(
+                entry.unpack_in(local_dir)?,
+                "unsafe download path: {}",
+                path.display()
+            );
+        }
+    }
+    // Consume tar padding and verify the gzip checksum before reporting success.
+    std::io::copy(&mut archive.into_inner(), &mut std::io::sink())?;
+    Ok(())
+}
+
 pub fn connection_hint(host: &str, output: &Output) -> String {
     let stderr = output.stderr.trim();
     let hint = if output.code == Some(255) {

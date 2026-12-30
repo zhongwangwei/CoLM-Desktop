@@ -84,4 +84,54 @@ fn the_script_loads_scheduler_paths_and_limits_each_query() {
     ] {
         assert!(script.contains(&format!("colm_t {query}")), "{query}");
     }
+    assert!(script.contains("vm.loadavg"));
+    assert!(script.contains("vm_stat"));
+}
+
+#[test]
+fn macos_load_and_memory_lines_are_parsed() {
+    let text =
+        "hostname=Mac-Pro.local\ncpus=32\nloadavg=2.36 2.52 2.40\nmem_kb=201326592 150994944\n";
+    let load = parse(text);
+    assert_eq!(load.hostname, "Mac-Pro.local");
+    assert_eq!(load.cpus, Some(32));
+    assert_eq!(load.load, Some([2.36, 2.52, 2.40]));
+    assert_eq!(load.memory_total_gb, Some(192.0));
+    assert_eq!(load.memory_available_gb, Some(144.0));
+}
+
+#[test]
+fn available_memory_is_bounded_by_physical_memory() {
+    assert_eq!(
+        parse("mem_kb=1048576 2097152").memory_available_gb,
+        Some(1.0)
+    );
+    assert_eq!(parse("mem_kb=1048576 0").memory_available_gb, Some(0.0));
+    assert_eq!(parse("mem_kb=1048576 -1").memory_available_gb, None);
+    assert_eq!(parse("mem_kb=1048576 NaN").memory_available_gb, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn macos_does_not_count_purgeable_pages_twice() {
+    let script = script();
+    let estimate = script
+        .lines()
+        .find(|line| line.contains("COLM_AVAIL_KB="))
+        .unwrap();
+    let command = format!(
+        r#"vm_stat() {{
+        printf '%s\n' 'Mach Virtual Memory Statistics: (page size of 16384 bytes)' \
+          'Pages free: 10.' 'Pages inactive: 20.' 'Pages speculative: 4.' 'Pages purgeable: 8.'
+    }}
+    {estimate}
+    echo "$COLM_AVAIL_KB""#
+    );
+    let output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "544");
 }

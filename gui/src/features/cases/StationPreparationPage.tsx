@@ -60,6 +60,9 @@ function Section({
   expand?: boolean;
 }) {
   const [open, setOpen] = useState(expand);
+  useEffect(() => {
+    if (expand) setOpen(true);
+  }, [expand]);
   return (
     <Advanced title={title} open={open} onOpenChange={setOpen}>
       {children}
@@ -714,6 +717,7 @@ export default function StationPreparationPage() {
           landcover: scheme === 'USGS' ? 'USGS' : 'IGBP',
         },
         sites: [],
+        multiSiteEnabled: false,
         ownData: true,
         caseValues: {
           DEF_URBAN_RUN: f.site_mode.startsWith('urban') ? '.true.' : '.false.',
@@ -1629,9 +1633,6 @@ export default function StationPreparationPage() {
                   )}
                 </div>
                 <Section
-                  key={String(
-                    !!pending.length || results.some((r) => r.report?.needs_era5 && !r.met),
-                  )}
                   expand={!!pending.length || results.some((r) => r.report?.needs_era5 && !r.met)}
                   title={
                     'ERA5-Land · ' +

@@ -157,8 +157,9 @@ fn aggregate_status(statuses: &[&str]) -> String {
 
 fn time_of(operation: &Operation) -> i64 {
     operation
-        .started_ms
-        .or(operation.latest.time_ms)
+        .latest
+        .time_ms
+        .or(operation.started_ms)
         .unwrap_or_default()
 }
 
@@ -251,8 +252,14 @@ pub(super) fn query_page(
         .query_map(rusqlite::params_from_iter(&values), read_operation)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut groups: BTreeMap<String, Vec<Operation>> = BTreeMap::new();
+    let mut resolved = BTreeMap::new();
     for operation in operations {
         let key = if let Some(path) = project_path(&operation.latest) {
+            let path = resolved.entry(path.clone()).or_insert_with(|| {
+                std::fs::canonicalize(&path)
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .unwrap_or(path)
+            });
             format!("project:{path}")
         } else if let Some(run) = grouped::run_id(&operation.latest) {
             format!("run:{run}")
@@ -265,6 +272,9 @@ pub(super) fn query_page(
     for (key, mut members) in groups {
         let entry = if let Some(path) = key.strip_prefix("project:") {
             let mut operation = fold(&mut members);
+            // 规范路径只参与分组，界面继续使用最近操作记录的原始路径。
+            let display_path = project_path(&members[0].latest);
+            let path = display_path.as_deref().unwrap_or(path);
             let name = project_name(path, &members);
             operation.latest.kind = "project".into();
             operation.latest.detail = serde_json::json!({

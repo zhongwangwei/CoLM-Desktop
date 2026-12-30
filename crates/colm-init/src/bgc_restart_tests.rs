@@ -325,3 +325,16 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&path);
     path
 }
+
+#[test]
+fn writing_a_worker_block_preserves_the_shared_constants() {
+    let _guard = crate::netcdf_test_guard();
+    let root = temp_dir("worker");
+    let shared =
+        write_cold_start_bgc_constant_restart(&root, "case", 2005, "w180_s90", 1, true, 1).unwrap();
+    let old = std::fs::read(&shared.constants).unwrap();
+    let worker = write_bgc_block(&root, "case", 2005, "w179_s90", 1, None, 1).unwrap();
+    assert!(worker.block.is_file());
+    assert_eq!(old, std::fs::read(&shared.constants).unwrap());
+    crate::remove_test_tree(root);
+}

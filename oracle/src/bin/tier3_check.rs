@@ -30,7 +30,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use colm_hist::metric::compute;
 use colm_hist::obs::{read_1d, time_units};
 use colm_hist::pair::{pair, Series};
@@ -51,7 +51,7 @@ fn main() -> ExitCode {
 }
 
 fn meets_baseline(r2: f64, minimum: f64) -> bool {
-    r2.is_finite() && r2 >= minimum
+    (0.0..=1.0).contains(&minimum) && r2.is_finite() && r2 >= minimum
 }
 
 #[test]
@@ -59,6 +59,30 @@ fn undefined_correlation_cannot_pass_a_baseline() {
     assert!(!meets_baseline(f64::NAN, 0.5));
     assert!(!meets_baseline(f64::INFINITY, 0.5));
     assert!(meets_baseline(0.5, 0.5));
+    assert!(!meets_baseline(0.5, f64::NEG_INFINITY));
+}
+
+fn history_step(seconds: &[f64]) -> Result<f64> {
+    ensure!(
+        seconds.len() >= 2,
+        "history needs at least two time records"
+    );
+    for pair in seconds.windows(2) {
+        let step = pair[1] - pair[0];
+        ensure!(
+            step.is_finite() && step > 0.0,
+            "history time must be finite and strictly increasing"
+        );
+    }
+    Ok(seconds[1] - seconds[0])
+}
+
+#[test]
+fn later_invalid_time_records_cannot_pass_the_axis_check() {
+    for invalid in [1.0, 0.0, f64::NAN, f64::INFINITY] {
+        assert!(history_step(&[0.0, 1.0, invalid]).is_err());
+    }
+    assert_eq!(history_step(&[0.0, 1800.0]).unwrap(), 1800.0);
 }
 
 fn run() -> Result<()> {
@@ -106,26 +130,16 @@ fn run() -> Result<()> {
              the model axis is minutes since 1900 and needs a `seconds since ...` origin"
         )
     })?;
-    if m_sec.len() != m_t.len() {
-        bail!(
-            "history time axis has {} entries but converted to {} seconds",
-            m_t.len(),
-            m_sec.len()
-        );
-    }
-    // 一步 30 分钟，所以"剔除 N 小时"= 剔除 2N 个模型步。这里按模型自己给出的
-    // 步长算，而不是假设 1800 s：黄金窗口是 1800 s，别的算例未必。
-    let step_seconds = match m_sec.windows(2).next() {
-        Some(window) => window[1] - window[0],
-        None => bail!("history time axis needs at least two entries to read its step"),
-    };
-    if step_seconds <= 0.0 {
-        bail!("history time step is {step_seconds} s; the axis is not increasing");
-    }
-    let spinup_steps = (spinup_hours * 3600.0 / step_seconds).round() as usize;
+    let step_seconds = history_step(&m_sec)?;
+    ensure!(
+        o_t.iter().all(|t| t.is_finite()),
+        "observation time contains non-finite labels"
+    );
+    // Use elapsed time even when a history record is missing.
+    let spinup_steps = m_sec.partition_point(|time| time - m_sec[0] < spinup_hours * 3600.0);
 
     println!(
-        "  window: {} -> {} ({} steps of {} s), spin-up {} h = {} steps",
+        "  window: {} -> {} ({} steps, first interval {} s), spin-up {} h = {} steps",
         m_t.first().copied().unwrap_or_default(),
         m_t.last().copied().unwrap_or_default(),
         m_t.len(),
@@ -140,6 +154,19 @@ fn run() -> Result<()> {
         let o_q = read_1d(&observation, &format!("{obs_name}_qc")).context("observation qc")?;
         let m_v = read_1d(&history, model_name)
             .with_context(|| format!("{model_name} is missing from {}", history.display()))?;
+        ensure!(
+            m_v.len() == m_sec.len(),
+            "{model_name}: {} values for {} history times",
+            m_v.len(),
+            m_sec.len()
+        );
+        ensure!(
+            o_v.len() == o_t.len() && o_q.len() == o_t.len(),
+            "{obs_name}: {} values and {} QC flags for {} observation times",
+            o_v.len(),
+            o_q.len(),
+            o_t.len()
+        );
         let series = Series {
             seconds: &o_t,
             values: &o_v,

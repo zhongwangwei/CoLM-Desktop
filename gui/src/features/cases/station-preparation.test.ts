@@ -180,6 +180,8 @@ test('changing ERA5 only reuses completed stations unaffected by the auxiliary d
   await run('/b.nc', keep);
   assert.deepEqual(published, ['A', 'B', 'A']);
   assert.equal(rows[2].donor, '/b.nc');
+  const checked = { id: 'C', report: { ...rows[0].report!, needs_era5: true } };
+  assert.deepEqual(reusableStations([checked], '/b.nc', true), [checked]);
   const localOnly = { ...rows[0], donor: null };
   assert.deepEqual(reusableStations([localOnly], '/b.nc', true), []);
   assert.deepEqual(reusableStations([localOnly], '/b.nc', false), [localOnly]);
