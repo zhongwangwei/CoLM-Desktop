@@ -124,10 +124,10 @@ function siteInfo(s: Site, t: (zh: string, en: string) => string) {
     };
   if (isMethaneSite(s))
     return {
-      badge: t('甲烷 / 材料', 'Methane / Material'),
+      badge: t('甲烷 / 示踪输运', 'Methane / Material'),
       desc: t('草地甲烷过程 (FLUXNET-CH4)', 'Grassland methane (FLUXNET-CH4)'),
       adaptHint: t(
-        '点击选择：自动开启 BGC 与甲烷材料，采用 PFT/PC 和 van Genuchten',
+        '点击选择：自动开启 BGC 与甲烷输运，采用 PFT/PC 和 van Genuchten',
         'Select: enables BGC and methane tracing with PFT/PC and van Genuchten',
       ),
       activeHint: t('✓ 当前已选定 · 甲烷过程已配置', '✓ Selected · Methane processes configured'),
@@ -1414,7 +1414,7 @@ export default function NewCasePage() {
         if (previousRows.length > 100)
           throw new Error(
             t(
-              '超过100个材料的定义，请先在材料设置中核对；未更改算例。',
+              '超过100种物质的定义，请先在示踪与物质输运设置中核对；未更改算例。',
               'Definitions exceeding 100 materials must be reviewed in material settings; the case was not changed.',
             ),
           );
@@ -1432,7 +1432,7 @@ export default function NewCasePage() {
         )
           throw new Error(
             t(
-              '已有 CH4 定义类型不是 gas，请先在材料设置中修正。',
+              '已有 CH4 定义类型不是 gas，请先在示踪与物质输运设置中修正。',
               'The existing CH4 definition is not gas; correct it in material settings first.',
             ),
           );

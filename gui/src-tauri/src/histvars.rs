@@ -182,7 +182,7 @@ pub(crate) fn for_document(
             .and_then(|dir| crate::config::methane_history_settings(doc, dir));
         let methane_state = |name: &str| -> (bool, Option<bool>, Option<String>) {
             let Some((write, vars)) = &methane else {
-                return (false, Some(false), Some("需要 CH4 甲烷材料".into()));
+                return (false, Some(false), Some("需要 CH4 甲烷输运".into()));
             };
             match colm_hist::methane::methane_history_mode(*write, vars) {
                 0 => (

@@ -730,7 +730,7 @@ test('parent process closure affects dependent material families and reaches a f
   assert.equal(bgc.patch.DEF_USE_METHANE, off);
   for (const key of ['DEF_USE_ISOTOPE', 'DEF_USE_SEDIMENT', 'DEF_SOLUTE_NAMES'])
     assert.equal(bgc.patch[key], undefined);
-  assert.match(autoClosedText(bgc.closed, false), /甲烷材料.*BGC/);
+  assert.match(autoClosedText(bgc.closed, false), /甲烷输运.*BGC/);
   assert.match(autoClosedText(bgc.closed, true), /Methane materials.*BGC/);
   const river = exclusionPatch(current, { DEF_USE_GridRiverLakeFlow: off }, context);
   assert.equal(river.patch.DEF_USE_SEDIMENT, off);

@@ -290,7 +290,7 @@ export function materialFileFor(raw: string, name: string, index: number): strin
       keyed = colon >= 0 && !/^[a-z]:\\/i.test(token);
     if (keyed) {
       if (!token.slice(0, colon).trim() || !token.slice(colon + 1).trim())
-        throw new Error(bilingual('材料文件映射无效', 'Invalid material file mapping'));
+        throw new Error(bilingual('物质参数文件映射无效', 'Invalid material file mapping'));
       if (token.slice(0, colon).trim().toLowerCase() === name.toLowerCase())
         return token.slice(colon + 1).trim();
     } else if (positional++ === index) return token;
@@ -354,12 +354,12 @@ export function setMaterialRows(
   fields: ModelField[],
   rows: ReturnType<typeof materialRows>,
 ): Overlay {
-  if (rows.length > 100) throw new Error(bilingual('材料数量过多', 'Too many materials'));
+  if (rows.length > 100) throw new Error(bilingual('物质数量过多', 'Too many materials'));
   for (const row of rows) {
     if (!materialTypes.some(([type]) => type === row.TYPES.toLowerCase()))
       throw new Error(
         bilingual(
-          `请选择有效材料类型：${row.TYPES || '（空）'}`,
+          `请选择有效物质类型：${row.TYPES || '（空）'}`,
           `Choose a valid material type: ${row.TYPES || '(empty)'}`,
         ),
       );
@@ -371,7 +371,7 @@ export function setMaterialRows(
         throw new Error(bilingual('每个单元格只能有一个值', 'One value per cell'));
   }
   if (new Set(rows.map((row) => row.NAMES.trim().toLowerCase())).size !== rows.length)
-    throw new Error(bilingual('材料名称不能重复', 'Material names must be unique'));
+    throw new Error(bilingual('物质名称不能重复', 'Material names must be unique'));
   const namesOf = (type: string) =>
     rows.filter((row) => row.TYPES.toLowerCase() === type).map((row) => row.NAMES.trim());
   // 上游只编了两种水同位素、甲烷和河道泥沙各一种 provider；其余名字写进去引擎不认。
@@ -664,8 +664,8 @@ export function materialFamilyState(
   ).trim();
   if (!familyFlags.includes(true) && !soluteNames) {
     if (familyFlags.includes(null))
-      pending.push(['先开启材料过程', 'Enable material processes first']);
-    else reasons.push(['先开启材料过程', 'Enable material processes first']);
+      pending.push(['先开启示踪与物质输运', 'Enable material processes first']);
+    else reasons.push(['先开启示踪与物质输运', 'Enable material processes first']);
   }
   need(
     'DEF_USE_Campbell_SOIL_MODEL',
@@ -679,7 +679,7 @@ export function materialFamilyState(
   if (catchment) reasons.push(['不支持 Catchment 模式', 'Catchment mode is unsupported']);
   if (context.engine === 'fortran' && macros?.includes('openmp'))
     reasons.push([
-      'OpenMP 编译配置不支持材料',
+      'OpenMP 编译配置不支持示踪与物质输运',
       'OpenMP build configurations do not support materials',
     ]);
   if (family === 'methane') {
@@ -761,7 +761,7 @@ export function materialFamilyState(
 }
 export function materialSetupIssues(overlay: Overlay, context: FamilyContext): [string, string][] {
   const rows = materialRows(overlay);
-  if (!rows.length) return [['请选择至少一种材料', 'Select at least one material']];
+  if (!rows.length) return [['请选择至少一种物质', 'Select at least one material']];
   const issues: [string, string][] = [];
   const families = new Set<MaterialFamily | null>([null]);
   for (const row of rows) {
@@ -783,7 +783,7 @@ export function materialSetupIssues(overlay: Overlay, context: FamilyContext): [
     } else if (type === 'particle' && ['sediment', 'sed'].includes(name)) families.add('sediment');
     else if (context.engine === 'rust' && ['gas', 'particle'].includes(type))
       issues.push([
-        `${row.NAMES}：当前 Rust 引擎不支持此材料`,
+        `${row.NAMES}：当前 Rust 引擎不支持此物质`,
         `${row.NAMES}: this material is unsupported by the Rust engine`,
       ]);
   }

@@ -247,7 +247,7 @@ test('material choice opens species configuration before saving, including incom
     const c = await h.resolve();
     const material = c.fields.find((field) => field.id === 'setup-material')!;
     assert.ok(
-      material.options!.some((option) => option.value === '.true.' && option.label === '选择材料'),
+      material.options!.some((option) => option.value === '.true.' && option.label === '选择物质'),
     );
     await material.set('.true.');
     // 界面上材料没有单独的"设置"按钮，再次进入就是再选一次"选择材料"（第 737 轮起清单与界面一致）。

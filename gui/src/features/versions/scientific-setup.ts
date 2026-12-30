@@ -46,11 +46,11 @@ const extra = [
 const materialKeys = ['DEF_USE_ISOTOPE', 'DEF_USE_METHANE', 'DEF_USE_SEDIMENT', 'DEF_SOLUTE_NAMES'];
 const materialControl = {
   id: 'material',
-  zh: '材料过程',
+  zh: '示踪与物质输运',
   en: 'Material processes',
   keys: materialKeys,
   choices: [
-    ['.true.', '选择材料', 'Choose materials'],
+    ['.true.', '选择物质', 'Choose materials'],
     ['.false.', '关闭', 'Off'],
   ] as [string, string, string][],
 };
@@ -158,28 +158,28 @@ export function setupChoices(
     if (materialOn() && id !== 'material') {
       if (methane && id === 'DEF_USE_BGC' && v === '.false.')
         return bilingual(
-          '请先关闭甲烷材料或修改 CH4 定义',
+          '请先关闭甲烷输运或修改 CH4 定义',
           'Disable methane materials or change the CH4 definition first',
         );
       if (isotope && id === 'DEF_USE_LULCC' && v === '.true.')
         return bilingual(
-          '请先关闭同位素材料或修改 isotope 类型',
+          '请先关闭水同位素或修改 isotope 类型',
           'Disable isotope materials or change the isotope type first',
         );
       if (id === 'DEF_USE_GridRiverLakeFlow' && v === '.false.') {
         if (sediment)
           return bilingual(
-            '请先关闭河道泥沙材料或修改 SEDIMENT 定义',
+            '请先关闭河道泥沙或修改 SEDIMENT 定义',
             'Disable sediment materials or change SEDIMENT first',
           );
         if (methane && methaneRiver)
           return bilingual(
-            '请先修改甲烷 routing/hybrid 淹没方案或关闭材料',
+            '请先修改甲烷 routing/hybrid 淹没方案或关闭示踪与物质输运',
             'Change methane routing/hybrid inundation or disable materials first',
           );
         if (methane && !methaneKnown)
           return bilingual(
-            '待核对：当前活动甲烷文件及淹没方案尚未确认；可先关闭材料',
+            '待核对：当前活动甲烷文件及淹没方案尚未确认；可先关闭示踪与物质输运',
             'Pending: active methane asset and inundation mode are unverified; disable materials first',
           );
       }
@@ -214,7 +214,7 @@ export function setupChoices(
       materialOn() &&
       !environment.autoClose
     )
-      return bilingual('请先关闭材料过程', 'Disable materials first');
+      return bilingual('请先关闭示踪与物质输运', 'Disable materials first');
     if (id === 'crop' && v === '.false.' && requiredCrop)
       return compiledCrop
         ? bilingual(
@@ -242,7 +242,7 @@ export function setupChoices(
         );
     }
     if (id === 'soil' && v === 'Campbell' && materialOn() && !environment.autoClose)
-      return bilingual('请先关闭材料过程', 'Disable materials first');
+      return bilingual('请先关闭示踪与物质输运', 'Disable materials first');
     if (
       isSite(environment) &&
       ((id === 'DEF_USE_BGC' && on('DEF_URBAN_RUN')) ||
@@ -293,11 +293,11 @@ export function setupChoices(
         );
     }
     if (id === 'DEF_URBAN_RUN' && materialOn())
-      return bilingual('请先关闭材料过程', 'Disable materials first');
+      return bilingual('请先关闭示踪与物质输运', 'Disable materials first');
     if (id === 'material') {
       if (methane && (displayValue('DEF_USE_BGC') !== '.true.' || !['PFT', 'PC'].includes(subgrid)))
         return bilingual(
-          '甲烷材料需要先开启 BGC 并选择 PFT/PC',
+          '甲烷输运需要先开启 BGC 并选择 PFT/PC',
           'Methane requires BGC and PFT/PC first',
         );
       if (isotope && displayValue('DEF_USE_LULCC') === '.true.')
@@ -334,11 +334,14 @@ export function setupChoices(
         environment.kernel?.macros.some((m) => m.toUpperCase() === 'OPENMP')
       )
         return bilingual(
-          'OpenMP 编译配置不支持材料',
+          'OpenMP 编译配置不支持示踪与物质输运',
           'OpenMP build configurations do not support materials',
         );
       if (environment.grid === 'catchment' || environment.kernel?.macros.includes('CATCHMENT'))
-        return bilingual('流域网格不支持材料', 'Catchment grid does not support materials');
+        return bilingual(
+          '流域网格不支持示踪与物质输运',
+          'Catchment grid does not support materials',
+        );
     }
     if (['DEF_USE_LULCC', 'DEF_USE_GridRiverLakeFlow', 'DEF_UnitCatchment_regional'].includes(id)) {
       if (isSite(environment))

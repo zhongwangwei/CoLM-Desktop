@@ -1007,7 +1007,7 @@ export default function ConfigurationOptions({
               'Presets are staged in this dialog until Save and enable. Apply definitions after manual edits or removing rows; cancelling discards changes.',
             )
           : t(
-              '预填后尚未保存；编辑或移除行后请应用定义。关闭材料开关不会删除已有定义。',
+              '预填后尚未保存；编辑或移除行后请应用定义。关闭示踪与物质输运开关不会删除已有定义。',
               'Prefilled rows are not saved. Apply definitions after editing or removing rows. Turning materials off preserves saved definitions.',
             )}
       </p>
@@ -1020,9 +1020,9 @@ export default function ConfigurationOptions({
   }
   const materialTable = materialOpen && (
     <Card
-      title={t('材料定义（每行对应同一个材料）', 'Material definitions (aligned rows)')}
+      title={t('物质定义（每行对应同一种物质）', 'Material definitions (aligned rows)')}
       description={t(
-        '每行对应一个材料。参数文件可填写内置文件名或运行位置上的有效路径；数值列留空时使用内核及参数文件中的定义；水同位素需设置正的含水层混合水量。',
+        '每行对应一种物质。参数文件可填写内置文件名或运行位置上的有效路径；数值列留空时使用内核及参数文件中的定义；水同位素需设置正的含水层混合水量。',
         'Each row defines one material. Parameter files may use built-in filenames or valid paths on the run host. Empty numeric columns use kernel and parameter-file definitions; water isotopes require positive aquifer mixing water.',
       )}
     >
@@ -1035,7 +1035,7 @@ export default function ConfigurationOptions({
       {materialTooLarge && (
         <Notice tone="warning">
           {t(
-            '超过100个材料的定义仅展示前100项，请通过原始字段编辑；此表不会覆盖完整定义。',
+            '超过100种物质的定义仅展示前100项，请通过原始字段编辑；此表不会覆盖完整定义。',
             'Over 100 materials: only the first 100 are shown. Edit the raw fields; this table cannot replace the full definition.',
           )}
         </Notice>
@@ -1130,7 +1130,7 @@ export default function ConfigurationOptions({
       <div className="button-row">
         <ActionButton
           action="configuration-materials-add"
-          label={t('增加材料', 'Add material')}
+          label={t('增加物质', 'Add material')}
           disabled={!materialReady}
           run={() =>
             setMaterials([
@@ -1139,7 +1139,7 @@ export default function ConfigurationOptions({
             ])
           }
         >
-          {t('增加材料', 'Add material')}
+          {t('增加物质', 'Add material')}
         </ActionButton>
         <ActionButton
           action="configuration-materials-remove"
@@ -1151,18 +1151,18 @@ export default function ConfigurationOptions({
         </ActionButton>
         <ActionButton
           action="configuration-materials-apply"
-          label={t('应用材料定义', 'Apply material definitions')}
+          label={t('应用物质定义', 'Apply material definitions')}
           disabled={!materialReady || materials === null}
           run={() => {
             write(() => applyMaterialSelection(overlay, fields, table));
             setMaterials(null);
           }}
         >
-          {t('应用材料定义', 'Apply material definitions')}
+          {t('应用物质定义', 'Apply material definitions')}
         </ActionButton>
       </div>
       <p>
-        {t('材料数量', 'Material count')}: {table.length}
+        {t('物质数量', 'Material count')}: {table.length}
       </p>
       <p>
         {t(
@@ -1436,13 +1436,13 @@ export default function ConfigurationOptions({
       {modalActions && materials !== null && (
         <Notice>
           {t(
-            '请先应用材料定义，再保存设置。',
+            '请先应用物质定义，再保存设置。',
             'Apply material definitions before saving settings.',
           )}
         </Notice>
       )}
       {caseProcessVisible('material') && (
-        <Card title={t('材料过程文件', 'Material process files')}>
+        <Card title={t('示踪与物质参数文件', 'Material process files')}>
           {ready && !overlay.process_files.length && (
             <p className="muted">
               {t(

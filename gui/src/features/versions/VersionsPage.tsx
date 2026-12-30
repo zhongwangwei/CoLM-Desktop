@@ -1456,7 +1456,7 @@ export default function VersionsPage() {
             <Card
               title={t('参数改值', 'Parameter overrides')}
               description={t(
-                '相对父版本改了的参数；没列出的沿用父版本的值。全局、地类（IGBP / USGS）、PFT、PC、材料与泥沙参数都在「修改参数」里按类型改。',
+                '相对父版本改了的参数；没列出的沿用父版本的值。全局、地类（IGBP / USGS）、PFT、PC、示踪物质与泥沙参数都在「修改参数」里按类型改。',
                 'Parameters changed from the parent; anything not listed keeps the parent’s value. Edit global, land-class (IGBP / USGS), PFT, PC, material and sediment parameters by type under “Edit parameters”.',
               )}
             >
@@ -1643,7 +1643,7 @@ export default function VersionsPage() {
               <Card
                 title={t('开关改值', 'Switch values')}
                 description={t(
-                  '以 namelist 值写下的改动（材料设置，或以前按过程改的参数）。全局参数在"修改参数"里改一次，就会换成参数改值。',
+                  '以 namelist 值写下的改动（示踪与物质输运设置，或以前按过程改的参数）。全局参数在"修改参数"里改一次，就会换成参数改值。',
                   'Changes stored as namelist values (material settings, or parameters changed by process before). Changing a global parameter under "Edit parameters" turns it into a parameter override.',
                 )}
               >

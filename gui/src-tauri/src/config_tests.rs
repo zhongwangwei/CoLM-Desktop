@@ -367,7 +367,7 @@ fn runtime_contracts_are_checked_before_batch_write() {
     let before = std::fs::read_to_string(std::path::Path::new(&dirs[0]).join("case.nml")).unwrap();
     let err = set_batch(dirs.clone(), "DEF_HIST_FREQ".into(), "MONTHLY".into()).unwrap_err();
     assert!(
-        err.contains("材料") && err.contains("van Genuchten"),
+        err.contains("示踪与物质输运") && err.contains("van Genuchten"),
         "{err}"
     );
     assert_eq!(
@@ -461,7 +461,7 @@ fn every_model_fatal_runtime_combination_is_rejected_before_write() {
         (
             "methane-no-bgc",
             "&nl_colm\n DEF_USE_LCT=.false.\n DEF_USE_PFT=.true.\n DEF_USE_METHANE=.true.\n/\n",
-            "甲烷材料",
+            "甲烷输运",
         ),
         (
             "material-campbell",
@@ -3725,7 +3725,10 @@ fn runtime_contract_rejects_catchment_only_gaps_and_bad_compression() {
         colm_namelist::parse("&nl_colm\n DEF_USE_LCT = .true.\n DEF_SOLUTE_NAMES = 'Cl'\n/\n")
             .unwrap();
     let err = super::validate_runtime_contract(&doc, &dir, facts).unwrap_err();
-    assert!(err.contains("流域网格") && err.contains("材料"), "{err}");
+    assert!(
+        err.contains("流域网格") && err.contains("示踪与物质输运"),
+        "{err}"
+    );
     let doc =
         colm_namelist::parse("&nl_colm\n DEF_USE_LCT = .true.\n DEF_HIST_CompressLevel = 12\n/\n")
             .unwrap();

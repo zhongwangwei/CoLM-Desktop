@@ -48,7 +48,7 @@ const materialGroups: Record<string, [string, string]> = {
   nl_colm_methane_parameter: ['甲烷参数', 'Methane parameters'],
   nl_colm_sediment_parameter: ['泥沙参数', 'Sediment parameters'],
   nl_colm_solute_parameter: ['溶质参数', 'Solute parameters'],
-  nl_colm_material_parameter: ['通用材料参数（旧）', 'Generic material parameters (legacy)'],
+  nl_colm_material_parameter: ['通用物质参数（旧）', 'Generic material parameters (legacy)'],
   nl_colm_mt_forcing: ['同位素强迫', 'Isotope forcing'],
 };
 
@@ -212,10 +212,12 @@ export default function ParameterDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [type, open]);
   const label = (d: Descriptor) => (en ? d.label_en : d.label_zh);
+  const sectionLabel = (section: string) =>
+    section === '材料' ? t('示踪与物质输运', 'Materials') : section;
   const subgroup = (d: Descriptor) =>
     (en
       ? (d as Descriptor & { subgroup_en?: string }).subgroup_en
-      : (d as Descriptor & { subgroup_zh?: string }).subgroup_zh) || d.section;
+      : (d as Descriptor & { subgroup_zh?: string }).subgroup_zh) || sectionLabel(d.section);
   const ofType = useMemo(
     () =>
       catalog.filter(
@@ -391,7 +393,7 @@ export default function ParameterDialog({
     ['usgs', 'USGS'],
     ['pft', 'PFT'],
     ['pc', 'PC'],
-    ['process', t('材料与泥沙', 'Materials and sediment')],
+    ['process', t('示踪物质与泥沙', 'Materials and sediment')],
   ];
   // 可选的文件：标准参数文件，加上版本自己带着的其他参数文件。
   const ownFiles = overlay.process_files
@@ -538,14 +540,16 @@ export default function ParameterDialog({
                   `${a.section}|${subgroup(a)}`.localeCompare(`${b.section}|${subgroup(b)}`),
                 )
                 .flatMap((d, i, rows) => {
-                  const heading = `${d.section} · ${subgroup(d)}`;
+                  const section = sectionLabel(d.section);
+                  const heading = `${section} · ${subgroup(d)}`;
                   const first =
-                    i === 0 || heading !== `${rows[i - 1]!.section} · ${subgroup(rows[i - 1]!)}`;
+                    i === 0 ||
+                    heading !== `${sectionLabel(rows[i - 1]!.section)} · ${subgroup(rows[i - 1]!)}`;
                   return [
                     ...(first
                       ? [
                           <tr key={`group:${heading}`} className="param-group">
-                            <td colSpan={4}>{d.section === subgroup(d) ? d.section : heading}</td>
+                            <td colSpan={4}>{section === subgroup(d) ? section : heading}</td>
                           </tr>,
                         ]
                       : []),
@@ -670,7 +674,7 @@ export default function ParameterDialog({
           <>
             <p className="muted param-note">
               {t(
-                '各材料参数文件里的参数，标准值是 CoLM 随附的标准参数文件里的值。版本只记你改了的值，运行时改到算例自己的参数文件上：只在开了这个材料的模拟里起作用，河道泥沙还要开河道汇流；单点、区域、全球都一样。哪些材料参与模拟、甲烷淹没方案、溶质浓度在新建模拟里选。',
+                '各物质参数文件里的参数，标准值是 CoLM 随附的标准参数文件里的值。版本只记你改了的值，运行时改到算例自己的参数文件上：只在开了这种物质的模拟里起作用，河道泥沙还要开河道汇流；单点、区域、全球都一样。哪些物质参与模拟、甲烷淹没方案、溶质浓度在新建模拟里选。',
                 "Parameters in each material's parameter file; the standard values come from the files shipped with CoLM. The version records only the values you change, and they are applied to the case's own parameter file at run time: only simulations with that material on use them, and river sediment also needs river routing; the same at every scale. Which materials run, the methane inundation scheme and solute concentrations are chosen when creating a simulation.",
               )}
             </p>
@@ -687,7 +691,7 @@ export default function ParameterDialog({
                     action={`version-parameters-file-${file}`}
                     label={
                       file === SHARED
-                        ? t('所有材料共用', 'Shared by all materials')
+                        ? t('所有物质共用', 'Shared by all materials')
                         : (materialFiles[file]?.[en ? 1 : 0] ?? file)
                     }
                     role="radio"
@@ -696,7 +700,7 @@ export default function ParameterDialog({
                     run={() => setProcessFile(file)}
                   >
                     {file === SHARED
-                      ? t('所有材料共用', 'Shared by all materials')
+                      ? t('所有物质共用', 'Shared by all materials')
                       : (materialFiles[file]?.[en ? 1 : 0] ?? file)}
                     {count > 0 && <span className="param-count">{count}</span>}
                   </ActionButton>

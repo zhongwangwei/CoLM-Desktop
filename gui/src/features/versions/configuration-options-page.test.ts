@@ -678,7 +678,7 @@ test('simulation hides inactive process details and files without erasing retain
       );
     }
     assert.equal(
-      p.nodes.some((n) => n.type === 'Card' && n.props.title === '材料过程文件'),
+      p.nodes.some((n) => n.type === 'Card' && n.props.title === '示踪与物质参数文件'),
       value === '.true.',
     );
     assert.equal(
@@ -1974,7 +1974,7 @@ test('focused material modal presents species and definitions before general pro
     }
   };
   visit(h.nodes.at(-1));
-  assert.deepEqual(sections.slice(0, 2), ['先选择要追踪的物质', '材料定义（每行对应同一个材料）']);
+  assert.deepEqual(sections.slice(0, 2), ['先选择要追踪的物质', '物质定义（每行对应同一种物质）']);
 });
 
 test('individual material removal retains all other custom metadata until explicitly applied', async () => {

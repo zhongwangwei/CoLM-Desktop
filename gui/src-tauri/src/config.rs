@@ -1760,15 +1760,15 @@ fn validate_runtime_contract_at(
     }
     if material {
         if urban {
-            return Err("城市模式暂不支持材料".into());
+            return Err("城市模式暂不支持示踪与物质输运".into());
         }
         // 上游在 van Genuchten 下先把变饱和流强制打开再检查材料（`MOD_Namelist.F90:1886-1907`），
         // 所以只有 Campbell 会挡住；字面上的 `.false.` 不算（界面在 van Genuchten 下也不显示它）。
         if logical(doc, "DEF_USE_Campbell_SOIL_MODEL") {
-            return Err("材料需要 van Genuchten/VariablySaturatedFlow 土壤水方案".into());
+            return Err("示踪与物质输运需要 van Genuchten/VariablySaturatedFlow 土壤水方案".into());
         }
         if methane && (!bgc || !(pft || pc)) {
-            return Err("甲烷材料需要 BGC 且使用 PFT 或 PC 次网格".into());
+            return Err("甲烷输运需要 BGC 且使用 PFT 或 PC 次网格".into());
         }
         // 河道泥沙（`SEDIMENT` provider）挂在网格河湖汇流上：单点内核不编它，空间算例要打开河湖汇流。
         let sediment = logical(doc, "DEF_USE_SEDIMENT");
@@ -1799,7 +1799,7 @@ fn validate_runtime_contract_at(
             if logical(doc, "DEF_ISO_USE_FRACTIONATION") {
                 // 分馏要读同位素水汽强迫（`MOD_Material_Forcing.F90:773-779`），材料强迫不支持 POINT。
                 if single {
-                    return Err("同位素分馏要读同位素水汽强迫，单点没有材料强迫；请关掉分馏".into());
+                    return Err("同位素分馏要读同位素水汽强迫，单点没有物质强迫；请关掉分馏".into());
                 }
                 // 内置参数文件里的同位素强迫读 IsoGSM 的降水与比湿文件，要求主强迫也是 IsoGSM。
                 if let Some(dataset) = forcing_dataset(doc, case_dir) {
@@ -1852,7 +1852,7 @@ fn validate_runtime_contract_at(
         }
         // 材料拆成 family 开关后没有单一字段可查，这里统一用派生判定。
         if material_enabled(doc) {
-            return Err("流域网格当前不支持材料，请关闭后再运行".into());
+            return Err("流域网格当前不支持示踪与物质输运，请关闭后再运行".into());
         }
     }
     // 甲烷淹没方案与动态湿地、河湖汇流必须一致（`configure_methane_inundation_mode` 不一致就停机）。
@@ -2383,7 +2383,7 @@ fn field_runtime_state(
     }
     // 分馏由向导按强迫数据决定（要 IsoGSM 同位素降水与水汽）；单点没有材料强迫。
     if name == "DEF_ISO_USE_FRACTIONATION" && c.single {
-        return hidden("单点没有材料强迫，不能分馏");
+        return hidden("单点没有物质强迫，不能分馏");
     }
     // 漫滩入渗上限只在回馈里扣水时用（`debit_flood_feedback`）。
     if name == "DEF_GridRiverLake_FloodInfiltMax"
@@ -2739,7 +2739,7 @@ fn field_runtime_state(
     }
     // 只有甲烷用它，而且运行时按淹没方案覆盖（`configure_methane_inundation_mode`）。
     if name == "DEF_wetland_finundation_scheme" && !is_methane(c.doc) {
-        return hidden("只有甲烷材料使用");
+        return hidden("只有甲烷输运使用");
     }
 
     // BGC/CROP 子过程必须跟随真实运行时/编译期能力，不能依赖整个页面的粗粒度
@@ -2867,7 +2867,7 @@ fn field_runtime_state(
     }
     if !is_material_switch(name) && field_section(name, field.group) == Some("材料") && !c.material
     {
-        return hidden("需要先启用任一种材料");
+        return hidden("需要先启用任一种示踪或输运物质");
     }
     if c.material
         && !c.isotope_material
@@ -5783,7 +5783,7 @@ fn stage_material_parameter_file(
                 std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
             if !metadata.file_type().is_file() {
                 return Err(format!(
-                    "{}: 材料参数目标必须是普通文件，不能是符号链接或目录",
+                    "{}: 物质参数目标必须是普通文件，不能是符号链接或目录",
                     path.display()
                 ));
             }
@@ -5795,11 +5795,11 @@ fn stage_material_parameter_file(
             let mut doc = colm_namelist::parse(&original)
                 .map_err(|e| format!("{}: {e:#}", path.display()))?;
             let generated =
-                colm_namelist::parse(text).map_err(|e| format!("内置材料参数模板：{e:#}"))?;
+                colm_namelist::parse(text).map_err(|e| format!("内置物质参数模板：{e:#}"))?;
             for name in changed_fields {
                 let value = generated
                     .get(name)
-                    .ok_or_else(|| format!("内置材料参数模板缺少 {name}"))?;
+                    .ok_or_else(|| format!("内置物质参数模板缺少 {name}"))?;
                 doc.set(name, value.clone())
                     .map_err(|e| format!("{}: {e:#}", path.display()))?;
             }

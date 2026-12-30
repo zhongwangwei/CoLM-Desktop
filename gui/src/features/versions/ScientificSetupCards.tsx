@@ -220,7 +220,7 @@ export default function ScientificSetupCards({
       options: available.map((c) => ({
         value: c.value,
         label:
-          materialSetup && c.value === '.true.' ? t('选择材料', 'Choose materials') : t(c.zh, c.en),
+          materialSetup && c.value === '.true.' ? t('选择物质', 'Choose materials') : t(c.zh, c.en),
       })),
       disabled: locked || !available.length,
       set: (value) => write({ id: control.id, value }),
@@ -254,7 +254,7 @@ export default function ScientificSetupCards({
             >
               <strong>
                 {materialSetup && choice.value === '.true.'
-                  ? t('选择材料', 'Choose materials')
+                  ? t('选择物质', 'Choose materials')
                   : t(choice.zh, choice.en)}
               </strong>
               {choice.reason && (

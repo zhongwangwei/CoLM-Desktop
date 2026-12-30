@@ -442,7 +442,7 @@ fn confirmed_gate(
         // 材料拆成 family 后，隐藏理由不再点名某个字段，父闸门要按子字段所属 family 反查。
         || matches!(
             reason,
-            Some("需要先启用任一种材料") | Some("当前没有启用同位素，不使用水同位素参数")
+            Some("需要先启用任一种示踪或输运物质") | Some("当前没有启用同位素，不使用水同位素参数")
         ) && material_parent_gate(field.name)
             .is_some_and(|key| matches!(doc.get(key), Some(NmlValue::Bool(false))))
         || forced_by_explicit_switch(reason, doc, have, kernel)

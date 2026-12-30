@@ -21,7 +21,7 @@ export const modelSettingGroups = [
   ['soil', '土壤方案', 'Soil schemes'],
   ['water', '水热过程', 'Hydrothermal processes'],
   ['ecology', '生态与生地化', 'Ecology and biogeochemistry'],
-  ['material', '材料', 'Materials'],
+  ['material', '示踪与物质输运', 'Materials'],
   ['urban', '城市', 'Urban'],
   ['river', '河湖流与水库', 'River–lake flow and reservoirs'],
   ['assimilation', '数据同化', 'Data assimilation'],
@@ -365,9 +365,9 @@ const processNames: Record<string, [string, string]> = {
   DEF_USE_GridRiverLakeFlow: ['河湖汇流', 'River-lake routing'],
   DEF_UnitCatchment_regional: ['区域单元汇流', 'Regional unit-catchment routing'],
   DEF_URBAN_RUN: ['城市过程', 'Urban processes'],
-  DEF_USE_METHANE: ['甲烷材料', 'Methane materials'],
+  DEF_USE_METHANE: ['甲烷输运', 'Methane materials'],
   DEF_USE_SEDIMENT: ['河道泥沙', 'River sediment'],
-  material: ['材料过程', 'Material processes'],
+  material: ['示踪与物质输运', 'Material processes'],
 };
 /**
  * 上游选择（方案、分类、范围、网格、土壤方案、父过程）让某个已开启的过程失去物理前提时，
@@ -469,7 +469,7 @@ export function exclusionPatch(
         scheme !== 'PC' &&
         close('DEF_USE_BGC', 'BGC 需要 PFT 或 PC 植被结构', 'BGC requires a PFT or PC structure'),
       !on('DEF_USE_BGC') &&
-        close('DEF_USE_METHANE', '甲烷材料需要 BGC', 'Methane materials require BGC'),
+        close('DEF_USE_METHANE', '甲烷输运需要 BGC', 'Methane materials require BGC'),
       !flagOn(read('DEF_USE_GridRiverLakeFlow'), 'DEF_USE_GridRiverLakeFlow') &&
         close(
           'DEF_USE_SEDIMENT',
@@ -546,19 +546,21 @@ export function exclusionPatch(
         on('DEF_URBAN_RUN') &&
         (touched('DEF_URBAN_RUN') && !materialTouched()
           ? closeMaterials(
-              '材料过程与城市过程互斥',
+              '示踪与物质输运与城市过程互斥',
               'Material and urban processes are mutually exclusive',
             )
           : close(
               'DEF_URBAN_RUN',
-              '材料过程与城市过程互斥',
+              '示踪与物质输运与城市过程互斥',
               'Material and urban processes are mutually exclusive',
             )),
       (catchment ||
         read('DEF_USE_Campbell_SOIL_MODEL')?.trim().toLowerCase() === '.true.' ||
         read('DEF_USE_VariablySaturatedFlow')?.trim().toLowerCase() === '.false.') &&
         closeMaterials(
-          catchment ? '流域单元网格不支持材料' : '材料过程需要 van Genuchten 土壤方案与变饱和流',
+          catchment
+            ? '流域单元网格不支持示踪与物质输运'
+            : '示踪与物质输运需要 van Genuchten 土壤方案与变饱和流',
           catchment
             ? 'Catchment grids do not support materials'
             : 'Materials require the van Genuchten soil scheme with variably saturated flow',
@@ -633,7 +635,7 @@ export function parameterLocation(
     DEF_USE_BGC: 'BGC',
     crop: t('作物设置', 'Crop settings'),
     DEF_URBAN_RUN: t('城市设置', 'Urban settings'),
-    material: t('材料设置', 'Material settings'),
+    material: t('示踪与物质输运设置', 'Material settings'),
     DEF_USE_LULCC: t('土地覆盖变化设置', 'Land-cover change settings'),
     DEF_USE_GridRiverLakeFlow: t('汇流设置（按网格类型）', 'Routing settings (by grid type)'),
     PFT: t('PFT 专属设置', 'PFT settings'),
@@ -713,7 +715,7 @@ const CONFIGURATION_REASONS: Record<string, string> = {
   '需要：TOPMODEL 产流（0）、LCT 次网格、变饱和流，且不开 LULCC 与城市':
     'Requires TOPMODEL runoff (0), LCT and variably saturated flow, with LULCC and urban mode disabled',
   只有水同位素使用: 'Only used by water isotopes',
-  '单点没有材料强迫，不能分馏':
+  '单点没有物质强迫，不能分馏':
     'Single-point cases have no material forcing and cannot use fractionation',
   仅漫滩回馈陆面时使用: 'Only used when floodplain water feeds back to the land surface',
   只有非结构网格内核写向量历史: 'Only unstructured-grid kernels write vector history',
@@ -801,7 +803,7 @@ const CONFIGURATION_REASONS: Record<string, string> = {
   仅湿地站点使用: 'Only used by wetland sites',
   '由甲烷淹没方案决定：dynamic_wtd / hybrid 时打开，其余关闭':
     'Determined by methane inundation: enabled for dynamic_wtd or hybrid, otherwise disabled',
-  只有甲烷材料使用: 'Only used by methane material',
+  只有甲烷输运使用: 'Only used by methane material',
   '当前内核未启用 CROP': 'CROP is not enabled in this kernel',
   '当前站点不是植被地表，不会使用叶片或冠层过程':
     'This site is not vegetated and does not use leaf or canopy processes',
@@ -820,7 +822,7 @@ const CONFIGURATION_REASONS: Record<string, string> = {
   '当前 rawdata 未提供 NCAR 城市属性，只能使用 LCZ':
     'The current rawdata lacks NCAR urban properties; only LCZ is available',
   城市模式会自动关闭这个过程: 'Urban mode automatically disables this process',
-  需要先启用任一种材料: 'Enable at least one material first',
+  需要先启用任一种示踪或输运物质: 'Enable at least one material first',
   '当前没有启用同位素，不使用水同位素参数':
     'Isotopes are disabled; water-isotope parameters are not used',
   '由内核或其他路径自动派生，只读显示': 'Derived by the kernel or another path; read-only',

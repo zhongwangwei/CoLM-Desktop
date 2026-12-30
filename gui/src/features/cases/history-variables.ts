@@ -395,7 +395,7 @@ export function historyBlockedReason(reason: string, en: boolean): string {
   if (!en) return reason;
   if (reason === '当前源码只声明或同步此开关，没有历史写出入口')
     return 'The current source only declares or synchronizes this switch, with no history writer';
-  if (reason === '需要 CH4 甲烷材料') return 'Requires the CH4 methane material';
+  if (reason === '需要 CH4 甲烷输运') return 'Requires the CH4 methane material';
   if (reason === '仅已核对 Fortran 空间写出点；当前运行引擎的输出能力尚未核对')
     return 'Only the Fortran spatial writers have been verified; output support for the selected engine is unverified';
   if (reason === '闸门表里没有这一条，写不写得出来未知')
