@@ -1,6 +1,6 @@
 # CoLM Desktop 用户手册
 
-**适用版本：** `0.3.0-beta.21`（测试版）\
+**适用版本：** `0.3.0-beta.22`（测试版）\
 **平台：** macOS（Apple Silicon / Intel）、Windows x86_64、Linux x86_64  
 **手册截图：** 2026-11-07/08 在 macOS 上由真实窗口采集；示例项目为 `~/Desktop/Github/CoLM-Desktop/tmp/manual-project`（CN-Cng 示例算例，缩到 2008-01-01 → 2008-01-03 便于演示）。  
 **附录：** [CLI 命令参考](appendices/appendix-cli.md) · [配置字段总表（966 项）](appendices/appendix-config-fields.md) · [参数库索引（1371 项）](appendices/appendix-tuning-parameters.md)
@@ -1055,4 +1055,4 @@ simulation/cases/Demo/            # 预演或运行时生成的算例
 | CLI `history-catalog` | 实际执行 | 输出 48 步、变量目录 JSON |
 | 真实远程 Slurm（Rust/Fortran、pack、ranks=1） | 已在 tianhe 实测 | 见 `docs/implementation-verification.md` 2026-11-07 验收章节 |
 
-*手册生成日期：2026-12-29；软件版本 0.3.0-beta.21。*
+*手册生成日期：2026-12-30；软件版本 0.3.0-beta.22。*
