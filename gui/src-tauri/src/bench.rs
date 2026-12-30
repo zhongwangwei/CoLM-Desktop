@@ -121,11 +121,26 @@ fn uv_command(root: &Path, uv: &Path) -> Command {
     command
 }
 
+// uv's standalone Windows Python may lack the root needed by Cartopy's first download.
+fn windows_ca_bundle(root: &Path, configured: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if configured.is_some() {
+        return None;
+    }
+    let bundle = root.join("env/Lib/site-packages/certifi/cacert.pem");
+    bundle.is_file().then_some(bundle)
+}
+
 /// 专用环境里的程序（python、openbench），环境变量见 [`colm_bench::PROGRAM_ENV`]。
 fn env_command(root: &Path, name: &str) -> Command {
     let mut command = Command::new(env_bin(root, name));
     for (key, value) in PROGRAM_ENV {
         command.env(key, local_value(root, value));
+    }
+    if cfg!(windows) {
+        if let Some(bundle) = windows_ca_bundle(root, std::env::var_os("SSL_CERT_FILE").as_deref())
+        {
+            command.env("SSL_CERT_FILE", bundle);
+        }
     }
     command
 }

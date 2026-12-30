@@ -76,6 +76,31 @@ function generated(overrides: Partial<ComparisonDesign> = {}) {
   return buildOpenbenchConfig({ ...base, ...overrides }).config;
 }
 
+it('requests embedded figures only on OpenBench versions with the standalone report option', () => {
+  for (const openbenchVersion of [undefined, '3.1.2', '3.2.3'])
+    assert.doesNotMatch(generated({ openbenchVersion }), /standalone_report/);
+  for (const openbenchVersion of ['3.2.4', '3.10.0', '4.0.0'])
+    assert.match(generated({ openbenchVersion }), /^ {2}standalone_report: true$/m);
+  const current = { ...design, openbenchVersion: '3.5.0' };
+  const text = generated(current);
+  assert.match(text, /^ {2}standalone_report: true$/m);
+  const parsed = parseOpenbenchConfig(text).config!;
+  assert.equal(parsed.project.standaloneReport, true);
+  assert.deepEqual(structuralProblems(current, parsed), []);
+  assert.ok(structuralProblems({ ...design, openbenchVersion: '3.1.2' }, parsed).length);
+  const edited = parseOpenbenchConfig(
+    text.replace('standalone_report: true', 'standalone_report: false'),
+  ).config!;
+  assert.equal(edited.project.standaloneReport, false);
+  assert.notEqual(configFingerprint(current, parsed), configFingerprint(current, edited));
+  assert.equal(
+    parseOpenbenchConfig(text.replace('standalone_report: true', 'standalone_report: "true"'))
+      .config,
+    null,
+  );
+  assert.notEqual(designFingerprint(current), designFingerprint(design));
+});
+
 it('parses the configuration the page generates (round trip)', () => {
   const parsed = parseOpenbenchConfig(generated());
   assert.deepEqual(parsed.problems, []);

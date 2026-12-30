@@ -14,6 +14,18 @@ fn temp(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn windows_certifi_fallback_requires_a_file_and_preserves_custom_trust() {
+    let root = temp("windows-ca");
+    let bundle = root.join("env/Lib/site-packages/certifi/cacert.pem");
+    assert_eq!(windows_ca_bundle(&root, None), None);
+    std::fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+    std::fs::write(&bundle, "fixture").unwrap();
+    assert_eq!(windows_ca_bundle(&root, None), Some(bundle));
+    assert_eq!(windows_ca_bundle(&root, Some("custom.pem".as_ref())), None);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn comparison_names_stay_inside_the_projects_folder() {
     valid_project("AT-Neu_vs_draft2").unwrap();
     for bad in ["", "../x", "a/b", "a b", "名字"] {

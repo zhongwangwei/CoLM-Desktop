@@ -915,6 +915,7 @@ export interface ComparisonDesign {
   minYear?: number | null;
   timeAlignment?: string | null;
   numCores?: number | null;
+  openbenchVersion?: string;
   metrics?: string[];
   scores?: string[];
   /** 跨模拟比较（OpenBench comparison 阶段）要生成的图表；空/不传 = 不写这一段（默认关闭）。 */
@@ -933,6 +934,15 @@ export interface MachineIdentity {
 /** 一次评估的完整有效设计：比较输入 + 机器/路径身份。GUI-04 要求全部进去指纹。 */
 export interface EvaluationDesign extends ComparisonDesign {
   machine: MachineIdentity;
+}
+
+// Before 3.2.4 OpenBench always embedded figures and rejected this YAML key.
+export function supportsStandaloneReportOption(version?: string): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '');
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > 3 || (major === 3 && (minor > 2 || (minor === 2 && Number(match[3]) >= 4)));
 }
 
 /**
@@ -1086,6 +1096,9 @@ export function buildOpenbenchConfig(design: ComparisonDesign) {
       : []),
     ...(design.timeAlignment ? [`  time_alignment: ${design.timeAlignment}`] : []),
     ...(design.numCores != null && design.numCores >= 0 ? [`  num_cores: ${design.numCores}`] : []),
+    ...(supportsStandaloneReportOption(design.openbenchVersion)
+      ? ['  standalone_report: true']
+      : []),
     'evaluation:',
     `  variables: [${variables.map(([variable]) => variable).join(', ')}]`,
     'reference:',
